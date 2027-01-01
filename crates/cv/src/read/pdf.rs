@@ -1,5 +1,6 @@
 //! PDF: glyphs at positions, put back together as lines of text.
 
+use super::direction;
 use super::docx::is_portrait;
 use super::guard::{Budget, Deadline};
 use super::{CvError, MAX_PAGES};
@@ -11,7 +12,9 @@ use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
-use hayro_syntax::object::dict::keys::CONTENTS;
+use hayro_syntax::content::TypedIter;
+use hayro_syntax::content::ops::TypedInstruction;
+use hayro_syntax::object::dict::keys::{BBOX, CONTENTS};
 use hayro_syntax::object::{Array, Object, Stream};
 use hayro_syntax::page::Page;
 use hayro_syntax::{DecryptionError, Filter, LoadPdfError, Pdf};
@@ -20,6 +23,18 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 /// Most that one stream, and all streams together, may unpack to.
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+/// Most that the drawing program of one page, or of one form on it, may unpack to. The PDF reader
+/// keeps what it unpacks of each form while it draws the forms inside. A page of a CV has a few
+/// hundred thousand bytes.
+const MAX_PROGRAM_BYTES: usize = 4 * 1024 * 1024;
+/// Most for the programs of all forms together.
+const MAX_FORM_BYTES: usize = 32 * 1024 * 1024;
+/// Most text that one instruction may show. The PDF reader makes a glyph of each byte, at about a
+/// hundred bytes each, before it hands over the first one. A line has a few hundred.
+const MAX_SHOWN_AT_ONCE: usize = 20_000;
+/// Most text in a program after it starts to use letters as a stencil, since the PDF reader keeps
+/// their outlines.
+const MAX_STENCIL_TEXT: usize = 20_000;
 /// More layers of packing than this are only there to hide something.
 const MAX_LAYERS: usize = 20;
 /// Filters that are far rarer than deflate today, and can unpack to many times their size.
@@ -42,7 +57,7 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
         ) => CvError::Protected,
         _ => CvError::Damaged,
     })?;
-    check_filters(&pdf, deadline)?;
+    let mut stencils = check_objects(&pdf, deadline)?;
     let count = pdf.pages().len();
     if count > MAX_PAGES {
         return Err(CvError::TooManyPages(count));
@@ -54,16 +69,17 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
         ..CvLayout::default()
     };
     // TeX splits words at line ends. In most other files a hyphen there belongs to the word.
-    let splits_words = pdf
-        .metadata()
-        .producer
-        .as_deref()
-        .is_some_and(|producer| contains(&producer.to_ascii_lowercase(), b"tex"));
+    let programs = pdf.metadata();
+    let splits_words = [&programs.producer, &programs.creator]
+        .into_iter()
+        .flatten()
+        .any(|program| is_tex(program));
     let mut text = String::new();
     let mut glyphs_left = MAX_GLYPHS;
     let mut shown = Budget::new(MAX_TOTAL_BYTES);
     for (index, page) in pdf.pages().iter().enumerate() {
         check_contents(page, &mut shown, deadline)?;
+        stencils.add(&check_program(page.typed_operations(), deadline)?, true)?;
         let (width, height) = page.render_dimensions();
         let (width, height) = (f64::from(width), f64::from(height));
         let mut context = Context::new(
@@ -85,24 +101,24 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
         glyphs_left = collector.glyphs_left;
 
         let rows = rows(collector.glyphs);
-        let gutter = gutter(&rows, width);
+        let gutter = gutter(&rows, width, deadline)?;
         layout.columns |= gutter.is_some();
         layout.unreadable_characters += collector.unreadable;
-        let page_text = blocks(rows, gutter)
-            .into_iter()
-            .map(|mut block| {
-                mark_bullets(&mut block, &collector.dots);
-                // Short lines alone do not show how wide the column is.
-                let runs = || block.iter().flat_map(|row| &row.runs);
-                let least = match gutter {
-                    Some(gutter) if runs().all(|run| run.end <= gutter) => gutter * 0.9,
-                    Some(gutter) if runs().all(|run| run.start >= gutter) => width * 0.8,
-                    _ => width * 0.7,
-                };
-                to_text(&block, least, splits_words)
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let mut texts = Vec::new();
+        for mut block in blocks(rows, gutter) {
+            mark_bullets(&mut block, &collector.dots, deadline)?;
+            // Short lines alone do not show how wide the column is.
+            let runs = || block.iter().flat_map(|row| &row.runs);
+            let edges = match gutter {
+                Some(gutter) if runs().all(|run| run.end <= gutter) => (gutter * 0.3, gutter * 0.9),
+                Some(gutter) if runs().all(|run| run.start >= gutter) => {
+                    (gutter + (width - gutter) * 0.2, width * 0.8)
+                }
+                _ => (width * 0.3, width * 0.7),
+            };
+            texts.push(to_text(&block, edges, splits_words));
+        }
+        let page_text = texts.join("\n\n");
         let letters = page_text.chars().filter(|c| c.is_alphanumeric()).count();
         let covered: f64 = collector.pictures.iter().map(Rect::area).sum();
         if covered > width * height * 0.4 && letters < 300 {
@@ -119,8 +135,40 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
     Ok((text, layout))
 }
 
-fn contains(bytes: &[u8], needle: &[u8]) -> bool {
-    bytes.windows(needle.len()).any(|window| window == needle)
+/// True when a program of the TeX family is named, such as "pdfTeX-1.40.28" or "LaTeX with
+/// hyperref". `XeLaTeX` leaves it to xdvipdfmx to write the file. iText is not one of them.
+fn is_tex(program: &[u8]) -> bool {
+    const NAMES: &[&str] = &[
+        "dvipdfm",
+        "dvipdfmx",
+        "dvips",
+        "eptex",
+        "euptex",
+        "latex",
+        "luahbtex",
+        "lualatex",
+        "luametatex",
+        "luatex",
+        "miktex",
+        "pdfetex",
+        "pdflatex",
+        "pdftex",
+        "ptex",
+        "tectonic",
+        "tex",
+        "uptex",
+        "xdvipdfmx",
+        "xelatex",
+        "xetex",
+    ];
+    // Some names are in UTF-16, where every other byte is zero.
+    let name: String = program
+        .iter()
+        .filter(|byte| **byte != 0)
+        .map(|byte| char::from(byte.to_ascii_lowercase()))
+        .collect();
+    name.split(|c: char| !c.is_alphabetic())
+        .any(|word| NAMES.contains(&word))
 }
 
 /// A space, as PDF has it.
@@ -207,8 +255,81 @@ fn refuse_names(bytes: &[u8], names: &[&[u8]]) -> Result<(), CvError> {
     Ok(())
 }
 
-/// Looks at the filters as the PDF reader understands them, before any page is unpacked.
-fn check_filters(pdf: &Pdf, deadline: &Deadline) -> Result<(), CvError> {
+/// What a drawing program does with text.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TextUse {
+    /// Bytes shown before it says whether letters are a stencil.
+    before: usize,
+    /// It uses letters as a stencil, and bytes shown from then on.
+    stencil: Option<usize>,
+}
+
+/// Reads a drawing program without drawing it, and refuses it when one instruction shows more text
+/// than any line has.
+fn check_program(mut program: TypedIter<'_>, deadline: &Deadline) -> Result<TextUse, CvError> {
+    let mut text_use = TextUse::default();
+    for count in 0_usize.. {
+        if count.is_multiple_of(1024) {
+            deadline.check()?;
+        }
+        let Some(instruction) = program.next() else {
+            break;
+        };
+        let bytes = match instruction {
+            TypedInstruction::ShowText(text) => text.0.as_bytes().len(),
+            TypedInstruction::NextLineAndShowText(text) => text.0.as_bytes().len(),
+            TypedInstruction::ShowTextWithParameters(text) => text.2.as_bytes().len(),
+            TypedInstruction::ShowTexts(texts) => texts
+                .0
+                .iter::<Object<'_>>()
+                .map(|object| match object {
+                    Object::String(text) => text.as_bytes().len(),
+                    _ => 0,
+                })
+                .sum(),
+            TypedInstruction::TextRenderingMode(mode) => {
+                if (4..=7).contains(&mode.0.as_i64()) {
+                    text_use.stencil.get_or_insert(0);
+                }
+                0
+            }
+            _ => 0,
+        };
+        if bytes > MAX_SHOWN_AT_ONCE {
+            return Err(CvError::TooLarge);
+        }
+        *text_use.stencil.as_mut().unwrap_or(&mut text_use.before) += bytes;
+    }
+    Ok(text_use)
+}
+
+/// Letters used as a stencil, over the whole file. A form goes on with the mode of the page or
+/// form that draws it, so what it shows before it sets its own can be a stencil too.
+#[derive(Debug, Default)]
+struct Stencils {
+    used: bool,
+    most_in_form: usize,
+}
+
+impl Stencils {
+    fn add(&mut self, text: &TextUse, is_page: bool) -> Result<(), CvError> {
+        self.used |= text.stencil.is_some();
+        if !is_page {
+            self.most_in_form = self.most_in_form.max(text.before);
+        }
+        let most = self.most_in_form.max(text.stencil.unwrap_or(0));
+        if self.used && most > MAX_STENCIL_TEXT {
+            return Err(CvError::TooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// Looks at every stream as the PDF reader understands it, before any page is drawn: its filters,
+/// and the size of the programs that pages can call.
+fn check_objects(pdf: &Pdf, deadline: &Deadline) -> Result<Stencils, CvError> {
+    let mut forms = Budget::new(MAX_FORM_BYTES);
+    let mut stencils = Stencils::default();
     for object in pdf.objects() {
         deadline.check()?;
         let Object::Stream(stream) = object else {
@@ -219,8 +340,17 @@ fn check_filters(pdf: &Pdf, deadline: &Deadline) -> Result<(), CvError> {
         if stream.filters().iter().any(is_old) {
             return Err(OLD_COMPRESSION);
         }
+        // Whatever it calls itself, a form or a pattern has a box, and nothing else has.
+        if stream.dict().contains_key(BBOX) {
+            let program = stream.decoded_data().unwrap_or_default();
+            if program.len() > MAX_PROGRAM_BYTES {
+                return Err(CvError::TooLarge);
+            }
+            forms.spend(program.len())?;
+            stencils.add(&check_program(TypedIter::new(&program), deadline)?, false)?;
+        }
     }
-    Ok(())
+    Ok(stencils)
 }
 
 /// Takes from the budget what `data` unpacks to, through as many layers as it has. Every way the
@@ -355,9 +485,12 @@ fn check_contents(
     let one = page.raw().get::<Stream<'_>>(CONTENTS);
     let many = page.raw().get::<Array<'_>>(CONTENTS);
     let many = many.iter().flat_map(Array::filter_iter::<Stream<'_>>);
+    let mut of_page = Budget::new(MAX_PROGRAM_BYTES);
     for stream in one.into_iter().chain(many) {
         deadline.check()?;
-        budget.spend(stream.decoded_data().map_or(0, |data| data.len()))?;
+        let length = stream.decoded_data().map_or(0, |data| data.len());
+        of_page.spend(length)?;
+        budget.spend(length)?;
     }
     Ok(())
 }
@@ -485,6 +618,8 @@ struct Row {
     size: f64,
     /// A bullet was drawn as a shape before the text.
     bullet: bool,
+    /// Read from the right, as Hebrew and Arabic are. The runs stay in their order on the page.
+    right_to_left: bool,
     /// Runs of text with no wide gap inside.
     runs: Vec<Piece>,
 }
@@ -505,39 +640,197 @@ fn rows(mut glyphs: Vec<Piece>) -> Vec<Row> {
             _ => lines.push(vec![glyph]),
         }
     }
+    let pieces = lines.iter().flatten().map(|glyph| glyph.text.as_str());
+    let (right, left) = direction::count(pieces);
+    for line in &mut lines {
+        line.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+    join_raised(&mut lines);
+    let from_right = left > right;
     lines
         .into_iter()
-        .filter_map(|mut line| {
-            line.sort_by(|a, b| a.start.total_cmp(&b.start));
-            let size = line.iter().map(|glyph| glyph.size).fold(0.0, f64::max);
-            let baseline = line.first()?.baseline;
-            let mut runs: Vec<Piece> = Vec::new();
-            for glyph in line {
-                match runs.last_mut() {
-                    // Bold text is sometimes the same glyph drawn twice, almost in place.
-                    Some(run)
-                        if run.text.ends_with(&glyph.text)
-                            && run.end - glyph.start > (glyph.end - glyph.start) * 0.7
-                            && glyph.end > glyph.start => {}
-                    Some(run) if glyph.start - run.end < size || is_mark(&run.text) => {
-                        if glyph.start - run.end > glyph.size * 0.17 {
-                            run.text.push(' ');
-                        }
-                        run.text.push_str(&glyph.text);
-                        run.end = run.end.max(glyph.end);
-                    }
-                    _ if glyph.text.trim().is_empty() => {}
-                    _ => runs.push(glyph),
-                }
-            }
-            (!runs.is_empty()).then_some(Row {
-                baseline,
-                size,
-                bullet: false,
-                runs,
-            })
-        })
+        .filter_map(|line| row(line, from_right))
         .collect()
+}
+
+/// A run while its glyphs are put together, from left to right.
+struct Run {
+    pieces: Vec<String>,
+    /// The last glyph, and whether it was written as a raised digit.
+    last: (Piece, bool),
+    start: f64,
+    end: f64,
+}
+
+impl Run {
+    fn new(glyph: Piece) -> Self {
+        Self {
+            pieces: vec![glyph.text.clone()],
+            start: glyph.start,
+            end: glyph.end,
+            last: (glyph, false),
+        }
+    }
+
+    fn is_mark(&self) -> bool {
+        self.pieces.len() <= 2 && is_mark(&self.pieces.concat())
+    }
+
+    fn push(&mut self, glyph: Piece) {
+        let gap = glyph.start - self.end;
+        if gap > glyph.size * 0.17 {
+            self.pieces.push(" ".to_owned());
+        }
+        // "2019" with a note 1 is not the number 20191, and 10 to the 5th is not 105.
+        let (last, was_raised) = &self.last;
+        let is_digit = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+        let goes_on = *was_raised && (glyph.baseline - last.baseline).abs() < last.size * 0.1;
+        let starts = is_digit(&last.text)
+            && glyph.size < last.size * SMALLER
+            && last.baseline - glyph.baseline > last.size * 0.15;
+        let raised = is_digit(&glyph.text) && gap <= glyph.size * 0.17 && (goes_on || starts);
+        self.pieces.push(if raised {
+            glyph.text.chars().map(raised_digit).collect()
+        } else {
+            glyph.text.clone()
+        });
+        self.end = self.end.max(glyph.end);
+        self.last = (glyph, raised);
+    }
+}
+
+const fn raised_digit(c: char) -> char {
+    match c {
+        '0' => '\u{2070}',
+        '1' => '\u{b9}',
+        '2' => '\u{b2}',
+        '3' => '\u{b3}',
+        '4' => '\u{2074}',
+        '5' => '\u{2075}',
+        '6' => '\u{2076}',
+        '7' => '\u{2077}',
+        '8' => '\u{2078}',
+        '9' => '\u{2079}',
+        c => c,
+    }
+}
+
+/// Joins the glyphs of one line, from left to right, into runs.
+fn row(line: Vec<Piece>, page_from_right: bool) -> Option<Row> {
+    let largest = line.iter().max_by(|a, b| a.size.total_cmp(&b.size))?;
+    let (size, baseline) = (largest.size, largest.baseline);
+    let mut runs: Vec<Run> = Vec::new();
+    for glyph in line {
+        match runs.last_mut() {
+            // Bold text is sometimes the same glyph drawn twice, almost in place.
+            Some(run)
+                if run.last.0.text.ends_with(&glyph.text)
+                    && run.end - glyph.start > (glyph.end - glyph.start) * 0.7
+                    && glyph.end > glyph.start => {}
+            Some(run) if glyph.start - run.end < size || run.is_mark() => run.push(glyph),
+            _ if glyph.text.trim().is_empty() => {}
+            _ => runs.push(Run::new(glyph)),
+        }
+    }
+    let pieces = runs
+        .iter()
+        .flat_map(|run| run.pieces.iter().map(String::as_str).chain([" "]));
+    let right_to_left = direction::is_right_to_left(direction::count(pieces), page_from_right);
+    let mut runs: Vec<Piece> = runs
+        .into_iter()
+        .map(|run| Piece {
+            text: direction::join(&run.pieces, right_to_left),
+            start: run.start,
+            end: run.end,
+            baseline,
+            size,
+        })
+        .collect();
+    // In a line read from the right, a bullet stands at its right end.
+    if right_to_left
+        && runs.len() > 1
+        && let Some(mark) = runs.pop_if(|last| is_mark(&last.text))
+        && let Some(text) = runs.last_mut()
+    {
+        text.text = format!("{} {}", mark.text.trim(), text.text.trim());
+        text.end = mark.end;
+    }
+    (!runs.is_empty()).then_some(Row {
+        baseline,
+        size,
+        bullet: false,
+        right_to_left,
+        runs,
+    })
+}
+
+/// Raised and lowered letters are at most this much of the size of those around them.
+const SMALLER: f64 = 0.85;
+
+/// Puts raised endings, as in "18th", back into the line they belong to. They stand on a line of
+/// their own, a little higher, and each one touches a larger letter.
+fn join_raised(lines: &mut [Vec<Piece>]) {
+    /// Lines away that are looked at. Another column can have a line in between.
+    const NEAR: usize = 4;
+    /// Letters in one raised piece.
+    const LONGEST: usize = 4;
+    for index in 0..lines.len() {
+        let small = std::mem::take(&mut lines[index]);
+        let mut kept = Vec::with_capacity(small.len());
+        let mut moved: Vec<(usize, Piece)> = Vec::new();
+        let mut cluster: Vec<Piece> = Vec::new();
+        let mut glyphs = small.into_iter().peekable();
+        while let Some(glyph) = glyphs.next() {
+            let (end, size) = (glyph.end, glyph.size);
+            let is_space = glyph.text.trim().is_empty();
+            cluster.push(glyph);
+            let ends = is_space
+                || glyphs.peek().is_none_or(|next| {
+                    next.text.trim().is_empty() || next.start - end > size * 0.17
+                });
+            if !ends {
+                continue;
+            }
+            let from = index.saturating_sub(NEAR);
+            let to = lines.len().min(index + NEAR + 1);
+            let home = (!is_space && cluster.len() <= LONGEST)
+                .then(|| {
+                    (from..to).find(|&other| other != index && touches(&cluster, &lines[other]))
+                })
+                .flatten();
+            match home {
+                Some(other) => moved.extend(cluster.drain(..).map(|glyph| (other, glyph))),
+                None => kept.append(&mut cluster),
+            }
+        }
+        lines[index] = kept;
+        for (other, glyph) in moved {
+            let at = lines[other].partition_point(|one| one.start <= glyph.start);
+            lines[other].insert(at, glyph);
+        }
+    }
+}
+
+/// True when a small piece stands right after or before a larger letter of the line, and a little
+/// above or below it.
+fn touches(small: &[Piece], line: &[Piece]) -> bool {
+    let (Some(first), Some(last)) = (small.first(), small.last()) else {
+        return false;
+    };
+    let fits = |large: &Piece, gap: f64| {
+        let raised = large.baseline - first.baseline;
+        first.size < large.size * SMALLER
+            && first.size > large.size * 0.5
+            && (-large.size * 0.35..large.size * 0.55).contains(&raised)
+            && (-large.size * 0.2..large.size * 0.2).contains(&gap)
+            && !large.text.trim().is_empty()
+    };
+    let at = line.partition_point(|one| one.start < first.start);
+    let before = at.checked_sub(1).and_then(|at| line.get(at));
+    before.is_some_and(|large| fits(large, first.start - large.end))
+        || line
+            .get(at)
+            .is_some_and(|large| fits(large, large.start - last.end))
 }
 
 /// True for a bullet on its own, which stands far from its text.
@@ -550,7 +843,7 @@ fn is_mark(text: &str) -> bool {
 ///
 /// Both sides need several lines of running text, and a fair share of the page. Dates at
 /// either margin and one-word labels are a common layout that reads well, so they do not count.
-fn gutter(rows: &[Row], width: f64) -> Option<f64> {
+fn gutter(rows: &[Row], width: f64, deadline: &Deadline) -> Result<Option<f64>, CvError> {
     const LINES: usize = 5;
     let runs: Vec<&Piece> = rows.iter().flat_map(|row| &row.runs).collect();
     let letters = |runs: &[&Piece]| {
@@ -566,29 +859,34 @@ fn gutter(rows: &[Row], width: f64) -> Option<f64> {
         .collect();
     candidates.sort_by(f64::total_cmp);
     candidates.dedup_by(|a, b| (*a - *b).abs() < 1.0);
-    candidates
-        .into_iter()
-        .map(|start| start - 1.0)
-        .filter_map(|at| {
-            let (mut left, mut right, mut across) = (Vec::new(), Vec::new(), 0);
-            for run in &runs {
-                if run.end <= at {
-                    left.push(*run);
-                } else if run.start >= at {
-                    right.push(*run);
-                } else {
-                    across += 1;
-                }
+    // The strip that fewest lines cross, and the leftmost of those.
+    let mut best: Option<(usize, f64)> = None;
+    for start in candidates {
+        // A crafted page can have as many positions as pieces, and each looks at all pieces.
+        deadline.check()?;
+        let at = start - 1.0;
+        let (mut left, mut right, mut across) = (Vec::new(), Vec::new(), 0);
+        for run in &runs {
+            if run.end <= at {
+                left.push(*run);
+            } else if run.start >= at {
+                right.push(*run);
+            } else {
+                across += 1;
             }
-            let lines =
-                |side: &[&Piece]| side.iter().filter(|run| is_running_text(&run.text)).count();
-            let fair = |side: &[&Piece]| lines(side) >= LINES && letters(side) * 7 >= all;
-            (across * 6 <= runs.len() && fair(&left) && fair(&right) && side_by_side(&left, &right))
-                .then_some((across, at))
-        })
-        // The strip that fewest lines cross, and the leftmost of those.
-        .min_by(|(a, a_at), (b, b_at)| a.cmp(b).then(a_at.total_cmp(b_at)))
-        .map(|(_, at)| at)
+        }
+        let lines = |side: &[&Piece]| side.iter().filter(|run| is_running_text(&run.text)).count();
+        let fair = |side: &[&Piece]| lines(side) >= LINES && letters(side) * 7 >= all;
+        if across * 6 <= runs.len()
+            && best.is_none_or(|(fewest, _)| across < fewest)
+            && fair(&left)
+            && fair(&right)
+            && side_by_side(&left, &right)
+        {
+            best = Some((across, at));
+        }
+    }
+    Ok(best.map(|(_, at)| at))
 }
 
 /// True when the two sides share at least a third of the height of the shorter one.
@@ -605,12 +903,21 @@ fn side_by_side(left: &[&Piece], right: &[&Piece]) -> bool {
 }
 
 /// Puts the rows in reading order: the left column, then the right one, between lines that
-/// run across both.
+/// run across both. A page read from the right starts with the right column.
 fn blocks(rows: Vec<Row>, gutter: Option<f64>) -> Vec<Vec<Row>> {
     let Some(gutter) = gutter else {
         return vec![rows];
     };
     let mut out = Vec::new();
+    let from_right = rows.iter().filter(|row| row.right_to_left).count() * 2 > rows.len();
+    let in_order = |left: &mut Vec<Row>, right: &mut Vec<Row>| {
+        let (left, right) = (std::mem::take(left), std::mem::take(right));
+        if from_right {
+            [right, left]
+        } else {
+            [left, right]
+        }
+    };
     let (mut left, mut right, mut across) = (Vec::new(), Vec::new(), Vec::new());
     for row in rows {
         let crosses = row
@@ -618,7 +925,7 @@ fn blocks(rows: Vec<Row>, gutter: Option<f64>) -> Vec<Vec<Row>> {
             .iter()
             .any(|run| run.start < gutter && run.end > gutter);
         if crosses {
-            out.extend([std::mem::take(&mut left), std::mem::take(&mut right)]);
+            out.extend(in_order(&mut left, &mut right));
             across.push(row);
             continue;
         }
@@ -631,7 +938,8 @@ fn blocks(rows: Vec<Row>, gutter: Option<f64>) -> Vec<Vec<Row>> {
             }
         }
     }
-    out.extend([left, right, across]);
+    out.extend(in_order(&mut left, &mut right));
+    out.push(across);
     out.retain(|block| !block.is_empty());
     out
 }
@@ -646,22 +954,28 @@ fn is_running_text(text: &str) -> bool {
 }
 
 /// Finds rows with a small shape just before the text, at the height of the letters.
-fn mark_bullets(rows: &mut [Row], dots: &[Point]) {
+fn mark_bullets(rows: &mut [Row], dots: &[Point], deadline: &Deadline) -> Result<(), CvError> {
     for row in rows {
-        let Some(first) = row.runs.first() else {
+        deadline.check()?;
+        let (Some(first), Some(last)) = (row.runs.first(), row.runs.last()) else {
             continue;
         };
         row.bullet = dots.iter().any(|dot| {
-            let before = first.start - dot.x;
+            let before = if row.right_to_left {
+                dot.x - last.end
+            } else {
+                first.start - dot.x
+            };
             let above = row.baseline - dot.y;
             (2.0..row.size * 2.5).contains(&before) && (0.0..row.size).contains(&above)
         });
     }
+    Ok(())
 }
 
 /// Writes the rows as text: wrapped lines are joined again, and an empty line stands where
-/// the page leaves room.
-fn to_text(rows: &[Row], least_width: f64, splits_words: bool) -> String {
+/// the page leaves room. `edges` is how far the lines reach on both sides, at the least.
+fn to_text(rows: &[Row], edges: (f64, f64), splits_words: bool) -> String {
     let mut gaps: Vec<f64> = rows
         .windows(2)
         .map(|pair| pair[1].baseline - pair[0].baseline)
@@ -672,7 +986,12 @@ fn to_text(rows: &[Row], least_width: f64, splits_words: bool) -> String {
         .iter()
         .filter_map(|row| row.runs.last())
         .map(|run| run.end)
-        .fold(least_width, f64::max);
+        .fold(edges.1, f64::max);
+    let left = rows
+        .iter()
+        .filter_map(|row| row.runs.first())
+        .map(|run| run.start)
+        .fold(edges.0, f64::min);
     let mut out = String::new();
     let mut previous: Option<&Row> = None;
     for row in rows {
@@ -680,7 +999,7 @@ fn to_text(rows: &[Row], least_width: f64, splits_words: bool) -> String {
             let gap = row.baseline - previous.baseline;
             if gap > (usual * 1.35).clamp(row.size * 1.25, row.size * 2.5) {
                 out.push_str("\n\n");
-            } else if continues(previous, row, right) {
+            } else if continues(previous, row, (left, right), edges.1) {
                 join(&mut out, splits_words);
             } else {
                 out.push('\n');
@@ -689,19 +1008,18 @@ fn to_text(rows: &[Row], least_width: f64, splits_words: bool) -> String {
         if row.bullet {
             out.push_str("\u{2022} ");
         }
-        for (index, run) in row.runs.iter().enumerate() {
-            if index > 0 {
-                out.push_str("  ");
-            }
-            out.push_str(run.text.trim());
+        let mut texts: Vec<&str> = row.runs.iter().map(|run| run.text.trim()).collect();
+        if row.right_to_left {
+            texts.reverse();
         }
+        out.push_str(&texts.join("  "));
         previous = Some(row);
     }
     out
 }
 
 /// True when `row` only starts a new line because its first word did not fit on the last one.
-fn continues(previous: &Row, row: &Row, right: f64) -> bool {
+fn continues(previous: &Row, row: &Row, (left, right): (f64, f64), least_right: f64) -> bool {
     let ([last], [next]) = (previous.runs.as_slice(), row.runs.as_slice()) else {
         // A gap inside a line, such as before a date at the right margin, is not running text.
         return false;
@@ -714,7 +1032,12 @@ fn continues(previous: &Row, row: &Row, right: f64) -> bool {
     }
     let letters = |text: &str| f64::from(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
     let width = (next.end - next.start) * letters(word) / letters(text).max(1.0);
-    last.end + row.size * 0.2 + width > right
+    let needed = row.size * 0.2 + width;
+    if previous.right_to_left {
+        last.start - needed < left && last.end > least_right
+    } else {
+        last.end + needed > right
+    }
 }
 
 /// Joins the next line to this one, and mends a word split by a hyphen.
@@ -1013,7 +1336,7 @@ mod tests {
 
     #[test]
     fn a_page_that_repeats_one_stream_is_refused() {
-        let large = zip(&vec![b' '; MAX_STREAM_BYTES - 1]);
+        let large = zip(&vec![b' '; MAX_PROGRAM_BYTES - 1]);
         let file = pdf(&[&large], "/Filter/FlateDecode", "<<>>");
         assert_eq!(read(&file, "cv.pdf"), Err(CvError::Scan));
         let at = file
@@ -1027,6 +1350,200 @@ mod tests {
             format!("[{}]", "7 0 R ".repeat(200)).into_bytes(),
         );
         assert_eq!(read(&repeated, "cv.pdf"), Err(CvError::TooLarge));
+    }
+
+    /// The PDF reader makes about a hundred bytes of each letter it is told to show. Without these
+    /// limits, a file of 64 KB took 6 GB of memory. All are found before a page is drawn.
+    #[test]
+    fn programs_that_would_fill_the_memory_are_refused() {
+        // A sign that no packing has, so that only the limits for programs can find these.
+        let start = "%v\nBT /F 1 Tf 9 9 Td ";
+        let letters = |count: usize| "a".repeat(count);
+        let form = |program: &str| {
+            format!(
+                "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F 3 0 R>>>>/Length {}>>stream\n{program}\nendstream",
+                program.len()
+            )
+        };
+        let parse = |page: &str, form: &str| {
+            let packed = zip(page.as_bytes());
+            let file = pdf(&[&packed], "/Filter/FlateDecode", form);
+            assert!(!form.is_empty() && file.len() < 2 * MAX_PROGRAM_BYTES);
+            read(&file, "cv.pdf").map(|cv| cv.text.len())
+        };
+        let text = |count: usize| format!("{start}({}) Tj ET ", letters(count));
+        let lines = |mode: &str, count: usize| {
+            format!(
+                "{start}{mode} {} ET ",
+                format!("({}) Tj ", letters(100)).repeat(count)
+            )
+        };
+        let too_large = Err(CvError::TooLarge);
+        for page in [
+            // One string, one list of strings, and the other two ways to show one.
+            text(MAX_SHOWN_AT_ONCE + 1),
+            format!("{start}[{}] TJ ET", "(aaaaaaaaaa) -10 ".repeat(2_001)),
+            format!("{start}({}) ' ET", letters(MAX_SHOWN_AT_ONCE + 1)),
+            format!("{start}0 0 ({}) \" ET", letters(MAX_SHOWN_AT_ONCE + 1)),
+            // Letters as a stencil, whose outlines are kept.
+            lines("7 Tr", 201),
+            format!("q 4 Tr Q {}", lines("", 201)),
+            // Far more than a page has.
+            format!("{}{}", text(10), " ".repeat(MAX_PROGRAM_BYTES)),
+        ] {
+            assert_eq!(parse(&page, "<<>>"), too_large, "{}", &page[..40]);
+            // The same in a form, which a page draws.
+            let in_form = parse("/X Do", &form(&page));
+            assert_eq!(in_form, too_large, "in a form: {}", &page[..40]);
+        }
+        // A form goes on with the mode of its page.
+        assert_eq!(parse("7 Tr /X Do", &form(&lines("", 201))), too_large);
+        for (page, form) in [
+            (text(MAX_SHOWN_AT_ONCE), "<<>>".to_owned()),
+            (lines("7 Tr", 200), "<<>>".to_owned()),
+            (lines("3 Tr", 300), "<<>>".to_owned()),
+            (lines("", 300), "<<>>".to_owned()),
+            ("/X Do".to_owned(), form(&lines("", 300))),
+        ] {
+            assert!(parse(&page, &form).is_ok(), "{}", &page[..5]);
+        }
+    }
+
+    #[test]
+    fn forms_share_one_limit() {
+        // Forms inside forms are all kept at once.
+        let program = zip(&vec![b' '; MAX_PROGRAM_BYTES - 1]);
+        let page = text_at(&[(72, 700, "Ana Ruiz")]);
+        let pages = |forms: usize| {
+            let mut contents = vec![page.as_bytes()];
+            contents.extend(std::iter::repeat_n(program.as_slice(), forms));
+            // Each stream is written as a page with a box, so the reader could draw it as a form.
+            pdf(&contents, "/BBox[0 0 9 9]/Filter/FlateDecode", "<<>>")
+        };
+        let limit = MAX_FORM_BYTES / MAX_PROGRAM_BYTES;
+        assert!(check_streams(&pages(limit), &Deadline::after(Duration::from_secs(60))).is_ok());
+        assert_ne!(read(&pages(limit - 1), "cv.pdf"), Err(CvError::TooLarge));
+        assert_eq!(read(&pages(limit), "cv.pdf"), Err(CvError::TooLarge));
+    }
+
+    fn piece(text: &str, start: f64, baseline: f64) -> Piece {
+        Piece {
+            text: text.to_owned(),
+            start,
+            end: start + 1.0,
+            baseline,
+            size: 1.0,
+        }
+    }
+
+    /// A page with thousands of pieces far apart makes both loops long enough to run for hours.
+    #[test]
+    fn crafted_pages_end_at_the_deadline() {
+        let wide = 200_000;
+        let rows: Vec<Row> = (0..wide / 4)
+            .filter_map(|at| row(vec![piece("a", f64::from(at) * 4.0, f64::from(at))], false))
+            .collect();
+        let soon = || Deadline::after(Duration::from_millis(100));
+        let start = std::time::Instant::now();
+        assert_eq!(
+            gutter(&rows, f64::from(wide), &soon()),
+            Err(CvError::TimedOut)
+        );
+        let dots = vec![Point::new(-9.0, -9.0); 100_000];
+        let mut rows = rows;
+        assert_eq!(
+            mark_bullets(&mut rows, &dots, &soon()),
+            Err(CvError::TimedOut)
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn programs_of_the_tex_family_are_known_by_name() {
+        for tex in [
+            "pdfTeX-1.40.28",
+            "LuaTeX-1.22.0",
+            "xdvipdfmx (20250205)",
+            "LaTeX with hyperref",
+            " XeTeX output 2026.01.02:1200",
+            "MiKTeX pdfTeX-1.40.25",
+            "\u{0}p\u{0}d\u{0}f\u{0}T\u{0}e\u{0}X",
+        ] {
+            assert!(is_tex(tex.as_bytes()), "{tex}");
+        }
+        for other in [
+            "iText 5.5.13",
+            "iText\u{ae} 7.2.5",
+            "iTextSharp",
+            "TextEdit",
+            "Context Reports",
+            "Microsoft Word",
+            "Vertex",
+        ] {
+            assert!(!is_tex(other.as_bytes()), "{other}");
+        }
+    }
+
+    /// "full-" and "time" at a line end: TeX puts hyphens there, and other programs do not.
+    #[test]
+    fn only_tex_splits_words() {
+        let filler = "Cooked lunch for eighty guests and planned the week with the head chef and the whole team full-";
+        let content = text_at(&[(72, 700, filler), (72, 686, "time for three years.")]);
+        let with = |info: &str| {
+            let file = pdf(&[content.as_bytes()], "", info);
+            let at = file.windows(5).position(|part| part == b"/Root").unwrap();
+            let mut file = file;
+            file.splice(at..at, *b"/Info 5 0 R");
+            read(&file, "cv.pdf").unwrap().text
+        };
+        for (info, word) in [
+            ("<</Producer(iText 5.5.13)>>", "full-time"),
+            ("<<>>", "full-time"),
+            ("<</Producer(xdvipdfmx \\(20250205\\))>>", "fulltime"),
+            ("<</Producer(pdfTeX-1.40.28)>>", "fulltime"),
+            (
+                "<</Creator(LaTeX with hyperref)/Producer(iText 5.5.13)>>",
+                "fulltime",
+            ),
+        ] {
+            let text = with(info);
+            assert!(text.contains(word), "{info}: {text}");
+        }
+    }
+
+    #[test]
+    fn raised_letters_stay_with_their_word() {
+        let at = |x: i32, y: i32, size: i32, text: &str| {
+            format!("BT /F {size} Tf {x} {y} Td ({text}) Tj ET\n")
+        };
+        let read = |content: String| parse(&content).unwrap().text;
+        // In Helvetica at 20 points, each digit is 11.12 wide.
+        let base = at(72, 700, 20, "18");
+        assert_eq!(read(format!("{base}{}", at(95, 708, 12, "th"))), "18th");
+        assert_eq!(read(format!("{base}{}", at(95, 695, 12, "th"))), "18th");
+        // A raised digit after a digit would change the number.
+        assert_eq!(
+            read(format!("{base}{}", at(95, 708, 12, "15"))),
+            "18\u{b9}\u{2075}"
+        );
+        // Too far away, too high, too long, or as large as the rest: a line of its own.
+        for other in [
+            at(110, 708, 12, "th"),
+            at(95, 713, 12, "th"),
+            at(95, 708, 12, "th prize"),
+            at(95, 708, 19, "th"),
+            at(95, 708, 9, "th"),
+        ] {
+            let text = read(format!("{base}{other}"));
+            assert!(
+                text.contains('\n') || text.contains("18 "),
+                "{other}: {text}"
+            );
+        }
     }
 
     #[test]

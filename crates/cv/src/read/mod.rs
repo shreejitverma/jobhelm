@@ -1,5 +1,6 @@
 //! Turning an uploaded file into text, safely.
 
+mod direction;
 mod docx;
 mod guard;
 mod markdown;
