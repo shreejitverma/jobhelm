@@ -48,8 +48,8 @@ pub struct Checkpoint {
     pub last_uid: u32,
     /// The earliest day that was read.
     pub since: Date,
-    /// The employers whose mail was looked for by name. Mail from one that is
-    /// not here may have been passed over, so it is looked for again.
+    /// The employers whose mail was looked for. Mail from one that is not here
+    /// may have been passed over, so it is looked for again.
     #[serde(default)]
     pub companies: Vec<String>,
 }
@@ -73,7 +73,7 @@ pub struct FolderRead {
 ///
 /// `checkpoints` are the ones earlier reads returned, by folder name.
 /// `companies` are the employers the user applied to, whose mail counts as job
-/// mail by name. The first read of a folder goes thirty days back. An error
+/// mail. The first read of a folder goes thirty days back. An error
 /// means nothing could be read at all; a folder that fails is reported in its
 /// own [`FolderRead`] and the others are still read.
 ///

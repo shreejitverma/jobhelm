@@ -67,9 +67,9 @@ cargo install --path crates/app
 
 ## Your privacy
 
-- Everything you enter stays in one file on your computer.
+- Everything you enter stays on your computer. Your job search is in one file, and your browser remembers the kind of work you want.
 - JobHelm has no server, and it sends no usage data to anyone.
-- It contacts only the job pages you follow, your own email provider, and an AI service if you connect one.
+- It contacts only the job pages you follow or give it a link to, your own email provider, and an AI service if you connect one.
 - Email access is read-only. JobHelm never sends, deletes, or marks anything as read, and it downloads the text only of messages that look like job mail.
 - Passwords are kept in your computer's own password store.
 - **It never applies for you, and never changes an application from an email without asking.**
