@@ -95,6 +95,8 @@ pub struct Page<T> {
     pub items: Vec<T>,
     /// How many there are on all pages.
     pub total: u32,
+    /// How many of them come last because their location is unclear.
+    pub unclear: u32,
 }
 
 const COLUMNS: &str = "j.id, j.source, j.external_id, j.company, j.title, j.url, j.location, \
@@ -325,30 +327,60 @@ impl Store {
     /// Postings that fit the query, newest first, and those whose location is
     /// unclear after all others.
     pub fn jobs(&self, query: &JobQuery) -> Result<Page<Job>> {
-        let (filter, mut values) = filter(query)?;
-        let total = self.connection.query_row(
+        let Some(places) = query.locations.as_ref() else {
+            return self.jobs_at(query, None, query.limit, query.offset);
+        };
+        // One after the other: sorting them together would read every posting.
+        let limit = query.limit.min(JobQuery::MAX_LIMIT);
+        let mut page = self.jobs_at(query, Some(&places.sure), limit, query.offset)?;
+        let found = u32::try_from(page.items.len()).unwrap_or(limit);
+        let unclear = self.jobs_at(
+            query,
+            Some(&places.unclear),
+            limit.saturating_sub(found),
+            query.offset.saturating_sub(page.total),
+        )?;
+        page.items.extend(unclear.items);
+        page.unclear = unclear.total;
+        page.total += unclear.total;
+        Ok(page)
+    }
+
+    fn jobs_at(
+        &self,
+        query: &JobQuery,
+        locations: Option<&[String]>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Page<Job>> {
+        let mut page = Page {
+            items: Vec::new(),
+            total: 0,
+            unclear: 0,
+        };
+        if locations.is_some_and(<[String]>::is_empty) {
+            return Ok(page);
+        }
+        let (filter, mut values) = filter(query, locations)?;
+        page.total = self.connection.query_row(
             &format!("SELECT count(*) FROM jobs j WHERE {filter}"),
             params_from_iter(&values),
             |row| row.get(0),
         )?;
-        let mut order = "";
-        if let Some(locations) = &query.locations
-            && !locations.unclear.is_empty()
-        {
-            order = "j.location IN (SELECT value FROM json_each(?)), ";
-            values.push(serde_json::json!(locations.unclear).to_string().into());
+        if limit == 0 || offset >= page.total {
+            return Ok(page);
         }
-        values.push(i64::from(query.limit.min(JobQuery::MAX_LIMIT)).into());
-        values.push(i64::from(query.offset).into());
-        let items = self
+        values.push(i64::from(limit.min(JobQuery::MAX_LIMIT)).into());
+        values.push(i64::from(offset).into());
+        page.items = self
             .connection
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM {TABLES} WHERE {filter}
-                 ORDER BY {order}j.listed_on DESC, j.id DESC LIMIT ? OFFSET ?"
+                 ORDER BY j.listed_on DESC, j.id DESC LIMIT ? OFFSET ?"
             ))?
             .query_map(params_from_iter(&values), job_from_row)?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(Page { items, total })
+        Ok(page)
     }
 
     /// One posting.
@@ -431,13 +463,9 @@ fn leads_to(link: &str, posting: &str) -> bool {
 }
 
 /// The `WHERE` part for a query, and its values in order.
-fn filter(query: &JobQuery) -> Result<(String, Vec<Value>)> {
+fn filter(query: &JobQuery, locations: Option<&[String]>) -> Result<(String, Vec<Value>)> {
     let mut clauses = vec!["1".to_owned()];
     let mut values: Vec<Value> = Vec::new();
-    for word in query.text.to_lowercase().split_whitespace() {
-        clauses.push("instr(j.search_text, ?) > 0".into());
-        values.push(word.to_owned().into());
-    }
     one_of("j.level", &query.levels, &mut clauses, &mut values)?;
     one_of("j.workplace", &query.workplaces, &mut clauses, &mut values)?;
     if let Some(days) = query.posted_within_days {
@@ -453,17 +481,21 @@ fn filter(query: &JobQuery) -> Result<(String, Vec<Value>)> {
     if query.states_pay {
         clauses.push("j.pay IS NOT NULL".into());
     }
-    if let Some(locations) = &query.locations {
+    if let Some(locations) = locations {
         // One JSON value, because SQLite limits how many values a query can have.
         clauses.push("j.location IN (SELECT value FROM json_each(?))".into());
-        let all: Vec<&String> = locations.sure.iter().chain(&locations.unclear).collect();
-        values.push(serde_json::json!(all).to_string().into());
+        values.push(serde_json::json!(locations).to_string().into());
     }
     if !query.include_closed {
         clauses.push("j.closed_at IS NULL".into());
     }
     if !query.include_hidden {
         clauses.push("j.hidden = 0".into());
+    }
+    // Last, because SQLite goes from left to right, and this reads the long texts.
+    for word in query.text.to_lowercase().split_whitespace() {
+        clauses.push("instr(j.search_text, ?) > 0".into());
+        values.push(word.to_owned().into());
     }
     Ok((clauses.join(" AND "), values))
 }

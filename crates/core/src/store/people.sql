@@ -74,3 +74,8 @@ CREATE INDEX application_people_by_person ON application_people (person_id);
 ALTER TABLE jobs ADD COLUMN described_at INTEGER;
 -- The last time its service was asked for the description, whether that worked or not.
 ALTER TABLE jobs ADD COLUMN description_asked_at INTEGER;
+
+-- The list of jobs reads everything it filters by from here, and a posting's long
+-- text only when the user typed a word to look for.
+CREATE INDEX open_jobs ON jobs (listed_on DESC, id DESC, location, level, workplace, pay)
+    WHERE closed_at IS NULL AND hidden = 0;

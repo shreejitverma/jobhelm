@@ -252,7 +252,8 @@ export const m = {
       `JobHelm does not know "${place}", so it shows jobs everywhere. Try a city, region, or country.`,
     locationUnclear: "location unclear",
     statesPay: "Says what it pays",
-    upFor: (days: number) => `Up for ${count(days, "day", "days")}`,
+    upFor: (days: number) =>
+      days > 365 ? "Up for more than a year" : `Up for ${count(days, "day", "days")}`,
     oldHint:
       "It may no longer be active. Look at the posting, or ask, before you spend time on it.",
     addedByYou: "Added by you",

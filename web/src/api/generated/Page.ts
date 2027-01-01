@@ -11,4 +11,8 @@ items: Array<T>,
 /**
  * How many there are on all pages.
  */
-total: number, };
+total: number, 
+/**
+ * How many of them come last because their location is unclear.
+ */
+unclear: number, };

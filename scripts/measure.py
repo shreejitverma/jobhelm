@@ -94,8 +94,8 @@ def requests(server):
 
     def add_and_remove_job():
         new = {"title": "Cook", "company": "Cafe", "location": "", "url": "", "text": SENTENCES}
-        added = server.json("POST", "/api/jobs", new)["job"]["id"]
-        server.ask("DELETE", f"/api/jobs/{added}")
+        added = server.json("POST", "/api/jobs", new)["job"]
+        server.ask("DELETE", f"/api/jobs/{added['id']}?based_on={added['described_at']}")
 
     def get(path):
         return lambda: server.ask("GET", path)

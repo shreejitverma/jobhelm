@@ -117,7 +117,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
         });
     }
     let places = app.clone();
-    let (page, sure, fits) = app
+    let (page, fits) = app
         .with_store(move |store| {
             let mut known = places.places();
             let fits: HashMap<String, Match> = store
@@ -139,22 +139,15 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
                     .map(|(location, _)| location.clone())
                     .collect::<Vec<String>>()
             };
-            let mut places = Locations {
+            let places = Locations {
                 sure: having(Match::Yes),
-                unclear: Vec::new(),
+                unclear: having(Match::Maybe),
             };
-            let only_sure = JobQuery {
-                locations: Some(places.clone()),
-                limit: 0,
-                ..query.clone()
-            };
-            let total_sure = store.jobs(&only_sure)?.total;
-            places.unclear = having(Match::Maybe);
             let query = JobQuery {
                 locations: Some(places),
                 ..query
             };
-            Ok((store.jobs(&query)?, total_sure, fits))
+            Ok((store.jobs(&query)?, fits))
         })
         .await?;
     let items = page.items.into_iter().map(|job| {
@@ -167,7 +160,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
     Ok(JobList {
         items: items.collect(),
         total: page.total,
-        unclear: page.total.saturating_sub(sure),
+        unclear: page.unclear,
         place_unknown: false,
     })
 }
