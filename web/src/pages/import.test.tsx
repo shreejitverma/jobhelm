@@ -164,3 +164,12 @@ it("makes it plain that an answer is missing, and leads to the question", async 
   await user.selectOptions(word, "applied");
   await waitFor(() => expect(screen.queryByText(m.importing.waiting)).toBeNull());
 });
+
+describe("licenses", () => {
+  it("are behind a link, since they fill a book", async () => {
+    useServer();
+    open("#/settings?section=data");
+    const link = await screen.findByRole("link", { name: new RegExp(m.data.licenses) });
+    expect(link).toHaveAttribute("href", "/api/licenses");
+  });
+});

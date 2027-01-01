@@ -52,13 +52,13 @@ jobs:
       - name: Package
         run: |
           mkdir out
-          cp LICENSE README.md docs/THIRD_PARTY.md crates/cv/data/COPYRIGHT-ESDB.txt out/
+          cp LICENSE README.md docs/THIRD_PARTY.md crates/cv/data/COPYRIGHT-ESDB.txt crates/app/licenses.txt out/
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/$TARGET/release/jobhelm.exe" out/
             (cd out && 7z a -bd "../jobhelm-$NAME.zip" .)
           else
             cp "target/$TARGET/release/jobhelm" out/
-            tar -czf "jobhelm-$NAME.tar.gz" -C out jobhelm LICENSE README.md THIRD_PARTY.md COPYRIGHT-ESDB.txt
+            tar -czf "jobhelm-$NAME.tar.gz" -C out jobhelm LICENSE README.md THIRD_PARTY.md COPYRIGHT-ESDB.txt licenses.txt
           fi
       - name: Unpack it and try it
         run: scripts/try-package.sh jobhelm-"$NAME".*

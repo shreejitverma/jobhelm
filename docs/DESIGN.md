@@ -383,7 +383,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `GET /import`, `DELETE /import/{id}` | | the last import or `null`, `ImportUndone` |
 | `GET /backup` | | the database as one file |
 | `POST /restore/check`, `POST /restore` | the file as the body | `BackupSummary`, `RestoreDone` |
-| `GET /licenses` | | the notices of others' data, as text |
+| `GET /licenses` | | the licenses of all data and software of others inside JobHelm, as text |
 | `POST /quit` | `{ anyway? }` | 204; 409 when something is being read or brought back. A restore is always finished first |
 
 ### web

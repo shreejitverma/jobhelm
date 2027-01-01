@@ -2013,7 +2013,14 @@ async fn a_backup_can_be_downloaded_looked_into_and_restored() {
 #[tokio::test]
 async fn the_licenses_are_shown() {
     let text = Desk::new().get("/api/licenses").await.text();
-    for notice in ["CC BY 4.0", "GeoNames", "## Word list"] {
+    for notice in [
+        "CC BY 4.0",
+        "GeoNames",
+        "## Word list",
+        "## react 19",
+        "SIL OPEN FONT LICENSE",
+        "## The Rust standard library",
+    ] {
         assert!(text.contains(notice), "{notice}");
     }
 }

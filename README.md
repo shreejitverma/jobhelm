@@ -22,8 +22,8 @@ It is free, with no account, no ads, and no subscription.
 
 ## What it does
 
-- **Finds jobs.** Follow the employers you care about. JobHelm reads their public job pages and shows what is new.
-- **Checks your CV.** Get a score with clear reasons and fixes, and see which words from a job description your CV already covers.
+- **Finds jobs.** Search more than 25,000 employers by name and follow the ones you care about. JobHelm reads their public job pages and shows what is new.
+- **Checks your CV.** Get a score with clear reasons and fixes, and see what a job asks for that your CV does not mention yet.
 - **Keeps any job.** Paste a link or the text of a job from anywhere, and it stays after the posting is gone. Bring your own spreadsheet along, too.
 - **Tracks every application.** Move each one from saved to offer, with notes and a next step, so nothing is forgotten.
 - **Remembers who you know.** Note the people who could help, and JobHelm reminds you when you apply where they work.
@@ -37,24 +37,26 @@ It is free, with no account, no ads, and no subscription.
 
 ## Install
 
-> **The first release is being finished.**
-> The downloads below will work once it is out. Until then, you can build it yourself.
-
 **Mac and Linux.** Open Terminal, paste this line, and press Enter:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shreejitverma/jobhelm/main/install.sh | sh
 ```
 
-To get a given version, put `JOBHELM_VERSION=v0.1.0` before `sh`; `JOBHELM_BIN` chooses another folder than `~/.local/bin`.
+It goes into `~/.local/bin`.
+To choose another folder, put `JOBHELM_BIN=/your/folder` before `sh`. To choose a version, put `JOBHELM_VERSION=v0.1.0` there.
 
 **Windows.** Download `jobhelm-windows-x64.zip` from the [latest release](https://github.com/shreejitverma/jobhelm/releases/latest), unzip it, and open `jobhelm.exe`.
 Windows may warn that it does not know the app, because it is new and not yet signed.
 Choose **More info**, then **Run anyway**.
 
-Then type `jobhelm`, or open the app.
+Then open JobHelm from your apps, or type `jobhelm`.
 It opens in your browser, and a short setup guides you.
-To open it without a terminal from then on, type `jobhelm shortcut` once. To stop it, choose **Quit JobHelm** in Settings.
+On Windows, `jobhelm.exe shortcut` adds it to the Start menu.
+To stop it, choose **Quit JobHelm** in Settings.
+
+This is the first release.
+It has been tested on all three systems, but few people have used it yet, so please [say what goes wrong](https://github.com/shreejitverma/jobhelm/issues).
 
 <details>
 <summary>Build it yourself</summary>
@@ -75,8 +77,8 @@ cargo install --locked --path crates/app
 - Everything you enter stays on your computer. Your job search is in one file, and your browser remembers the kind of work you want.
 - JobHelm has no server, and it sends no usage data to anyone.
 - It contacts only the job pages you follow or give it a link to, your own email provider, and an AI service if you connect one.
-- Email access is read-only. JobHelm never sends, deletes, or marks anything as read, and it downloads the text only of messages that look like job mail.
-- Passwords are kept in your computer's own password store.
+- Email access is read-only. JobHelm never sends, deletes, or marks anything as read, and it downloads the text only of messages that look like job mail or come from an employer you track.
+- Passwords and AI keys are kept in your computer's own password store, and go only to the service you entered them for. A backup never contains them.
 - **It never applies for you, and never changes an application from an email without asking.**
 
 ## Questions
@@ -92,7 +94,7 @@ No. Finding jobs, checking your CV, reading replies, and tracking all work witho
 
 **Can I add any employer?**
 Search for it by name in Settings, or paste the link to its careers page.
-It works when the employer uses Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Recruitee, which many do.
+It works when the employer uses Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Teamtailor, which many do.
 For any other, paste the text of the job.
 
 **What about LinkedIn and Indeed?**
@@ -120,4 +122,5 @@ If JobHelm helps you, a star helps other job seekers find it.
 ## License
 
 [MIT](LICENSE). Free to use, change, and share.
+The employer list and place names come from open data, with [credits here](docs/THIRD_PARTY.md).
 Made by [Shreejit Verma](https://www.shreejitverma.com).

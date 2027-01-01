@@ -64,7 +64,7 @@ class Server:
 
     def memory(self):
         shown = subprocess.run(
-            ["ps", "-o", "rss=", "-p", str(self.process.pid)], capture_output=True, text=True
+            ["ps", "-o", "rss=", "-p", str(self.process.pid)], check=True, capture_output=True, text=True
         )
         return int(shown.stdout) / 1024
 
@@ -111,6 +111,9 @@ def requests(server):
         "jobs with a word in no job": get("/api/jobs?limit=50&text=zebra"),
         "jobs with three words": get("/api/jobs?limit=50&text=remote%20python%20nurse"),
         "jobs at a level": get("/api/jobs?limit=50&levels=senior"),
+        "jobs at a level or without one": get(
+            "/api/jobs?limit=50&levels=entry,unstated&place=Germany&text=nurse"
+        ),
         "jobs in a place": get("/api/jobs?limit=50&place=Berlin"),
         "jobs in a place, with a word": get("/api/jobs?limit=50&place=Germany&text=nurse"),
         "jobs in a place nobody knows": get("/api/jobs?limit=50&place=Qwertyville"),

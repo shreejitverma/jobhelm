@@ -896,7 +896,7 @@ export const m = {
     url: "Link to a careers page",
     urlPlaceholder: "https://",
     urlHint:
-      "Works with Greenhouse, Lever, Ashby, Workable, SmartRecruiters, and Recruitee pages. For remote jobs, try remotive.com, arbeitnow.com, or jobicy.com. LinkedIn and Indeed do not allow this.",
+      "Works with Greenhouse, Lever, Ashby, Workable, SmartRecruiters, and Teamtailor pages. For remote jobs, try remotive.com, arbeitnow.com, or jobicy.com. LinkedIn and Indeed do not allow this.",
     company: "Company name",
     add: "Watch this board",
     adding: "Reading this board...",
@@ -1074,6 +1074,8 @@ export const m = {
     words: "Words you said are right",
     wordsHint: "The CV check does not ask about these. Press one to remove it.",
     forgetWord: (word: string) => `Remove ${word}`,
+    licensesIntro:
+      "JobHelm is free software, made with the work of many others. Their licenses ask to be shown:",
     licenses: "Licenses and credits",
     setupTitle: "Guided setup",
     setupBody: "Go through the first steps again. Nothing you have is removed.",
