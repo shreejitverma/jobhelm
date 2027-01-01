@@ -5,7 +5,7 @@ import { formatDate, formatNumber, formatPercent } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
-import { Card, EmptyState, Loaded, PageHeader, StageTag } from "../ui/layout.tsx";
+import { Card, EmptyState, Loaded, Note, PageHeader, StageTag } from "../ui/layout.tsx";
 
 export function InsightsPage() {
   const overview = useOverview();
@@ -23,6 +23,9 @@ export function InsightsPage() {
           ) : (
             <div className="space-y-6">
               <Rates overview={data} />
+              {data.rates.left_out > 0 && (
+                <Note tone="info">{m.insights.leftOut(data.rates.left_out)}</Note>
+              )}
               <div className="grid items-start gap-6 lg:grid-cols-2">
                 <Funnel funnel={data.funnel} />
                 <Weekly weeks={data.weeks} />
@@ -126,6 +129,7 @@ function Sources({ sources }: { sources: SourceInsight }) {
       </table>
       <p className="mt-4 text-[0.8125rem] leading-relaxed text-muted-foreground">
         {m.insights.sourcesNote}
+        {sources.left_out > 0 && ` ${m.insights.sourcesLeftOut(sources.left_out)}`}
       </p>
     </Card>
   );

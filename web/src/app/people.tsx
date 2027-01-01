@@ -179,10 +179,13 @@ function PersonHere({
       // Asking is about one job, so that job has to be in the pipeline.
       const id = application?.id ?? (job ? await tracker.track(job, "saved") : undefined);
       if (id === undefined) return;
-      await api.setAsked(id, person.id, { asked_on: day });
+      const { links } = await api.setAsked(id, person.id, { asked_on: day });
+      const reminder = links.find((each) => each.application_id === id)?.reminder_on;
       await peopleChanged();
       forget(keptAs);
-      notify.say(day ? m.people.askedToast(person.name) : m.common.saved);
+      if (!day) notify.say(m.common.saved);
+      else if (reminder) notify.say(m.people.askedToast(person.name, formatDate(reminder)));
+      else notify.say(m.people.askedNoReminder(person.name));
     } catch (error) {
       notify.problem(messageOf(error));
     } finally {

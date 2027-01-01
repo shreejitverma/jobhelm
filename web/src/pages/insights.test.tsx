@@ -1,0 +1,33 @@
+import { screen } from "@testing-library/react";
+import { expect, it } from "vitest";
+import type { Overview } from "../api/types.ts";
+import { m } from "../messages.ts";
+import type { MockServer } from "../mock/server.ts";
+import { open, useServer } from "../test/render.tsx";
+
+/** Answers with an overview in which some applications do not count. */
+function leaveOut(server: MockServer, rates: number, sources: number) {
+  const { handle } = server;
+  server.handle = async (url, init) => {
+    const answer = await handle(url, init);
+    if (url.pathname !== "/api/overview") return answer;
+    const overview = (await answer.json()) as Overview;
+    overview.rates.left_out = rates;
+    overview.sources.left_out = sources;
+    return new Response(JSON.stringify(overview));
+  };
+}
+
+it("says how many applications the interview numbers leave out, and why", async () => {
+  leaveOut(useServer(), 12, 1);
+  open("#/insights");
+  expect(await screen.findByText(m.insights.leftOut(12))).toBeVisible();
+  expect(screen.getByText(new RegExp(m.insights.sourcesLeftOut(1)))).toBeVisible();
+});
+
+it("says nothing about that when none are left out", async () => {
+  leaveOut(useServer(), 0, 0);
+  open("#/insights");
+  await screen.findByText(m.insights.funnelTitle);
+  expect(screen.queryByText(/spreadsheet/)).toBeNull();
+});

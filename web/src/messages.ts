@@ -366,8 +366,9 @@ export const m = {
     askedOn: (date: string) => `Asked on ${date}`,
     askedDate: "When did you ask?",
     askedRecently: "You asked for a referral this month",
-    askedToast: (name: string) =>
-      `Noted. JobHelm will remind you once, in about a week, about ${name}.`,
+    askedToast: (name: string, day: string) =>
+      `Noted. JobHelm will remind you about ${name} once, on ${day}.`,
+    askedNoReminder: (name: string) => `Noted that you asked ${name}.`,
     notAsked: "I did not ask",
     changeDate: "Change",
     edit: (name: string) => `Edit ${name}`,
@@ -779,6 +780,10 @@ export const m = {
     noRate: "Not yet",
     ofSent: "of applications sent",
     sentSoFar: "since you started",
+    leftOut: (n: number) =>
+      `${count(n, "application", "applications")} from your spreadsheet ${n === 1 ? "is" : "are"} not in the interview and offer numbers above. ${n === 1 ? "It was" : "They were"} closed already, and the file did not say how far ${n === 1 ? "it" : "they"} got.`,
+    sourcesLeftOut: (n: number) =>
+      `${count(n, "application", "applications")} from your spreadsheet ${n === 1 ? "does" : "do"} not count here, because the file did not say how far ${n === 1 ? "it" : "they"} got.`,
     funnelTitle: "How far applications got",
     funnelHint: "Each bar counts applications that reached that stage or went further.",
     funnelCaption: "Applications that reached each stage",

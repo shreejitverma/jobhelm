@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { invalidate } from "../api/store.ts";
 import { addDays, formatDate, today } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { changes, halfFill, open, useServer } from "../test/render.tsx";
@@ -142,12 +143,38 @@ describe("people", () => {
     await waitFor(() => expect(server.state.people[0]?.name).not.toBe("Imani Clarke"));
   });
 
+  it("promises a reminder only when one will come, and names its day", async () => {
+    const server = useServer();
+    const ask = async (role: string) => {
+      const { user, unmount } = open("#/pipeline");
+      await user.click(await screen.findByRole("button", { name: role }));
+      const person = server.state.people[0];
+      if (person) person.company = screen.getByLabelText<HTMLInputElement>(/^Company/).value;
+      await user.keyboard("{Escape}");
+      await invalidate("people");
+      await user.click(screen.getByRole("button", { name: role }));
+      const label = m.people.askedLabel("Imani Clarke");
+      await user.click(await screen.findByRole("button", { name: label }));
+      return unmount;
+    };
+    const unmount = await ask("Electrician");
+    const day = formatDate(addDays(today(), 7));
+    expect(await screen.findByText(m.people.askedToast("Imani Clarke", day))).toBeVisible();
+    unmount();
+    // An interview is under way, so nobody needs a reminder about a referral.
+    await ask("Ward nurse, surgery");
+    expect(await screen.findByText(m.people.askedNoReminder("Imani Clarke"))).toBeVisible();
+    expect(screen.queryByText(/remind you/)).toBeNull();
+  });
+
   it("does not change the day someone was asked to one that is half filled in", async () => {
     const server = useServer();
     const person = server.state.people[0];
     const application = server.state.applications.find((each) => each.role === "Electrician");
     if (!person || !application) throw new Error("nobody to ask");
-    person.links = [{ application_id: application.id, asked_on: addDays(today(), -3) }];
+    person.links = [
+      { application_id: application.id, asked_on: addDays(today(), -3), reminder_on: null },
+    ];
     const { user } = open("#/pipeline");
     await user.click(await screen.findByRole("button", { name: "Electrician" }));
     await user.click(await screen.findByRole("button", { name: m.people.changeDate }));

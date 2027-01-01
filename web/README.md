@@ -27,3 +27,8 @@ With `dev:mock`, add one of these before the `#` in the address: `?mock=empty` (
 - `public/theme.js` sets the theme before the first paint. It is a file of its own because inline scripts are blocked.
 - Job descriptions, emails, and AI text are shown as plain text, and a link from outside is used only when it starts with `http://` or `https://`.
 - Theme, setup, and "what you want" are kept in the browser. Everything else is in JobHelm's database.
+- Text that was typed and not saved goes through `src/lib/kept.ts`: it stays in memory when another page is opened, and never reaches the browser's storage, because it can be a password or a CV.
+- After a conflict, show `src/app/conflict.tsx` and wait for the choice. Never take over the newer version's `updated_at` before the user has seen what changed.
+- "Nothing new" may only be said after a check that counts: see `mailCheck` and `boardsCheck` in `src/app/data.ts`. Data that failed to load is shown as failed, never as empty.
+- Dates use `DateField`. A half-filled date reads as empty, and only the field itself knows.
+- A busy button stays focusable, and a list keeps the focus when a row goes (`src/ui/rows.ts`), so that keyboard users keep their place.
