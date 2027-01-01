@@ -1,0 +1,19 @@
+Senior Backend Engineer
+
+What you'll do
+Design and run services that move money. Go the extra mile for reliability.
+
+What we're looking for
+- 5+ years of backend experience
+- Go, Java or Rust
+- PostgreSQL or MySQL
+- Kubernetes and Docker
+- Experience with event-driven systems and Kafka
+- CI/CD
+
+Bonus points
+- GraphQL
+- Terraform
+
+Perks
+Learning budget, remote work, and a MacBook.
