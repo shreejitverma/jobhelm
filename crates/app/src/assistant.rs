@@ -1,12 +1,12 @@
 //! Optional help from an AI provider the user connected.
 
+use jobhelm_ai::{CvAdvice, FactWarning, SuggestedModel, check_facts};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ts_rs::TS;
 
 use crate::{
     App, Kind, Problem,
-    cv::{self, JobChoice},
+    cv::{self, ChosenJob, JobChoice},
     secrets::Secret,
     services::{AiConnection, AiProvider},
 };
@@ -85,6 +85,8 @@ pub struct AiRequest {
 pub struct AiText {
     /// The draft.
     pub text: String,
+    /// What it claims and the user's own words do not.
+    pub warnings: Vec<FactWarning>,
 }
 
 /// The AI connection, without its key.
@@ -112,7 +114,13 @@ pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
     if model.is_empty() {
         return Err(Problem::invalid("Enter the name of the AI model."));
     }
-    let base_url = checked_url(provider, update.base_url.as_deref())?;
+    let base_url = match provider {
+        AiProvider::Anthropic => None,
+        AiProvider::OpenAiCompatible => {
+            let url = update.base_url.unwrap_or_default();
+            Some(url.trim().trim_end_matches('/').to_owned())
+        }
+    };
     // A saved key only ever goes to the address it was entered for.
     let same_place = before
         .as_ref()
@@ -128,6 +136,20 @@ pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
     if provider == AiProvider::Anthropic && !has_key {
         return Err(Problem::invalid("Enter your Anthropic API key."));
     }
+    app.services()
+        .check_ai(&AiConnection {
+            provider,
+            model: model.clone(),
+            base_url: base_url.clone(),
+            key: match &key {
+                KeyChange::Save(key) => Some(key.clone()),
+                // Reading the saved key may ask the user for permission, and it
+                // was checked when it was saved.
+                KeyChange::Keep => Some(Secret::new("saved")),
+                KeyChange::Forget => None,
+            },
+        })
+        .map_err(|error| Problem::invalid(error.0))?;
     let settings = Settings {
         provider,
         model,
@@ -161,47 +183,18 @@ async fn replace(app: &App, settings: Option<Settings>, key: KeyChange) -> Resul
     Ok(())
 }
 
-/// The provider's address. A key must not cross a network in the clear, so
-/// plain http is only for this computer.
-fn checked_url(provider: AiProvider, url: Option<&str>) -> Result<Option<String>, Problem> {
-    let url = url.map_or_default(str::trim).trim_end_matches('/');
-    match provider {
-        AiProvider::Anthropic => return Ok(None),
-        AiProvider::OpenAiCompatible if url.is_empty() => {
-            return Err(Problem::invalid(
-                "Enter the address of the AI service, such as http://localhost:11434/v1.",
-            ));
-        }
-        AiProvider::OpenAiCompatible => {}
-    }
-    let parsed: Option<axum::http::Uri> = url.parse().ok();
-    let allowed = parsed.is_some_and(|parsed| {
-        let host = parsed.host().unwrap_or_default();
-        let user_info = parsed
-            .authority()
-            .is_some_and(|authority| authority.as_str().contains('@'));
-        let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
-        !host.is_empty()
-            && !user_info
-            && match parsed.scheme_str() {
-                Some("https") => true,
-                Some("http") => local,
-                _ => false,
-            }
-    });
-    if !allowed {
-        return Err(Problem::invalid(
-            "The address must start with https://. Only a service on this computer can use \
-             http://.",
-        ));
-    }
-    Ok(Some(url.to_owned()))
+/// Models to offer in the settings.
+#[must_use]
+pub fn suggested_models(app: &App) -> &'static [SuggestedModel] {
+    app.services().suggested_models()
 }
 
-/// Suggests better wording for the saved CV: `CvAdvice`.
-pub async fn improve_cv(app: &App, request: AiRequest) -> Result<Value, Problem> {
+/// Suggests better wording for the saved CV.
+pub async fn improve_cv(app: &App, request: AiRequest) -> Result<CvAdvice, Problem> {
     let task = Task::prepare(app, request.job).await?;
-    let advice = app.services().improve_cv(&task.ai, &task.cv, &task.job);
+    let advice = app
+        .services()
+        .improve_cv(&task.ai, &task.cv, &task.job.text);
     Ok(advice.await?)
 }
 
@@ -211,9 +204,9 @@ pub async fn cover_letter(app: &App, request: AiRequest) -> Result<AiText, Probl
     let notes = request.notes.unwrap_or_default();
     let text = app
         .services()
-        .cover_letter(&task.ai, &task.cv, &task.job, notes.trim())
+        .cover_letter(&task.ai, &task.cv, &task.job.text, notes.trim())
         .await?;
-    Ok(AiText { text })
+    Ok(task.checked(text, &notes))
 }
 
 /// Drafts an answer to a question on an application form.
@@ -225,26 +218,36 @@ pub async fn answer(app: &App, request: AiRequest) -> Result<AiText, Problem> {
     let task = Task::prepare(app, request.job).await?;
     let text = app
         .services()
-        .answer(&task.ai, &task.cv, &task.job, &question)
+        .answer(&task.ai, &task.cv, &task.job.text, &question)
         .await?;
-    Ok(AiText { text })
+    Ok(task.checked(text, ""))
 }
 
 /// What every request to the provider needs.
 struct Task {
     ai: AiConnection,
     cv: String,
-    job: String,
+    job: ChosenJob,
 }
 
 impl Task {
     async fn prepare(app: &App, choice: JobChoice) -> Result<Self, Problem> {
         let ai = connection(app).await?;
         let cv = cv::text(app).await?;
-        let job = cv::job_text(app, choice)
+        let job = cv::chosen_job(app, choice)
             .await?
             .ok_or_else(|| Problem::invalid("Choose a job, or paste its description."))?;
         Ok(Self { ai, cv, job })
+    }
+
+    /// The draft, with a warning for each fact that the user did not give. The
+    /// employer's name is expected. The rest of the posting is not a source: a
+    /// skill that only the posting names is not one the user has.
+    fn checked(&self, text: String, notes: &str) -> AiText {
+        AiText {
+            warnings: check_facts(&text, &[&self.cv, notes, &self.job.company]),
+            text,
+        }
     }
 }
 

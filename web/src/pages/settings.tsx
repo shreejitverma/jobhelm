@@ -1,9 +1,9 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { setResource } from "../api/store.ts";
-import type { AiStatus, AiUpdate } from "../api/types.ts";
+import type { AiStatus, AiUpdate, SuggestedModel } from "../api/types.ts";
 import { AddBoard, CatalogPicker, WatchedBoards } from "../app/boards.tsx";
-import { useAi } from "../app/data.ts";
+import { useAi, useAiModels } from "../app/data.ts";
 import { ANYTHING, LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail, MailAccounts } from "../app/mail.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
@@ -251,6 +251,9 @@ function AiForm({ status }: { status: AiStatus }) {
         <div>
           <RadioChips label={m.ai.provider} options={AI_CHOICES} value={choice} onChange={choose} />
           <p className="mt-3 text-sm text-muted-foreground">{AI_HINTS[choice]}</p>
+          {choice !== "off" && (
+            <p className="mt-2 text-sm text-muted-foreground">{m.ai.dataNote}</p>
+          )}
         </div>
         {problems.request && (
           <Note tone="bad" alert>
@@ -269,6 +272,13 @@ function AiForm({ status }: { status: AiStatus }) {
         )}
         {choice !== "off" && (
           <>
+            <ModelChoices
+              anthropic={choice === "anthropic"}
+              onChoose={(suggested) => {
+                setModel(suggested.model);
+                if (suggested.base_url) setBaseUrl(suggested.base_url);
+              }}
+            />
             <TextField
               label={m.ai.model}
               autoComplete="off"
@@ -301,6 +311,41 @@ function AiForm({ status }: { status: AiStatus }) {
         </Button>
       </form>
     </Card>
+  );
+}
+
+/** Models that are known to work, with what to know about each. Any other name works too. */
+function ModelChoices({
+  anthropic,
+  onChoose,
+}: {
+  anthropic: boolean;
+  onChoose: (suggested: SuggestedModel) => void;
+}) {
+  const models = useAiModels();
+  const fitting = (models.data ?? []).filter((each) => (each.base_url === "") === anthropic);
+  if (fitting.length === 0) return null;
+  return (
+    <div>
+      <p className="mb-1.5 text-sm font-medium">{m.ai.suggestions}</p>
+      <ul className="divide-y rounded-card border">
+        {fitting.map((each) => (
+          <li key={each.model} className="flex items-center gap-4 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-mono text-sm break-words">{each.model}</p>
+              <p className="text-[0.8125rem] leading-snug text-muted-foreground">{each.note}</p>
+            </div>
+            <Button
+              size="small"
+              aria-label={m.ai.chooseModelLabel(each.model)}
+              onClick={() => onChoose(each)}
+            >
+              {m.ai.chooseModel}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

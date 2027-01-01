@@ -227,6 +227,81 @@ fn a_posting_is_stored_as_published() {
 }
 
 #[test]
+fn feed_postings_close_when_no_read_lists_them_for_a_while() {
+    let mut store = Store::in_memory().unwrap();
+    let feed = |id: &str| Posting {
+        source: "remotive".into(),
+        ..posting(id, id)
+    };
+    store
+        .record_board(
+            "remotive",
+            &[feed("stays"), feed("gone")],
+            false,
+            days_ago(40),
+        )
+        .unwrap();
+    store
+        .record_board(BOARD, &[posting("other", "other")], true, days_ago(40))
+        .unwrap();
+    store
+        .record_board("remotive", &[feed("stays")], false, days_ago(20))
+        .unwrap();
+    let mut close = |days| {
+        let now = days_ago(0);
+        store
+            .close_unlisted("remotive", days_ago(days), now)
+            .unwrap()
+    };
+    assert_eq!(close(41), 0);
+    assert_eq!(close(30), 1);
+    assert_eq!(close(30), 0);
+    assert_eq!(titles(&store, &JobQuery::default()), ["other", "stays"]);
+
+    // Listed again, it is open again.
+    let outcome = store
+        .record_board("remotive", &[feed("gone")], false, days_ago(0))
+        .unwrap();
+    assert_eq!(outcome.updated, 1);
+    assert_eq!(store.jobs(&JobQuery::default()).unwrap().total, 3);
+}
+
+#[test]
+fn closing_a_board_can_be_undone_exactly() {
+    let mut store = Store::in_memory().unwrap();
+    let both = [posting("1", "Nurse"), posting("2", "Cook")];
+    store.record_board(BOARD, &both, true, days_ago(5)).unwrap();
+    store
+        .record_board(BOARD, &both[..1], true, days_ago(4))
+        .unwrap();
+    store.close_board(BOARD, days_ago(3)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
+    store.reopen_board(BOARD, days_ago(3)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
+}
+
+#[test]
+fn a_description_fetched_later_is_kept_and_can_be_searched() {
+    let mut store = Store::in_memory().unwrap();
+    let listed = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    let read = [listed];
+    store.record_board(BOARD, &read, true, days_ago(2)).unwrap();
+    let id = store.jobs(&JobQuery::default()).unwrap().items[0].id;
+    let job = store.set_description(id, "Care on a Night ward").unwrap();
+    assert_eq!(job.posting.description, "Care on a Night ward");
+    let outcome = store.record_board(BOARD, &read, true, days_ago(1)).unwrap();
+    assert_eq!(outcome, BoardOutcome::default());
+    assert_eq!(titles(&store, &search("night")), ["Nurse"]);
+    assert!(matches!(
+        store.set_description(99, "x"),
+        Err(StoreError::NotFound("job"))
+    ));
+}
+
+#[test]
 fn text_search_needs_every_word_and_ignores_case_in_any_language() {
     let mut store = Store::in_memory().unwrap();
     let mut postings = [

@@ -54,7 +54,7 @@ pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 
 /// Each step takes the database from one version to the next. Never edit a step
 /// that has been released; add another.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("last_listed.sql")];
 
 /// How long to wait while another JobHelm is writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -232,6 +232,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row, ("\"dark\"".into(), "none".into()));
+    }
+
+    #[test]
+    fn jobs_from_the_first_version_count_as_listed_when_first_seen() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("jobhelm.db");
+        let mut old = Connection::open(&path).unwrap();
+        migrate(&mut old, &MIGRATIONS[..1]).unwrap();
+        old.execute(
+            "INSERT INTO jobs (source, external_id, company, title, url, location, description,
+                 search_text, listed_on, first_seen)
+             VALUES ('remotive', '1', 'Acme', 'Nurse', 'https://x.example', '', '', 'nurse',
+                 '2026-06-01', 1000000)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.jobs(&JobQuery::default()).unwrap().total, 1);
+        let moment = |second| jiff::Timestamp::from_second(second).unwrap();
+        let mut close = |since| store.close_unlisted("remotive", moment(since), moment(9));
+        assert_eq!(close(1).unwrap(), 0);
+        assert_eq!(close(2).unwrap(), 1);
     }
 
     #[test]

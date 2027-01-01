@@ -16,6 +16,8 @@ mod imap;
 mod message;
 mod pattern;
 mod sync;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod text;
 
 pub use classify::classify;

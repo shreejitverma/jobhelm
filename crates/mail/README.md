@@ -36,5 +36,13 @@ cargo test -p jobhelm-mail -- --ignored greenmail
 docker stop jobhelm-greenmail
 ```
 
+Another ignored test takes a reply from that server to an approved change in the app:
+
+```sh
+cargo test -p jobhelm --test greenmail -- --ignored
+```
+
+To try it in the browser, start the app with `cargo run -p jobhelm --example rehearsal -- --data-dir FOLDER --port 4700`, and add `me@example.test` with the server `127.0.0.1` and port 3993.
+Both use the `testing` feature of this crate, which accepts any certificate and does not compile in a release build.
 Start a fresh container for each run, because the test expects an empty mailbox.
 Set `GREENMAIL_IMAPS` and `GREENMAIL_SMTP` to use other ports.

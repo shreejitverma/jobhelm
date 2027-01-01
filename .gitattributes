@@ -1,0 +1,6 @@
+# The same bytes on every system: fixtures, the schema, and generated types are compared as they are.
+* text=auto eol=lf
+*.pdf binary
+*.docx binary
+*.png binary
+*.woff2 binary

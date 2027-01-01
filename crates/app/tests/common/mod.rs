@@ -6,10 +6,13 @@
     reason = "a panic in a test helper is the failure report, and no test file uses all of it"
 )]
 
+pub mod rehearsal;
+
 use std::{
     borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -19,16 +22,17 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
+use jobhelm_ai::{CvAdvice, CvEdit, SuggestedModel};
 use jobhelm_app::{
     App,
+    live::Live,
     secrets::{Secret, Secrets, SecretsError},
     server,
-    services::{
-        AiConnection, BoardRead, FolderRead, MailAccount, ReadCv, ServiceError, ServiceResult,
-        Services,
-    },
+    services::{AiConnection, BoardRules, ServiceError, ServiceResult, Services},
 };
 use jobhelm_core::{Posting, Reply, Signal, Store};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_sources::{BoardRead, CatalogEntry};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
@@ -72,7 +76,7 @@ impl Secrets for FakeSecrets {
 
 /// What a mail read was asked.
 pub struct MailRead {
-    pub checkpoints: HashMap<String, Value>,
+    pub checkpoints: HashMap<String, Checkpoint>,
     pub companies: Vec<String>,
     pub password: String,
 }
@@ -81,6 +85,12 @@ pub struct MailRead {
 pub struct FakeServices {
     /// What each board answers. A board that is not here crashes.
     pub boards: Mutex<HashMap<String, ServiceResult<BoardRead>>>,
+    /// What each job's description answers, by its id on the board.
+    pub descriptions: Mutex<HashMap<String, ServiceResult<Option<String>>>>,
+    /// The boards that were read, in order.
+    pub board_reads: Mutex<Vec<String>>,
+    /// The shortest time between two reads of a board.
+    pub min_interval: Mutex<Duration>,
     /// Permits to read a board, for tests that look at a refresh in progress.
     pub gate: Semaphore,
     /// What reading mail answers.
@@ -95,6 +105,9 @@ impl Default for FakeServices {
     fn default() -> Self {
         Self {
             boards: Mutex::default(),
+            descriptions: Mutex::default(),
+            board_reads: Mutex::default(),
+            min_interval: Mutex::default(),
             gate: Semaphore::new(Semaphore::MAX_PERMITS),
             mail: Mutex::new(Ok(Vec::new())),
             mail_reads: Mutex::default(),
@@ -115,22 +128,38 @@ impl Services for FakeServices {
     fn board_key(&self, link: &str) -> Option<String> {
         link.strip_prefix("https://boards.example/")
             .map(|rest| format!("greenhouse:{}", rest.split(['/', '?']).next().unwrap()))
-            .or_else(|| link.starts_with("greenhouse:").then(|| link.to_owned()))
+            .or_else(|| {
+                let is_key = link.starts_with("greenhouse:") || link == "remotive";
+                is_key.then(|| link.to_owned())
+            })
+    }
+    fn board_rules(&self, key: &str) -> Option<BoardRules> {
+        let is_feed = key == "remotive";
+        Some(BoardRules {
+            service: if is_feed { "Remotive" } else { "Greenhouse" },
+            is_feed,
+            min_interval: *self.min_interval.lock().unwrap(),
+        })
     }
     async fn read_board(&self, key: &str, _company: Option<&str>) -> ServiceResult<BoardRead> {
+        self.board_reads.lock().unwrap().push(key.to_owned());
         self.gate.acquire().await.unwrap().forget();
         let answer = self.boards.lock().unwrap().get(key).cloned();
         answer.unwrap()
     }
-    fn catalog(&self) -> ServiceResult<Value> {
-        Ok(json!([{ "company": "Acme", "board": "greenhouse:acme", "fields": ["health"] }]))
+    async fn description(&self, _key: &str, external_id: &str) -> ServiceResult<Option<String>> {
+        let answers = self.descriptions.lock().unwrap();
+        answers.get(external_id).cloned().unwrap_or(Ok(None))
+    }
+    fn catalog(&self) -> &'static [CatalogEntry] {
+        jobhelm_sources::catalog()
     }
     fn guess_mail_host(&self, address: &str) -> Option<String> {
         address
             .ends_with("@mail.example")
             .then(|| "imap.mail.example".to_owned())
     }
-    async fn test_login(&self, _account: &MailAccount, password: &Secret) -> ServiceResult<()> {
+    async fn test_login(&self, _account: &Account, password: &Secret) -> ServiceResult<()> {
         if password.expose() == PASSWORD {
             Ok(())
         } else {
@@ -139,43 +168,38 @@ impl Services for FakeServices {
     }
     async fn read_mail(
         &self,
-        _account: &MailAccount,
+        _account: &Account,
         password: &Secret,
-        checkpoints: &HashMap<String, Value>,
-        companies: &[String],
+        checkpoints: &HashMap<String, Checkpoint>,
+        options: &SyncOptions,
     ) -> ServiceResult<Vec<FolderRead>> {
         self.mail_reads.lock().unwrap().push(MailRead {
             checkpoints: checkpoints.clone(),
-            companies: companies.to_vec(),
+            companies: options.companies.clone(),
             password: password.expose().to_owned(),
         });
         self.mail.lock().unwrap().clone()
     }
-    fn read_cv(&self, bytes: &[u8], file_name: &str) -> ServiceResult<ReadCv> {
-        let text = String::from_utf8(bytes.to_vec())
-            .map_err(|_| ServiceError("JobHelm cannot read this kind of file.".into()))?;
-        assert!(text != "crash", "the CV reader crashed");
-        Ok(ReadCv {
-            document: json!({ "text": text, "file_name": file_name }),
-            text,
-        })
+    fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {
+        // Checking sends nothing, so the real one does it here too.
+        Live::new()?.check_ai(ai)
     }
-    fn review_cv(&self, document: &Value, job: Option<&str>) -> ServiceResult<Value> {
-        Ok(json!({
-            "score": 72,
-            "findings": [{
-                "severity": "warning",
-                "message": "There is no phone number.",
-                "fix": "Add one at the top.",
-                "where": "Contact details",
-            }],
-            "matched": [document["text"]],
-            "missing": job.map_or_default(|job| vec![job]),
-        }))
+    fn suggested_models(&self) -> &'static [SuggestedModel] {
+        jobhelm_ai::suggested_models()
     }
-    async fn improve_cv(&self, ai: &AiConnection, cv: &str, job: &str) -> ServiceResult<Value> {
+    async fn improve_cv(&self, ai: &AiConnection, cv: &str, job: &str) -> ServiceResult<CvAdvice> {
         self.ask(ai, &[cv, job]);
-        Ok(json!({ "suggestions": ["Say how many patients."] }))
+        Ok(CvAdvice {
+            summary: "A good start.".into(),
+            edits: vec![CvEdit {
+                original: "Nurse".into(),
+                suggested: "Ward nurse".into(),
+                reason: "It is clearer.".into(),
+                warnings: Vec::new(),
+            }],
+            gaps: Vec::new(),
+            left_out: 0,
+        })
     }
     async fn cover_letter(
         &self,
@@ -185,7 +209,7 @@ impl Services for FakeServices {
         notes: &str,
     ) -> ServiceResult<String> {
         self.ask(ai, &[cv, job, notes]);
-        Ok("Dear Acme".into())
+        Ok("Dear Acme, I managed 12 wards.".into())
     }
     async fn answer(
         &self,
@@ -368,6 +392,10 @@ pub fn posting(id: &str, title: &str) -> Posting {
         description: format!("Work as a {title}."),
     }
 }
+
+/// A CV with what the checks look for, and "nurse" in it.
+pub const CV: &str = "Sam Ruiz\nsam@mail.example\n\nExperience\nNurse, Maplewood Care\n2021 - 2024\n\
+    - Cared for patients on night shifts\n\nSkills\nTriage, phlebotomy\n";
 
 pub fn board_read(postings: &[Posting], complete: bool) -> BoardRead {
     BoardRead {

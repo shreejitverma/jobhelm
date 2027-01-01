@@ -8,10 +8,17 @@
 
 use jobhelm_cv::{
     CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS, checks, from_text,
-    read, review,
+    read,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+/// The year "present" stands for in these tests.
+const THIS_YEAR: i16 = 2026;
+
+fn review(cv: &CvText, job: Option<&str>) -> CvReview {
+    jobhelm_cv::review(cv, job, THIS_YEAR)
+}
 
 fn fixtures(folder: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -560,4 +567,23 @@ fn the_longest_texts_are_checked_quickly() {
         }
     }
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn present_is_the_year_the_caller_gives() {
+    let words = "Cared for patients on a busy ward and trained new staff. ".repeat(9);
+    let cv = from_text(&format!(
+        "Ana Ruiz\nana@example.org\n\nExperience\nNurse, Maplewood Care\n2024 - present\n{words}"
+    ))
+    .unwrap();
+    let length = |year| {
+        jobhelm_cv::review(&cv, None, year)
+            .findings
+            .into_iter()
+            .filter(|finding| finding.group == CvGroup::Length)
+            .map(|finding| finding.code)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(length(2024), [""; 0]);
+    assert_eq!(length(2030), ["short"]);
 }

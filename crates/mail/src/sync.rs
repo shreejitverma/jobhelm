@@ -1,6 +1,6 @@
 //! Reads what is new in every folder of an account.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +38,7 @@ pub struct Account {
 }
 
 /// How far a folder has been read. Save it only after its replies are stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {
     /// The server's version of the folder's numbering. When it changes, the
     /// numbers mean nothing and the folder is read again.
@@ -47,6 +47,10 @@ pub struct Checkpoint {
     pub last_uid: u32,
     /// The earliest day that was read.
     pub since: Date,
+    /// The employers whose mail was looked for by name. Mail from one that is
+    /// not here may have been passed over, so it is looked for again.
+    #[serde(default)]
+    pub companies: Vec<String>,
 }
 
 /// What one folder held.
@@ -113,6 +117,10 @@ pub fn guess_host(address: &str) -> Option<&'static str> {
 /// `checkpoints` are the ones earlier reads returned, by folder name. An error
 /// means nothing could be read at all; a folder that fails is reported in its
 /// own [`FolderRead`] and the others are still read.
+///
+/// Mail that came before a company was added may have been passed over then.
+/// So for a company its checkpoint does not know, a folder is searched again
+/// from the first day that was read, for that company's name only.
 #[expect(clippy::implicit_hasher, reason = "callers keep a plain HashMap")]
 pub async fn sync(
     account: &Account,
@@ -165,7 +173,7 @@ impl<'a> Tls<'a> {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn with_config(account: &'a Account, config: rustls::ClientConfig) -> Self {
         Self {
             account,
@@ -194,7 +202,7 @@ impl Dial for Tls<'_> {
     }
 }
 
-fn connect_error(account: &Account, reason: &dyn std::fmt::Display) -> MailError {
+pub(crate) fn connect_error(account: &Account, reason: &dyn std::fmt::Display) -> MailError {
     MailError::Connect {
         host: text::one_line(&account.host),
         reason: text::one_line(&reason.to_string()),
@@ -244,6 +252,7 @@ pub(crate) async fn sync_over<D: Dial>(
     }
     let reader = Reader {
         account,
+        names: &options.companies,
         companies: Companies::new(&options.companies),
         since: first_day(now, options.days),
         now,
@@ -294,9 +303,29 @@ fn first_day(now: Timestamp, days: u32) -> Date {
     today.saturating_sub(Span::new().days(i64::from(days.min(MAX_DAYS))))
 }
 
+/// The names in `now` that are not in `before`, whatever their letter case.
+fn added(now: &[String], before: &[String]) -> Vec<String> {
+    let fold = |name: &String| name.trim().to_lowercase();
+    let before: HashSet<String> = before.iter().map(fold).collect();
+    now.iter()
+        .filter(|name| !before.contains(&fold(name)))
+        .cloned()
+        .collect()
+}
+
+fn is_job_head(head: &Head, companies: &Companies) -> bool {
+    is_job(
+        &head.from_address,
+        &head.from_name,
+        &head.subject,
+        companies,
+    )
+}
+
 /// What is the same for every folder of one sync.
 struct Reader<'a> {
     account: &'a Account,
+    names: &'a [String],
     companies: Companies,
     since: Date,
     now: Timestamp,
@@ -313,24 +342,17 @@ impl Reader<'_> {
         let known = checkpoint.filter(|known| opened.uid_validity == Some(known.uid_validity));
         let uids = self.new_messages(session, known).await?;
 
-        let uids: Vec<u32> = uids.into_iter().collect();
-        let mut replies = Vec::new();
-        for batch in uids.chunks(BATCH) {
-            for raw in session.heads(batch).await? {
-                let head = Head::parse(&raw.header);
-                let own = head
-                    .from_address
-                    .eq_ignore_ascii_case(self.account.address.trim());
-                if !own
-                    && is_job(
-                        &head.from_address,
-                        &head.from_name,
-                        &head.subject,
-                        &self.companies,
-                    )
-                {
-                    replies.push(self.reply(session, &raw, head).await?);
-                }
+        let mut replies = self
+            .job_mail(session, &uids, |head| is_job_head(head, &self.companies))
+            .await?;
+        if let Some(known) = known {
+            let added = Companies::new(&added(self.names, &known.companies));
+            if !added.is_empty() {
+                let mut passed = session.arrived(known.since, None).await?;
+                passed.retain(|uid| *uid <= known.last_uid && !uids.contains(uid));
+                let about_them =
+                    |head: &Head| added.named_in_head(head) && is_job_head(head, &added);
+                replies.extend(self.job_mail(session, &passed, about_them).await?);
             }
         }
         replies.sort_by_key(|reply| reply.received_at);
@@ -350,9 +372,34 @@ impl Reader<'_> {
                     .unwrap_or(0)
                     .max(known.map_or(0, |known| known.last_uid)),
                 since: known.map_or(self.since, |known| known.since.min(self.since)),
+                companies: self.names.to_vec(),
             }),
             error: None,
         })
+    }
+
+    /// The messages among `uids` whose headers `wanted` accepts. Only their
+    /// bodies are downloaded.
+    async fn job_mail<S: Connection>(
+        &self,
+        session: &mut Session<S>,
+        uids: &BTreeSet<u32>,
+        wanted: impl Fn(&Head) -> bool + Send + Sync,
+    ) -> Result<Vec<Reply>, MailError> {
+        let uids: Vec<u32> = uids.iter().copied().collect();
+        let mut replies = Vec::new();
+        for batch in uids.chunks(BATCH) {
+            for raw in session.heads(batch).await? {
+                let head = Head::parse(&raw.header);
+                let own = head
+                    .from_address
+                    .eq_ignore_ascii_case(self.account.address.trim());
+                if !own && wanted(&head) {
+                    replies.push(self.reply(session, &raw, head).await?);
+                }
+            }
+        }
+        Ok(replies)
     }
 
     async fn new_messages<S: Connection>(

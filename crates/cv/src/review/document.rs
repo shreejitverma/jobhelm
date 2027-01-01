@@ -407,7 +407,7 @@ pub(super) struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
-    pub(super) fn new(cv: &'a CvText) -> Self {
+    pub(super) fn new(cv: &'a CvText, this_year: i32) -> Self {
         let english = is_english(&cv.text);
         let mut document = Self {
             cv,
@@ -426,7 +426,7 @@ impl<'a> Document<'a> {
         document.read_items();
         for (index, line) in document.lines.iter().enumerate() {
             document.ranges.extend(
-                dates::ranges(line.text)
+                dates::ranges(line.text, this_year)
                     .into_iter()
                     .map(|range| (index, range)),
             );

@@ -3,6 +3,9 @@ import type {
   AiUpdate,
   Application,
   ApplicationDraft,
+  CatalogEntry,
+  CvFinding,
+  CvKeyword,
   CvReview,
   Decision,
   Job,
@@ -11,8 +14,10 @@ import type {
   NewBoard,
   NewMailAccount,
   Overview,
+  PastedCv,
   RefreshStatus,
   Stage,
+  SuggestedModel,
 } from "../api/types.ts";
 import { addDays, daysFromToday, isoDate, parseDate, today } from "../lib/format.ts";
 import { movesForward } from "../lib/stages.ts";
@@ -21,11 +26,12 @@ import {
   ANSWER,
   COVER_LETTER,
   emptyState,
+  fact,
   fullState,
   SAMPLE_CV,
   type State,
 } from "./data.ts";
-import { EMPLOYERS, makeJobs } from "./jobs.ts";
+import { EMPLOYERS, makeJobs, rulesOf } from "./jobs.ts";
 
 /** A stand-in for the JobHelm server that lives in the page. It keeps the rules of the real one. */
 export type MockServer = {
@@ -65,6 +71,15 @@ const FILTERS = [
   "include_hidden",
   "limit",
   "offset",
+];
+const MODELS: SuggestedModel[] = [
+  { model: "claude-opus-5-6", base_url: "", note: "Recommended for most work." },
+  { model: "claude-haiku-5-5", base_url: "", note: "The fastest and cheapest." },
+  {
+    model: "qwen3:8b",
+    base_url: "http://localhost:11434/v1",
+    note: "Runs on this computer with Ollama, so nothing leaves it.",
+  },
 ];
 const KEYWORDS = [
   "SQL",
@@ -151,7 +166,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
   const refreshStatus = (): RefreshStatus => {
     const total = state.boards.length;
     if (refreshStarted === null)
-      return { running: false, done: 0, total: 0, added: 0, failures: [] };
+      return { running: false, done: 0, total: 0, added: 0, skipped: 0, failures: [] };
     const read = Math.min(total, Math.floor((Date.now() - refreshStarted) / 450));
     const failures = state.boards
       .filter((board) => board.error !== null)
@@ -161,6 +176,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       done: read,
       total,
       added: 0,
+      skipped: 0,
       failures: read < total ? [] : failures,
     };
   };
@@ -175,7 +191,9 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     const board = {
       key,
       company,
+      ...rulesOf(key),
       last_read: null,
+      next_read: null,
       open_jobs: jobs.filter((job) => !job.closed_at).length,
       error: null,
     };
@@ -202,6 +220,11 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
           if (!FILTERS.includes(name)) throw new Refusal(`There is no filter called ${name}.`);
         }
         return reply(findJobs(state.jobs, query));
+      case "GET /jobs/*": {
+        const job = state.jobs.find((each) => each.id === id);
+        if (!job) throw new Refusal("That job is not here any more. Reload the page.", 404);
+        return reply(job);
+      }
       case "POST /jobs/*/hidden": {
         const job = state.jobs.find((each) => each.id === id);
         if (!job) throw new Refusal("That job is no longer here.", 404);
@@ -234,11 +257,13 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return done();
       case "GET /catalog":
         return reply(
-          EMPLOYERS.map((each) => ({
-            key: each.key,
-            company: each.name,
-            fields: each.fields,
-          })),
+          EMPLOYERS.filter((each) => !rulesOf(each.key).is_feed).map(
+            (each): CatalogEntry => ({
+              board: each.key,
+              company: each.name,
+              fields: each.fields,
+            }),
+          ),
         );
       case "POST /refresh":
         if (state.boards.length === 0) throw new Refusal("Add a job board first.");
@@ -345,6 +370,10 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "GET /cv":
         return reply(state.cv);
       case "PUT /cv": {
+        if (body && !(body instanceof FormData)) {
+          state.cv = { file_name: "Pasted text", text: (body as PastedCv).text };
+          return reply(state.cv);
+        }
         const file = body instanceof FormData ? body.get("file") : null;
         if (!(file instanceof File)) throw new Refusal("No file arrived. Choose it again.");
         const plain = /\.(txt|md)$/i.test(file.name);
@@ -375,7 +404,13 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "POST /ai/answer":
         if (!server.ai.connected) throw new Refusal("Set up AI in Settings first.");
         if (first === "improve-cv") return reply(ADVICE);
-        return reply({ text: first === "cover-letter" ? COVER_LETTER : ANSWER });
+        return reply(
+          first === "cover-letter"
+            ? { text: COVER_LETTER, warnings: [fact("number", "ten")] }
+            : { text: ANSWER, warnings: [] },
+        );
+      case "GET /ai/models":
+        return reply(MODELS);
 
       case "GET /export":
         return new Response(csv(state.applications), { headers: { "Content-Type": "text/csv" } });
@@ -412,7 +447,11 @@ function findJobs(jobs: Job[], query: URLSearchParams): { items: Job[]; total: n
     .sort((a, b) => (b.posted_on ?? b.first_seen).localeCompare(a.posted_on ?? a.first_seen));
   const offset = Number(query.get("offset") ?? 0);
   const limit = Number(query.get("limit") ?? 50);
-  return { items: found.slice(offset, offset + limit), total: found.length };
+  // SmartRecruiters only gives a description when one job is opened.
+  const items = found
+    .slice(offset, offset + limit)
+    .map((job) => (job.service === "SmartRecruiters" ? { ...job, description: "" } : job));
+  return { items, total: found.length };
 }
 
 function overviewOf(state: State): Overview {
@@ -467,57 +506,111 @@ function overviewOf(state: State): Overview {
   };
 }
 
-function review(state: State, choice: JobChoice): CvReview {
-  const text = state.cv?.text ?? "";
-  const job = state.jobs.find((each) => each.id === choice.job_id);
-  const wanted = (choice.job_description ?? job?.description ?? "").toLowerCase();
-  const words = KEYWORDS.filter((word) => wanted.includes(word.toLowerCase()));
-  const has = (word: string) => text.toLowerCase().includes(word.toLowerCase());
-  const matched = words.filter(has);
-  const missing = words.filter((word) => !has(word));
-  const keywordPoints = words.length > 0 ? Math.round((matched.length / words.length) * 20) : 14;
-  const breakdown = [
-    { name: "Easy for software to read", points: 24, max: 25 },
-    { name: "Clear results", points: 15, max: 25 },
-    { name: "Sections people expect", points: 18, max: 20 },
-    { name: "Length and layout", points: 9, max: 10 },
-    {
-      name: wanted ? "Words from the job" : "Words for your field",
-      points: keywordPoints,
-      max: 20,
-    },
-  ];
-  return {
-    score: breakdown.reduce((sum, part) => sum + part.points, 0),
-    breakdown,
-    findings: [
+/** Findings about the sample CV, each with the lines it is about. */
+const FINDINGS: CvFinding[] = [
+  {
+    code: "no_results",
+    group: "writing",
+    severity: "high",
+    message: "Few of your points say what came of your work.",
+    fix: "Add a number or a result to your strongest points, such as how many people you helped or what got better.",
+    where: "Line 15 in WORK HISTORY: - Helped people with daily life at home, and 1 more place",
+    places: [
+      { line: 15, section: "WORK HISTORY", excerpt: "- Helped people with daily life at home" },
+      { line: 19, section: "WORK HISTORY", excerpt: "- Worked on tills and stock" },
+    ],
+    points: 8,
+  },
+  {
+    code: "duty_phrase",
+    group: "writing",
+    severity: "medium",
+    message: '"Responsible for" hides what you did.',
+    fix: "Start with an action, such as wrote, planned, checked, or led. Then say who it helped.",
+    where: "Line 12 in WORK HISTORY: - Responsible for weekly reports to managers",
+    places: [
       {
-        severity: "high",
-        message: "Three lines say what the job was, not what you did",
-        fix: 'Start each line with an action and end it with a result. For example, change "Worked on tills and stock" to what you improved or how many people you served.',
-        location: "Work history, Brindlebee Foods",
-      },
-      {
-        severity: "medium",
-        message: '"Responsible for" hides your work',
-        fix: "Say what you did: wrote, planned, checked, or led. Then say who it helped.",
-        location: "Work history, team leader",
-      },
-      {
-        severity: "medium",
-        message: "Your newest training is near the end",
-        fix: "You are changing career, so move your data analysis certificate above your work history.",
-        location: "Education",
-      },
-      {
-        severity: "low",
-        message: "The skills list mixes tools and strengths",
-        fix: "Put tools such as SQL first. Show strengths such as planning through examples in your work history.",
-        location: "Skills",
+        line: 12,
+        section: "WORK HISTORY",
+        excerpt: "- Responsible for weekly reports to managers",
       },
     ],
-    matched,
-    missing,
+    points: 4,
+  },
+  {
+    code: "phone_format",
+    group: "contact",
+    severity: "low",
+    message: "Your phone number has no area or country code.",
+    fix: "Write the whole number, so that anyone can call it.",
+    where: "Line 2: robin.ashdown@mail.example | 555 0142 | Leeds",
+    places: [{ line: 2, section: "", excerpt: "robin.ashdown@mail.example | 555 0142 | Leeds" }],
+    points: 2,
+  },
+  {
+    code: "career_change",
+    group: "sections",
+    severity: "info",
+    message: "Your newest training is near the end.",
+    fix: "If you are changing career, you can move it above your work history.",
+    where: "",
+    places: [],
+    points: 0,
+  },
+];
+const PARTS: [CvFinding["group"], string, number][] = [
+  ["contact", "An employer can contact you", 15],
+  ["readable", "Software can read the file", 20],
+  ["sections", "Sections are easy to find", 20],
+  ["dates", "Dates are clear", 15],
+  ["writing", "Your points show what you did", 15],
+  ["length", "The length suits your experience", 10],
+  ["privacy", "Private details are left out", 5],
+];
+
+/** A job text adds its words to the review, and never changes the score. */
+function review(state: State, choice: JobChoice): CvReview {
+  const text = (state.cv?.text ?? "").toLowerCase();
+  const job = state.jobs.find((each) => each.id === choice.job_id);
+  const wanted = choice.job_description ?? job?.description;
+  const asked = (wanted?.split(/what we need/i)[1] ?? "").toLowerCase().split("\n");
+  const importance = (term: string): CvKeyword["importance"] => {
+    const line = asked.find((each) => each.includes(term.toLowerCase()));
+    if (line === undefined) return "mentioned";
+    return line.includes("helpful") ? "preferred" : "required";
+  };
+  const keywords = KEYWORDS.filter((word) =>
+    wanted?.toLowerCase().includes(word.toLowerCase()),
+  ).map((term) => ({
+    term,
+    importance: importance(term),
+    in_cv: text.includes(term.toLowerCase()),
+    alternatives: [],
+  }));
+  const terms = (inCv: boolean) =>
+    keywords.filter((each) => each.in_cv === inCv).map((each) => each.term);
+  const groups = PARTS.map(([group, label, possible]) => ({
+    group,
+    label,
+    possible,
+    earned: FINDINGS.filter((each) => each.group === group).reduce(
+      (left, each) => left - each.points,
+      possible,
+    ),
+  }));
+  return {
+    score: groups.reduce((sum, part) => sum + part.earned, 0),
+    groups,
+    findings: FINDINGS,
+    matched: terms(true),
+    missing: terms(false),
+    job: wanted
+      ? {
+          keywords,
+          advice: "If you have one of these, show it. If you do not, leave it out.",
+        }
+      : null,
+    note: "This score is JobHelm's own guide. It shows how clear and easy to read your CV is, not how good you are at your job. Employers use different systems and people, so no score can promise an interview.",
   };
 }
 

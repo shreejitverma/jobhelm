@@ -28,7 +28,8 @@ describe("the first visit", () => {
     await user.click(screen.getByRole("button", { name: m.setup.skipAll }));
     const jobs = await screen.findByRole("list", { name: m.today.newJobsTitle });
     expect(within(jobs).getAllByRole("listitem")).toHaveLength(3);
-    expect(changes(server).map(({ path }) => path)).toEqual(["/boards", "/refresh"]);
+    // Adding a board reads it, so nothing else has to be asked for.
+    expect(changes(server).map(({ path }) => path)).toEqual(["/boards"]);
   });
 
   it("does not interrupt someone who already has data", async () => {

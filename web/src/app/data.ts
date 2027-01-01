@@ -14,6 +14,10 @@ export const useCatalog = () => useResource("catalog", api.catalog);
 export const useMail = () => useResource("mail", api.mail);
 export const useCv = () => useResource("cv", api.cv);
 export const useAi = () => useResource("ai", api.ai);
+export const useAiModels = () => useResource("ai-models", api.aiModels);
+/** One job with its description. A null id loads nothing. */
+export const useJob = (id: number | null) =>
+  useResource(id === null ? null : `jobs?id=${id}`, () => api.job(id ?? 0));
 export const useHistory = (id: number) =>
   useResource(
     `history?${id}`,

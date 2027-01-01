@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api, jobQueryString } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
 import type { Job, JobQuery, Level, Page, Workplace } from "../api/types.ts";
-import { useBoards, useTracker } from "../app/data.ts";
-import { JobFacts, JobState, jobDate, sourceName } from "../app/jobs.tsx";
+import { useBoards, useJob, useTracker } from "../app/data.ts";
+import { JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
 import { usePanels } from "../app/panels.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
 import { href, navigate, useRoute } from "../lib/router.ts";
@@ -97,62 +97,67 @@ export function JobsPage() {
     navigate("jobs", addressOf({ ...filters, page: 1, ...next }), true);
   const clear = () => navigate("jobs", {}, true);
 
-  const selected = shown.data?.items.find((job) => job.id === selectedId);
+  // The job in the address may be on another page of the list, or not in it at all: an application
+  // can lead here after its job has closed. What the list knows is shown until the rest arrives.
+  const opened = useJob(selectedId);
+  const selected = opened.data ?? shown.data?.items.find((job) => job.id === selectedId);
+  const beside = selectedId === null ? "" : "hidden lg:block";
 
   return (
     <>
-      {selected && <h1 className="sr-only lg:hidden">{m.pages.jobs}</h1>}
-      <div className={selected ? "hidden lg:block" : ""}>
+      {selectedId !== null && <h1 className="sr-only lg:hidden">{m.pages.jobs}</h1>}
+      <div className={beside}>
         <PageHeader title={m.pages.jobs} intro={m.jobs.intro} actions={<RefreshButton />} />
         <Filters filters={filters} active={active} onChange={change} onClear={clear} />
       </div>
       <Loaded resource={shown} rows={5}>
         {(page) => {
-          if (page.items.length === 0) {
-            return boards.data?.length === 0 ? (
-              <EmptyState icon="jobs" title={m.jobs.emptyTitle} body={m.jobs.emptyBody}>
-                <LinkButton look="primary" href={href("settings", { section: "boards" })}>
-                  {m.jobs.chooseBoards}
-                </LinkButton>
-              </EmptyState>
-            ) : (
-              <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
-                <Button onClick={clear}>{m.jobs.clear}</Button>
-              </EmptyState>
-            );
-          }
+          const empty = page.items.length === 0;
+          const list = empty ? (
+            <NoJobs watching={boards.data?.length !== 0} onClear={clear} />
+          ) : (
+            <>
+              <ul aria-label={m.jobs.listLabel} className="divide-y rounded-card border bg-card">
+                {page.items.map((job) => (
+                  <JobRow
+                    key={job.id}
+                    job={job}
+                    current={job.id === selectedId}
+                    address={href("jobs", addressOf(filters, job.id))}
+                  />
+                ))}
+              </ul>
+              <Pager filters={filters} total={page.total} />
+            </>
+          );
+          if (empty && selectedId === null) return list;
           return (
             <>
-              <p role="status" className={`label-mono mb-3 ${selected ? "hidden lg:block" : ""}`}>
-                {m.jobs.found(page.total)}
-              </p>
+              {!empty && (
+                <p role="status" className={`label-mono mb-3 ${beside}`}>
+                  {m.jobs.found(page.total)}
+                </p>
+              )}
               <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-                <div className={selected ? "hidden lg:block" : ""}>
-                  <ul
-                    aria-label={m.jobs.listLabel}
-                    className="divide-y rounded-card border bg-card"
-                  >
-                    {page.items.map((job) => (
-                      <JobRow
-                        key={job.id}
-                        job={job}
-                        current={job.id === selected?.id}
-                        address={href("jobs", addressOf(filters, job.id))}
-                      />
-                    ))}
-                  </ul>
-                  <Pager filters={filters} total={page.total} />
-                </div>
-                {selected ? (
-                  <JobDetail
-                    key={selected.id}
-                    job={selected}
-                    back={href("jobs", addressOf(filters))}
-                  />
-                ) : (
+                <div className={beside}>{list}</div>
+                {selectedId === null && (
                   <p className="sticky top-24 hidden rounded-card border border-dashed border-control/60 px-6 py-24 text-center text-sm text-muted-foreground lg:block">
                     {m.jobs.choose}
                   </p>
+                )}
+                {selected && (
+                  <JobDetail
+                    key={selected.id}
+                    job={selected}
+                    loading={opened.loading}
+                    onRetry={opened.reload}
+                    back={href("jobs", addressOf(filters))}
+                  />
+                )}
+                {selectedId !== null && !selected && (
+                  <Loaded resource={opened} rows={2}>
+                    {() => null}
+                  </Loaded>
                 )}
               </div>
             </>
@@ -160,6 +165,20 @@ export function JobsPage() {
         }}
       </Loaded>
     </>
+  );
+}
+
+function NoJobs({ watching, onClear }: { watching: boolean; onClear: () => void }) {
+  return watching ? (
+    <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
+      <Button onClick={onClear}>{m.jobs.clear}</Button>
+    </EmptyState>
+  ) : (
+    <EmptyState icon="jobs" title={m.jobs.emptyTitle} body={m.jobs.emptyBody}>
+      <LinkButton look="primary" href={href("settings", { section: "boards" })}>
+        {m.jobs.chooseBoards}
+      </LinkButton>
+    </EmptyState>
   );
 }
 
@@ -277,6 +296,7 @@ function SearchBox({ text, onSearch }: { text: string; onSearch: (text: string) 
       />
       <input
         type="search"
+        name="search"
         aria-label={m.jobs.search}
         placeholder={m.jobs.searchPlaceholder}
         value={typed}
@@ -303,7 +323,7 @@ function JobRow({ job, current, address }: { job: Job; current: boolean; address
         </a>
         <p className="text-sm">{job.company}</p>
         <JobFacts job={job} />
-        <p className="label-mono mt-2">{jobDate(job)}</p>
+        <JobDate job={job} />
       </div>
       <JobState job={job} />
     </li>
@@ -330,7 +350,56 @@ function Pager({ filters, total }: { filters: JobFilters; total: number }) {
   );
 }
 
-function JobDetail({ job, back }: { job: Job; back: string }) {
+/** The text of the job, why it is missing, or that it is on its way. */
+function Description({
+  job,
+  loading,
+  onRetry,
+}: {
+  job: Job;
+  loading: boolean;
+  onRetry: () => void;
+}) {
+  if (job.description) {
+    return <PlainText text={job.description} className="max-w-prose text-[0.9375rem]" />;
+  }
+  if (loading) {
+    return (
+      <p role="status" className="text-muted-foreground">
+        {m.jobs.loadingDescription}
+      </p>
+    );
+  }
+  if (job.description_error) {
+    return (
+      <Note
+        tone="warn"
+        title={m.jobs.descriptionFailed}
+        action={
+          <Button size="small" icon="refresh" onClick={onRetry}>
+            {m.common.retry}
+          </Button>
+        }
+      >
+        {job.description_error}
+      </Note>
+    );
+  }
+  return <p className="text-muted-foreground">{m.jobs.noDescription}</p>;
+}
+
+function JobDetail({
+  job,
+  loading,
+  onRetry,
+  back,
+}: {
+  job: Job;
+  /** True while the description may still arrive. */
+  loading: boolean;
+  onRetry: () => void;
+  back: string;
+}) {
   const tracker = useTracker();
   const { openApplication } = usePanels();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -364,8 +433,13 @@ function JobDetail({ job, back }: { job: Job; back: string }) {
         <JobFacts job={job} />
       </div>
       <p className="label-mono mt-3">
-        {jobDate(job)}. {m.jobs.via(sourceName(job))}.
+        {jobDate(job)}.{!job.from_feed && ` ${m.jobs.from(job.service)}.`}
       </p>
+      {job.from_feed && (
+        <p className="mt-2 text-sm">
+          <ExternalLink href={job.url}>{m.jobs.credit(job.service)}</ExternalLink>
+        </p>
+      )}
       {job.closed_at && (
         <div className="mt-5">
           <Note tone="warn" title={m.jobs.closed}>
@@ -413,11 +487,7 @@ function JobDetail({ job, back }: { job: Job; back: string }) {
       </p>
       <div className="mt-7 border-t pt-6">
         <h3 className="mb-3 font-bold">{m.jobs.descriptionTitle}</h3>
-        {job.description ? (
-          <PlainText text={job.description} className="max-w-prose text-[0.9375rem]" />
-        ) : (
-          <p className="text-muted-foreground">{m.jobs.noDescription}</p>
-        )}
+        <Description job={job} loading={loading} onRetry={onRetry} />
       </div>
     </article>
   );

@@ -10,10 +10,11 @@ mod common;
 use std::time::Duration;
 
 use axum::http::{StatusCode, header};
-use common::{Desk, KEY, MailRead, PASSWORD, application, board_read, failed, posting, reply};
+use common::{CV, Desk, KEY, MailRead, PASSWORD, application, board_read, failed, posting, reply};
 use jiff::Timestamp;
-use jobhelm_app::{App, server, services::FolderRead};
+use jobhelm_app::{App, server};
 use jobhelm_core::{Level, Posting, Signal, Workplace};
+use jobhelm_mail::{Checkpoint, FolderRead};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -151,6 +152,7 @@ async fn adding_a_board_reads_it_and_removing_it_closes_its_jobs() {
     let board = added.json();
     assert_eq!(board["key"], "greenhouse:acme");
     assert_eq!(board["company"], "Acme");
+    assert_eq!(board["service"], "Greenhouse");
     assert_eq!(board["open_jobs"], 1);
     assert_eq!(board["error"], json!(null));
     assert!(board["last_read"].is_string());
@@ -280,9 +282,145 @@ async fn a_board_removed_while_it_is_read_stays_removed() {
 }
 
 #[tokio::test]
+async fn a_board_is_not_read_more_often_than_its_service_allows() {
+    let desk = Desk::new();
+    *desk.services.min_interval.lock().unwrap() = Duration::from_hours(1);
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    desk.board("greenhouse:globex", failed("It did not answer."));
+    let reads = || desk.services.board_reads.lock().unwrap().len();
+    let acme = json!({ "url": "greenhouse:acme" });
+    let board = desk.post("/api/boards", acme.clone()).await.json();
+    assert!(board["next_read"].is_string());
+    desk.post("/api/boards", json!({ "url": "greenhouse:globex" }))
+        .await;
+    assert_eq!(reads(), 2);
+
+    for _ in 0..3 {
+        desk.post("/api/refresh", json!({})).await;
+        let status = finished(&desk).await;
+        assert_eq!(
+            (&status["done"], &status["skipped"]),
+            (&json!(2), &json!(2))
+        );
+        assert_eq!(names(&status["failures"], "key"), ["greenhouse:globex"]);
+    }
+    desk.post("/api/boards", acme.clone()).await;
+    assert_eq!(reads(), 2);
+
+    // Removing it and adding it again is no way around that, and its jobs return.
+    desk.delete("/api/boards/greenhouse:acme").await;
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 0);
+    let board = desk.post("/api/boards", acme).await.json();
+    assert_eq!((reads(), &board["open_jobs"]), (2, &json!(1)));
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 1);
+
+    *desk.services.min_interval.lock().unwrap() = Duration::ZERO;
+    desk.post("/api/refresh", json!({})).await;
+    finished(&desk).await;
+    assert_eq!(reads(), 4);
+}
+
+#[tokio::test]
+async fn a_feed_is_credited_and_its_partial_reads_are_no_failure() {
+    let desk = Desk::new();
+    let from_feed = |id: &str| Posting {
+        source: "remotive".into(),
+        ..posting(id, id)
+    };
+    desk.board(
+        "remotive",
+        Ok(board_read(&[from_feed("a"), from_feed("b")], false)),
+    );
+    let board = desk
+        .post("/api/boards", json!({ "url": "remotive" }))
+        .await
+        .json();
+    assert_eq!(board["company"], "Remotive");
+    assert_eq!(
+        (&board["is_feed"], &board["error"]),
+        (&json!(true), &json!(null))
+    );
+
+    desk.board("remotive", Ok(board_read(&[from_feed("b")], false)));
+    desk.post("/api/refresh", json!({})).await;
+    assert_eq!(finished(&desk).await["failures"], json!([]));
+    let page = desk.get("/api/jobs").await.json();
+    assert_eq!(page["total"], 2, "one that left the feed may still be open");
+    assert_eq!(page["items"][0]["service"], "Remotive");
+    assert_eq!(page["items"][0]["from_feed"], true);
+}
+
+#[tokio::test]
+async fn a_feed_job_that_no_read_lists_for_thirty_days_closes() {
+    let desk = Desk::new();
+    let old = Posting {
+        source: "remotive".into(),
+        ..posting("old", "old")
+    };
+    let recent = Posting {
+        source: "remotive".into(),
+        ..posting("recent", "recent")
+    };
+    desk.app
+        .with_store(move |store| {
+            let ago = |days: i64| Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
+            store.record_board("remotive", &[old], false, ago(31))?;
+            store.record_board("remotive", &[recent], false, ago(29))
+        })
+        .await
+        .unwrap();
+    desk.board("remotive", Ok(board_read(&[], false)));
+    desk.post("/api/boards", json!({ "url": "remotive" })).await;
+    let page = desk.get("/api/jobs").await.json();
+    assert_eq!(names(&page["items"], "title"), ["recent"]);
+}
+
+#[tokio::test]
+async fn opening_a_job_fetches_a_description_its_list_leaves_out() {
+    let desk = Desk::new();
+    let listed = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    desk.board("greenhouse:acme", Ok(board_read(&[listed], true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    let path = format!("/api/jobs/{id}");
+    let describe = |answer| {
+        let mut descriptions = desk.services.descriptions.lock().unwrap();
+        descriptions.insert("1".into(), answer);
+    };
+
+    describe(failed("The board did not answer."));
+    let job = desk.get(&path).await;
+    assert_eq!(job.status, StatusCode::OK);
+    let job = job.json();
+    assert_eq!(job["title"], "Nurse");
+    assert_eq!(job["description_error"], "The board did not answer.");
+    desk.put("/api/cv", json!({ "text": CV })).await;
+    let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
+    assert_eq!(review.status, StatusCode::BAD_GATEWAY);
+
+    describe(Ok(Some("You must know Excel.".into())));
+    let job = desk.get(&path).await.json();
+    assert_eq!(job["description"], "You must know Excel.");
+    assert_eq!(job["description_error"], json!(null));
+    describe(failed("It is fetched only once."));
+    assert_eq!(desk.get(&path).await.json(), job);
+    let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
+    assert_eq!(review.json()["missing"], json!(["Excel"]));
+
+    assert_eq!(desk.get("/api/jobs/99").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn the_catalog_is_passed_on() {
     let catalog = Desk::new().get("/api/catalog").await.json();
-    assert_eq!(names(&catalog, "company"), ["Acme"]);
+    assert!(names(&catalog, "board").contains(&"greenhouse:aclu".to_owned()));
 }
 
 // Applications
@@ -366,11 +504,21 @@ async fn with_account() -> Desk {
     desk
 }
 
-fn folder(name: &str, replies: Vec<jobhelm_core::Reply>, checkpoint: Option<u32>) -> FolderRead {
+fn checkpoint(last_uid: u32) -> Checkpoint {
+    Checkpoint {
+        uid_validity: 1,
+        last_uid,
+        since: "2026-05-11".parse().unwrap(),
+        companies: vec!["Acme".into()],
+    }
+}
+
+fn folder(name: &str, replies: Vec<jobhelm_core::Reply>, last_uid: Option<u32>) -> FolderRead {
     FolderRead {
         folder: name.into(),
+        read: replies.len(),
         replies,
-        checkpoint: checkpoint.map(|last| json!({ "last_uid": last })),
+        checkpoint: last_uid.map(checkpoint),
         error: None,
     }
 }
@@ -442,9 +590,8 @@ async fn replies_become_suggestions_and_reading_continues_where_it_stopped() {
         .json()["id"]
         .clone();
     let broken = FolderRead {
-        folder: "Work".into(),
-        error: Some("This folder could not be read.".into()),
-        ..FolderRead::default()
+        error: Some("the connection to the mail server was lost".into()),
+        ..folder("Work", vec![], None)
     };
     *desk.services.mail.lock().unwrap() = Ok(vec![
         folder("INBOX", vec![reply("1", Signal::Interview)], Some(7)),
@@ -456,7 +603,7 @@ async fn replies_become_suggestions_and_reading_continues_where_it_stopped() {
         status["failures"],
         json!([{
             "address": "sam@mail.example", "folder": "Work",
-            "error": "This folder could not be read.",
+            "error": "The connection to the mail server was lost.",
         }])
     );
 
@@ -487,7 +634,7 @@ async fn replies_become_suggestions_and_reading_continues_where_it_stopped() {
         1,
         "only the folder that was read to its end"
     );
-    assert_eq!(checkpoints["INBOX"], json!({ "last_uid": 7 }));
+    assert_eq!(checkpoints["INBOX"], checkpoint(7));
     assert_eq!(companies, &["Acme"]);
     assert_eq!(password, PASSWORD);
 }
@@ -530,7 +677,7 @@ async fn a_mailbox_that_cannot_be_read_says_so_and_keeps_its_place() {
     assert!(error.contains("password is missing"));
     let reads = desk.services.mail_reads.lock().unwrap();
     assert_eq!(reads.len(), 2);
-    assert_eq!(reads[1].checkpoints["INBOX"], json!({ "last_uid": 7 }));
+    assert_eq!(reads[1].checkpoints["INBOX"], checkpoint(7));
 }
 
 #[tokio::test]
@@ -576,40 +723,75 @@ async fn a_cv_is_read_kept_and_checked() {
     assert_eq!(early.status, StatusCode::CONFLICT);
     assert_eq!(early.error(), "Add your CV first.");
 
-    let saved = desk.upload("C:\\Users\\Sam\\cv.txt", b"Sam, nurse").await;
+    let saved = desk.upload("C:\\Users\\Sam\\cv.txt", CV.as_bytes()).await;
     assert_eq!(saved.status, StatusCode::OK);
-    let expected = json!({ "file_name": "cv.txt", "text": "Sam, nurse" });
-    assert_eq!(saved.json(), expected);
+    let saved = saved.json();
+    assert_eq!(saved["file_name"], "cv.txt");
+    assert!(saved["text"].as_str().unwrap().contains("Sam Ruiz"));
 
-    for (name, content) in [
-        ("a.txt", &b"\xff\xfe"[..]),
-        ("b.txt", b"crash"),
-        ("c.txt", b""),
-    ] {
+    for (name, content) in [("a.pdf", &b"%PDF-1.7 broken"[..]), ("b.txt", b"")] {
         let refused = desk.upload(name, content).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{name}");
         assert_ne!(refused.error(), "");
     }
-    assert_eq!(
-        desk.get("/api/cv").await.json(),
-        expected,
-        "the old one stays"
-    );
+    assert_eq!(desk.get("/api/cv").await.json(), saved, "the old one stays");
 
     let review = desk.post("/api/cv/review", json!({})).await.json();
-    assert_eq!(review["matched"], json!(["Sam, nurse"]));
-    assert_eq!(review["missing"], json!([]));
-    let pasted = json!({ "job_description": "Night shifts", "job_id": 99 });
-    let review = desk.post("/api/cv/review", pasted).await.json();
-    assert_eq!(review["missing"], json!(["Night shifts"]));
+    assert!(review["score"].as_u64().unwrap() > 50);
+    assert_eq!(review["groups"].as_array().unwrap().len(), 7);
+    assert_eq!(review["job"], json!(null));
+    let pasted = json!({
+        "job_description": "Requirements: triage and phlebotomy. You must know Excel.",
+        "job_id": 99,
+    });
+    let with_job = desk.post("/api/cv/review", pasted).await.json();
+    assert_eq!(with_job["missing"], json!(["Excel"]));
+    assert_eq!(with_job["score"], review["score"]);
     let missing = desk.post("/api/cv/review", json!({ "job_id": 99 })).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
+async fn the_employer_is_not_a_term_that_a_cv_lacks() {
+    let desk = Desk::new();
+    desk.put("/api/cv", json!({ "text": CV })).await;
+    let asks = Posting {
+        company: "ACME".into(),
+        description: "Requirements: experience with ACME and Excel.".into(),
+        ..posting("1", "Nurse")
+    };
+    desk.app
+        .with_store(move |store| {
+            store.record_board("greenhouse:acme", &[asks], true, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
+    assert_eq!(review.json()["missing"], json!(["Excel"]));
+}
+
+#[tokio::test]
+async fn a_cv_can_be_pasted_as_text() {
+    let desk = Desk::new();
+    let saved = desk.put("/api/cv", json!({ "text": CV })).await.json();
+    assert_eq!(saved["file_name"], "Pasted text");
+    assert_eq!(desk.get("/api/cv").await.json(), saved);
+    for empty in [json!({ "text": "  " }), json!({})] {
+        let refused = desk.put("/api/cv", empty).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(desk.get("/api/cv").await.json(), saved);
+}
+
+#[tokio::test]
 async fn a_cv_upload_without_a_file_is_refused() {
     let desk = Desk::new();
-    let answer = desk.put("/api/cv", json!({ "text": "Sam" })).await;
+    let request = common::change(axum::http::Method::PUT, "/api/cv")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=edge")
+        .body("--edge--\r\n".into())
+        .unwrap();
+    let answer = desk.send(request).await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert!(answer.error().contains("file"));
 }
@@ -647,22 +829,27 @@ async fn ai_help_needs_a_provider_a_cv_and_a_job() {
     );
     let answer = desk.post("/api/ai/cover-letter", request.clone()).await;
     assert_eq!(answer.error(), "Add your CV first.");
-    desk.upload("cv.txt", b"Sam, nurse").await;
+    desk.upload("cv.txt", b"Sam Ruiz, nurse on 3 wards").await;
     let answer = desk.post("/api/ai/improve-cv", json!({})).await;
     assert!(answer.error().contains("Choose a job"));
 
     let letter = desk.post("/api/ai/cover-letter", request).await.json();
-    assert_eq!(letter, json!({ "text": "Dear Acme" }));
+    assert_eq!(letter["text"], "Dear Acme, I managed 12 wards.");
+    // The employer's name is expected. The number is not in the CV.
+    assert_eq!(names(&letter["warnings"], "text"), ["12"]);
     let advice = json!({ "job_description": "Nurse, nights" });
     let advice = desk.post("/api/ai/improve-cv", advice).await.json();
-    assert!(advice["suggestions"].is_array());
+    assert_eq!(advice["edits"][0]["suggested"], "Ward nurse");
     {
         let asked = desk.services.asked.lock().unwrap();
         let (ai, texts) = &asked[0];
         assert_eq!(ai.key.as_ref().unwrap().expose(), KEY);
         let job = "Nurse\nAcme\nLeeds\nWork as a Nurse.";
-        assert_eq!(texts, &["Sam, nurse", job, "Mention nights"]);
-        assert_eq!(asked[1].1, ["Sam, nurse", "Nurse, nights"]);
+        assert_eq!(
+            texts,
+            &["Sam Ruiz, nurse on 3 wards", job, "Mention nights"]
+        );
+        assert_eq!(asked[1].1, ["Sam Ruiz, nurse on 3 wards", "Nurse, nights"]);
     }
 
     let no_question = desk.post("/api/ai/answer", json!({ "job_id": id })).await;
@@ -671,6 +858,12 @@ async fn ai_help_needs_a_provider_a_cv_and_a_job() {
     let busy = desk.post("/api/ai/answer", question).await;
     assert_eq!(busy.status, StatusCode::BAD_GATEWAY);
     assert_eq!(busy.error(), "The AI provider is busy. Try again later.");
+}
+
+#[tokio::test]
+async fn models_are_suggested() {
+    let models = Desk::new().get("/api/ai/models").await.json();
+    assert!(names(&models, "model").contains(&"claude-opus-5-6".to_owned()));
 }
 
 #[tokio::test]

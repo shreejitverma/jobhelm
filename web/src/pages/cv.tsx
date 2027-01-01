@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { api } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
-import type { CvFinding, CvReview, JobChoice, SavedCv, Severity } from "../api/types.ts";
+import type { CvFinding, CvReview, CvSeverity, JobChoice, SavedCv } from "../api/types.ts";
 import { AiHelp } from "../app/ai-help.tsx";
 import { useApplications, useCv } from "../app/data.ts";
 import { ReplaceCv, UploadArea } from "../app/upload.tsx";
@@ -200,16 +200,16 @@ function Score({ review }: { review: CvReview }) {
           </p>
           <p className="mt-2 text-sm font-medium text-accent">{scoreWord(review.score)}</p>
         </div>
-        {review.breakdown.length > 0 && (
+        {review.groups.length > 0 && (
           <div className="p-6">
             <h3 className="label-mono mb-4">{m.cv.breakdown}</h3>
             <dl className="space-y-3.5">
-              {review.breakdown.map((part) => (
-                <div key={part.name} className="grid grid-cols-[1fr_auto] items-center gap-x-4">
-                  <dt className="text-sm">{part.name}</dt>
-                  <dd className="label-mono">{m.cv.points(part.points, part.max)}</dd>
+              {review.groups.map((part) => (
+                <div key={part.group} className="grid grid-cols-[1fr_auto] items-center gap-x-4">
+                  <dt className="text-sm">{part.label}</dt>
+                  <dd className="label-mono">{m.cv.points(part.earned, part.possible)}</dd>
                   <dd className="col-span-2 mt-1.5" aria-hidden="true">
-                    <Meter share={part.max > 0 ? part.points / part.max : 0} />
+                    <Meter share={part.possible > 0 ? part.earned / part.possible : 0} />
                   </dd>
                 </div>
               ))}
@@ -218,7 +218,7 @@ function Score({ review }: { review: CvReview }) {
         )}
       </div>
       <p className="border-t px-6 py-3.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-        {m.cv.scoreGuide}
+        {review.note}
       </p>
     </section>
   );
@@ -239,12 +239,17 @@ function Keywords({ review }: { review: CvReview }) {
       title: m.cv.missing,
       words: review.missing,
       none: m.cv.noMissing,
-      hint: m.cv.missingHint,
+      hint: review.job?.advice ?? null,
       icon: "plus" as const,
       look: "border-dashed border-control text-foreground",
       iconLook: "text-muted-foreground",
     },
   ];
+  const required = new Set(
+    review.job?.keywords
+      .filter((keyword) => keyword.importance === "required")
+      .map((keyword) => keyword.term),
+  );
   return (
     <div className="grid gap-6 sm:grid-cols-2">
       {groups.map((group) => (
@@ -265,6 +270,9 @@ function Keywords({ review }: { review: CvReview }) {
                 >
                   <Icon name={group.icon} className={`size-3.5 ${group.iconLook}`} />
                   {word}
+                  {required.has(word) && (
+                    <span className="text-xs text-muted-foreground"> {m.cv.required}</span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -275,12 +283,30 @@ function Keywords({ review }: { review: CvReview }) {
   );
 }
 
-const SEVERITIES: Severity[] = ["high", "medium", "low"];
-const severityLooks: Record<Severity, string> = {
+const SEVERITIES: CvSeverity[] = ["high", "medium", "low", "info"];
+const severityLooks: Record<CvSeverity, string> = {
   high: "text-bad",
   medium: "text-warn",
   low: "text-muted-foreground",
+  info: "text-muted-foreground",
 };
+
+/** The lines a finding is about, as they stand in the text JobHelm read. */
+function Places({ finding }: { finding: CvFinding }) {
+  if (finding.places.length === 0) {
+    return finding.where ? <p className="label-mono mt-2.5">{finding.where}</p> : null;
+  }
+  return (
+    <ul aria-label={m.cv.places} className="mt-3 space-y-1.5 border-l-2 pl-3">
+      {finding.places.map((place) => (
+        <li key={place.line} className="text-[0.8125rem] leading-snug">
+          <span className="label-mono">{m.cv.place(place.line, place.section)}</span>
+          <span className="block break-words">{place.excerpt}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function Findings({ findings }: { findings: CvFinding[] }) {
   const headingId = useId();
@@ -306,22 +332,21 @@ function Findings({ findings }: { findings: CvFinding[] }) {
                 id={`${headingId}-${severity}`}
                 className={`mb-2 flex items-center gap-2 text-sm font-semibold ${severityLooks[severity]}`}
               >
-                <Icon name={severity === "low" ? "info" : "warning"} />
+                <Icon name={severity === "high" || severity === "medium" ? "warning" : "info"} />
                 {m.severities[severity]}
               </h3>
               <ul className="divide-y rounded-card border bg-card">
                 {group.map((finding) => (
-                  <li key={finding.message} className="px-5 py-4">
-                    <p className="font-semibold">{finding.message}</p>
+                  <li key={finding.code} className="px-5 py-4">
+                    <div className="flex items-start justify-between gap-4">
+                      <p className="font-semibold">{finding.message}</p>
+                      {finding.points > 0 && <Tag>{m.cv.cost(finding.points)}</Tag>}
+                    </div>
                     <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
                       <span className="sr-only">{m.cv.howToFix}: </span>
                       {finding.fix}
                     </p>
-                    {finding.location && (
-                      <p className="mt-2.5">
-                        <Tag>{m.cv.where(finding.location)}</Tag>
-                      </p>
-                    )}
+                    <Places finding={finding} />
                   </li>
                 ))}
               </ul>

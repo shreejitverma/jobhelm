@@ -112,11 +112,20 @@ impl Store {
                     insert(&transaction, posting, now)?;
                     outcome.added += 1;
                 }
-                Some(job) if job.closed_at.is_some() || job.posting != *posting => {
-                    update(&transaction, &job, posting)?;
-                    outcome.updated += 1;
+                Some(job) => {
+                    let mut posting = posting.clone();
+                    if posting.description.is_empty() {
+                        // It was fetched on its own; see `set_description`.
+                        posting.description.clone_from(&job.posting.description);
+                    }
+                    if job.closed_at.is_some() || job.posting != posting {
+                        update(&transaction, &job, &posting)?;
+                        outcome.updated += 1;
+                    }
+                    transaction
+                        .prepare_cached("UPDATE jobs SET last_listed = ?2 WHERE id = ?1")?
+                        .execute(params![job.id, At(now)])?;
                 }
-                Some(_) => {}
             }
         }
         if complete {
@@ -132,6 +141,66 @@ impl Store {
         }
         transaction.commit()?;
         Ok(outcome)
+    }
+
+    /// Closes postings that no read has listed since `since`, and returns how
+    /// many. This is for feeds of recent jobs, whose reads are never complete.
+    pub fn close_unlisted(
+        &mut self,
+        source: &str,
+        since: Timestamp,
+        now: Timestamp,
+    ) -> Result<u32> {
+        let closed = self.connection.execute(
+            "UPDATE jobs SET closed_at = ?3
+             WHERE source = ?1 AND closed_at IS NULL AND last_listed < ?2",
+            params![source, At(since), At(now)],
+        )?;
+        Ok(u32::try_from(closed).unwrap_or(u32::MAX))
+    }
+
+    /// Closes every open posting of a board, for when it is no longer followed.
+    pub fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()> {
+        self.connection.execute(
+            "UPDATE jobs SET closed_at = ?2 WHERE source = ?1 AND closed_at IS NULL",
+            params![source, At(now)],
+        )?;
+        Ok(())
+    }
+
+    /// Undoes [`Store::close_board`], which happened at `closed_at`. Postings
+    /// that closed before that stay closed.
+    pub fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()> {
+        self.connection.execute(
+            "UPDATE jobs SET closed_at = NULL WHERE source = ?1 AND closed_at = ?2",
+            params![source, At(closed_at)],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a description that was fetched on its own, because the board's list
+    /// leaves it out. Later reads of that list do not remove it.
+    pub fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job> {
+        let transaction = self.write()?;
+        let find = || -> Result<Job> {
+            transaction
+                .query_row(
+                    &format!("SELECT {COLUMNS} FROM {TABLES} WHERE j.id = ?1"),
+                    [job_id],
+                    job_from_row,
+                )
+                .optional()?
+                .ok_or(StoreError::NotFound("job"))
+        };
+        let mut posting = find()?.posting;
+        description.clone_into(&mut posting.description);
+        transaction.execute(
+            "UPDATE jobs SET description = ?2, search_text = ?3 WHERE id = ?1",
+            params![job_id, posting.description, search_text(&posting)],
+        )?;
+        let job = find()?;
+        transaction.commit()?;
+        Ok(job)
     }
 
     /// Postings that fit the query, newest first.
@@ -260,8 +329,8 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
     transaction
         .prepare_cached(
             "INSERT INTO jobs (source, external_id, company, title, url, location, workplace,
-                 level, posted_on, description, search_text, listed_on, first_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 level, posted_on, description, search_text, listed_on, first_seen, last_listed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
         )?
         .execute(params![
             posting.source,

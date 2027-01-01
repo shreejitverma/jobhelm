@@ -19,15 +19,15 @@ use std::{
 };
 
 use clap::Parser;
-use common::{FakeSecrets, FakeServices, PASSWORD, board_read, failed, posting, reply};
+use common::{CV, FakeSecrets, FakeServices, PASSWORD, board_read, failed, posting, reply};
 use jiff::Timestamp;
 use jobhelm_app::{
     Kind, Problem,
     cli::{Cli, Parts, run},
     secrets::{Secret, Secrets},
-    services::FolderRead,
 };
 use jobhelm_core::{ApplicationDraft, Signal, Stage, Store};
+use jobhelm_mail::FolderRead;
 use serde_json::json;
 
 struct Home {
@@ -74,9 +74,13 @@ impl Home {
         let data = self.data();
         let fixed = ["jobhelm", "--data-dir", data.to_str().unwrap()];
         let cli = Cli::try_parse_from(fixed.iter().chain(arguments)).unwrap();
+        let secrets = self.secrets.clone();
         let parts = Parts {
             services: self.services.clone(),
-            secrets: self.secrets.clone(),
+            secrets: Box::new(move |folder| {
+                assert!(folder.exists());
+                Ok(secrets.clone())
+            }),
             assets: |_| None,
             open_browser,
         };
@@ -202,7 +206,9 @@ async fn mail_sync_reports_what_it_found() {
     *home.services.mail.lock().unwrap() = Ok(vec![FolderRead {
         folder: "INBOX".into(),
         replies: vec![reply("1", Signal::Offer)],
-        ..FolderRead::default()
+        read: 1,
+        checkpoint: None,
+        error: None,
     }]);
     let (out, good) = home.run(&["mail", "sync"]).await.unwrap();
     assert!(good);
@@ -212,19 +218,13 @@ async fn mail_sync_reports_what_it_found() {
 #[tokio::test]
 async fn cv_check_explains_itself() {
     let home = Home::new();
-    let cv = home.file("cv.txt", "Sam, nurse");
+    let cv = home.file("cv.txt", CV);
     let (out, _) = home.run(&["cv", "check", &cv]).await.unwrap();
-    assert_eq!(
-        out,
-        "Score: 72 out of 100\n\
-         This is JobHelm's own guide. Employers' systems differ.\n\
-         \n\
-         - There is no phone number.\n  \
-           Where: Contact details\n  \
-           What to do: Add one at the top.\n\
-         \n\
-         In your CV: Sam, nurse\n"
-    );
+    assert!(out.starts_with("Score: "));
+    assert!(out.contains(" out of 100\nThis score is JobHelm's own guide."));
+    assert!(out.contains("\n- Your CV has about "));
+    assert!(out.contains("\n  What to do: "));
+    assert!(!out.contains("Not in your CV"));
     let problem = home.run(&["cv", "check", "missing.pdf"]).await.unwrap_err();
     assert!(problem.message.contains("missing.pdf"));
 }
@@ -232,26 +232,29 @@ async fn cv_check_explains_itself() {
 #[tokio::test]
 async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
     let home = Home::new();
-    let cv = home.file("cv.txt", "Sam, nurse");
-    let job = home.file("job.txt", "Night shifts");
+    let cv = home.file("cv.txt", CV);
+    let job = home.file("job.txt", "You must know Excel and triage.");
     let check = async |job: &str| home.run(&["cv", "check", &cv, "--job", job]).await;
     let (out, _) = check(&job).await.unwrap();
-    assert!(out.contains("Not in your CV: Night shifts"));
+    assert!(out.contains("In your CV: triage\n"));
+    assert!(out.contains("Not in your CV: Excel\n"));
 
     // Two jobs that differ only at the end of the link, as on some boards.
     let mut twins = [posting("1", "Nurse"), posting("2", "Cook")];
     twins[0].url = "https://boards.example/acme?job=1".into();
     twins[1].url = "https://boards.example/acme?job=2".into();
-    let only = posting("3", "Baker");
+    let mut only = posting("3", "Baker");
+    only.description = "You must know QuickBooks.".into();
+    twins[1].description = "You must know Excel.".into();
     let [nurse, cook] = twins;
     home.services.boards.lock().unwrap().insert(
         "greenhouse:acme".into(),
         Ok(board_read(&[nurse, cook, only], true)),
     );
     let found = check("https://boards.example/acme?job=2").await.unwrap().0;
-    assert!(found.contains("Work as a Cook."));
+    assert!(found.contains("Not in your CV: Excel"));
     let found = check("https://boards.example/acme/3/?from=a-friend").await;
-    assert!(found.unwrap().0.contains("Work as a Baker."));
+    assert!(found.unwrap().0.contains("Not in your CV: QuickBooks"));
 
     for unknown in [
         "https://boards.example/acme?job=3",
@@ -261,18 +264,15 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
         assert!(problem.message.contains("could not find that job"));
     }
 
+    let mut driver = posting("7", "Driver");
+    driver.description = "You must know Salesforce.".into();
     // A job in the list is found without asking the board.
     home.store()
-        .record_board(
-            "greenhouse:acme",
-            &[posting("7", "Driver")],
-            true,
-            Timestamp::now(),
-        )
+        .record_board("greenhouse:acme", &[driver], true, Timestamp::now())
         .unwrap();
     home.services.boards.lock().unwrap().clear();
     let found = check("https://boards.example/acme/7").await.unwrap().0;
-    assert!(found.contains("Work as a Driver."));
+    assert!(found.contains("Not in your CV: Salesforce"));
 }
 
 /// Answers one request the way `answer` says, on a port of its own.

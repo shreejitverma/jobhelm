@@ -22,6 +22,10 @@ total: number,
  */
 added: number, 
 /**
+ * Boards left alone, because they were read a short while ago.
+ */
+skipped: number, 
+/**
  * Boards that could not be read completely.
  */
 failures: Array<BoardFailure>, };

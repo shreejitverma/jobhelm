@@ -114,6 +114,59 @@ describe("the Jobs page", () => {
     expect(within(detail).queryByText(m.jobs.openPosting)).toBeNull();
   });
 
+  it("opens a job that the list does not show, such as a closed one", async () => {
+    const server = useServer();
+    const closed = server.state.jobs.find((job) => job.closed_at);
+    if (!closed) throw new Error("no closed job");
+    open(`#/jobs?job=${closed.id}`);
+    const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+    expect(within(detail).getByRole("heading", { name: closed.title })).toBeVisible();
+    expect(within(detail).getByText(m.jobs.closedHint)).toBeVisible();
+    expect(await titles()).not.toContain(closed.title);
+  });
+
+  it("gets a description that the list leaves out, and says when it cannot", async () => {
+    const server = useServer();
+    const job = server.state.jobs.find((each) => each.service === "SmartRecruiters");
+    if (!job) throw new Error("no such job");
+    server.failNext(`/jobs/${job.id}`, 200, {
+      ...job,
+      description: "",
+      description_error: "The board did not answer.",
+    });
+    const { user } = open(`#/jobs?job=${job.id}`);
+    const detail = within(await screen.findByRole("article", { name: m.jobs.detailLabel }));
+    expect(await detail.findByText("The board did not answer.")).toBeVisible();
+    await user.click(detail.getByRole("button", { name: m.common.retry }));
+    expect(await detail.findByText(/What you will do/)).toBeVisible();
+  });
+
+  it("credits a feed, and links to the job there", async () => {
+    const server = useServer();
+    const job = server.state.jobs.find((each) => each.from_feed);
+    if (!job) throw new Error("no feed job");
+    open(`#/jobs?text=bookkeeper&job=${job.id}`);
+    const detail = within(await screen.findByRole("article", { name: m.jobs.detailLabel }));
+    const credit = detail.getByRole("link", { name: new RegExp(m.jobs.credit("Remotive")) });
+    expect(credit).toHaveAttribute("href", job.url);
+    const list = within(await screen.findByRole("list", { name: m.jobs.listLabel }));
+    expect(list.getByText(/via Remotive/)).toBeVisible();
+  });
+
+  it("is where an application leads back to", async () => {
+    const server = useServer();
+    const application = server.state.applications.find((each) => each.job_id !== null);
+    if (!application) throw new Error("no application");
+    const { user } = open("#/pipeline");
+    await user.click(
+      (await screen.findAllByRole("button", { name: new RegExp(application.role) }))[0] as Element,
+    );
+    await user.click(await screen.findByRole("link", { name: m.application.viewJob }));
+    expect(window.location.hash).toBe(`#/jobs?job=${application.job_id}`);
+    const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+    expect(within(detail).getByRole("button", { name: m.jobs.viewApplication })).toBeVisible();
+  });
+
   it("offers to try again after a failure", async () => {
     const server = useServer();
     server.failNext("/jobs", 500, { error: "The database is busy. Try again in a moment." });

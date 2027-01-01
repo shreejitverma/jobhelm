@@ -91,6 +91,8 @@ export function useMailSync() {
     try {
       const status = await api.syncMail();
       setResource("mail", status);
+      // A suggestion can be about an application that this page does not know yet.
+      await invalidate("applications");
       const waiting = await api.suggestions();
       setResource("suggestions", waiting);
       if (status.failures.length > 0) notify.problem(m.inbox.checkedWithFailures);
