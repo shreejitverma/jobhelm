@@ -2,7 +2,7 @@
 //! questioned when it is one slip away from an everyday word and nothing explains it.
 
 use super::document::{Document, Item, Section, small_words};
-use super::patterns::{ARTICLE, LOWER_I, PHRASES};
+use super::patterns::{ARTICLE, EMAIL, LOWER_I, PHONE_LABEL, PHRASES};
 use crate::dictionary::{is_known, near};
 use crate::terms;
 use crate::words::{Token, fold, tokens};
@@ -122,7 +122,6 @@ const CERTAIN: &[(&str, &str)] = &[
     ("futher", "further"),
     ("garantee", "guarantee"),
     ("goverment", "government"),
-    ("grammer", "grammar"),
     ("guidence", "guidance"),
     ("happend", "happened"),
     ("heirarchy", "hierarchy"),
@@ -225,7 +224,6 @@ const CERTAIN: &[(&str, &str)] = &[
     ("seperately", "separately"),
     ("sincerly", "sincerely"),
     ("skillfull", "skilful or skillful"),
-    ("speach", "speech"),
     ("specialy", "specially"),
     ("strenght", "strength"),
     ("strenghts", "strengths"),
@@ -238,11 +236,8 @@ const CERTAIN: &[(&str, &str)] = &[
     ("sucessfully", "successfully"),
     ("supervisoin", "supervision"),
     ("suppport", "support"),
-    ("suprise", "surprise"),
     ("technicain", "technician"),
     ("technicial", "technical"),
-    ("teh", "the"),
-    ("thier", "their"),
     ("tommorow", "tomorrow"),
     ("tomorow", "tomorrow"),
     ("truely", "truly"),
@@ -258,9 +253,23 @@ const CERTAIN: &[(&str, &str)] = &[
     ("voluntered", "volunteered"),
     ("volunter", "volunteer"),
     ("warehose", "warehouse"),
-    ("wich", "which"),
     ("writting", "writing"),
 ];
+
+/// Common misspellings that are also surnames, so they are only asked about. Every entry of
+/// [`CERTAIN`] was compared with the surnames of the US census of 2010 (those of 100 people or
+/// more) and with given names from the US census of 1990 and from France, 1900 to 2021.
+const ALSO_NAMES: &[(&str, &str)] = &[
+    ("grammer", "grammar"),
+    ("speach", "speech"),
+    ("suprise", "surprise"),
+    ("teh", "the"),
+    ("thier", "their"),
+    ("wich", "which"),
+];
+
+/// Lines at the top that hold the person's name, address, and links.
+const NAME_LINES: usize = 5;
 
 /// Most unknown words looked up in one CV. A text with more is not English prose.
 const MAX_QUESTIONED: usize = 500;
@@ -285,7 +294,7 @@ pub(super) struct Slips {
     pub grammar: Vec<Slip>,
 }
 
-/// `accepted` are words the person has said are right. They are never questioned.
+/// `accepted` are words the person has said are right. Their word is final.
 pub(super) fn find(document: &Document<'_>, accepted: &[String]) -> Slips {
     let accepted: HashSet<String> = accepted.iter().map(|word| fold(word.trim())).collect();
     let mut slips = Slips::default();
@@ -295,7 +304,15 @@ pub(super) fn find(document: &Document<'_>, accepted: &[String]) -> Slips {
         if is_foreign(&item.text, &tokens) {
             continue;
         }
-        words(item, &tokens, &accepted, &mut left, &mut slips);
+        let near_contact = !item.bullet && is_near_contact(document, item.line);
+        words(
+            item,
+            &tokens,
+            near_contact,
+            &accepted,
+            &mut left,
+            &mut slips,
+        );
         grammar(item, &mut slips);
     }
     // A word used again and again is a term of the trade, and not a slip.
@@ -340,6 +357,7 @@ fn is_foreign(text: &str, tokens: &[Token]) -> bool {
 fn words(
     item: &Item,
     tokens: &[Token],
+    near_contact: bool,
     accepted: &HashSet<String>,
     left: &mut usize,
     slips: &mut Slips,
@@ -352,15 +370,22 @@ fn words(
             written: word.to_owned(),
             meant: meant.to_owned(),
         };
-        if is_part_of_a_name(text, token) {
+        let folded = fold(word);
+        if is_part_of_a_name(text, token)
+            || accepted.contains(&folded)
+            || (near_contact && word.starts_with(char::is_uppercase))
+        {
             continue;
         }
-        let folded = fold(word);
         if let Some((_, meant)) = CERTAIN.iter().find(|(wrong, _)| *wrong == folded) {
             slips.certain.push(slip(meant));
+        } else if let Some((_, meant)) = ALSO_NAMES.iter().find(|(wrong, _)| *wrong == folded) {
+            // With a capital it is a name, unless the capital only opens the line.
+            if word.starts_with(char::is_lowercase) || opens_a_sentence(text, tokens, index) {
+                slips.unsure.push(slip(meant));
+            }
         } else if *left > 0
             && may_be_questioned(item, tokens, index)
-            && !accepted.contains(&folded)
             && !is_known(&folded)
             && terms::find(word).is_empty()
         {
@@ -370,6 +395,27 @@ fn words(
             }
         }
     }
+}
+
+/// True at the top of the CV, and next to an email address or a phone number.
+fn is_near_contact(document: &Document<'_>, line: usize) -> bool {
+    let holds_contact = |line: usize| {
+        document
+            .lines
+            .get(line)
+            .is_some_and(|line| EMAIL.is_match(line.text) || PHONE_LABEL.is_match(line.text))
+    };
+    (line < NAME_LINES && document.section_of(line) == Section::Top)
+        || document.section_of(line) == Section::Contact
+        || (line.saturating_sub(1)..=line + 1).any(holds_contact)
+}
+
+/// True for the first word of a line that goes on in small letters.
+fn opens_a_sentence(text: &str, tokens: &[Token], index: usize) -> bool {
+    index == 0
+        && tokens
+            .get(1)
+            .is_some_and(|next| text[next.start..].starts_with(char::is_lowercase))
 }
 
 /// True inside a link, an address, or a file name. Digits, `&`, and inner dots are part of a
@@ -406,12 +452,9 @@ fn may_be_questioned(item: &Item, tokens: &[Token], index: usize) -> bool {
         return true;
     }
     // The first word of a point is most often a verb, and can also be a name.
-    let next_is_lower = tokens
-        .get(index + 1)
-        .is_some_and(|next| text[next.start..].starts_with(char::is_lowercase));
     let verb = (word.ends_with("ed") || word.ends_with("ing")) && word.len() >= 7;
     let only_first_capital = word.bytes().skip(1).all(|byte| byte.is_ascii_lowercase());
-    item.bullet && index == 0 && next_is_lower && verb && only_first_capital
+    item.bullet && opens_a_sentence(text, tokens, index) && verb && only_first_capital
 }
 
 fn grammar(item: &Item, slips: &mut Slips) {
@@ -734,6 +777,7 @@ mod tests {
             words(
                 item,
                 &tokens(&item.text),
+                false,
                 &HashSet::new(),
                 &mut left,
                 &mut slips,
@@ -741,5 +785,52 @@ mod tests {
             (slips.unsure.len(), left)
         };
         assert_eq!((count(0), count(1), count(5)), ((0, 0), (1, 0), (2, 3)));
+    }
+
+    #[test]
+    fn misspellings_that_are_surnames_are_asked_about() {
+        for (wrong, right) in ALSO_NAMES {
+            assert!(!CERTAIN.iter().any(|(certain, _)| certain == wrong));
+            let small = slips(&format!("- Worked with {wrong} team all week"));
+            assert_eq!(pairs(&small.unsure), [(*wrong, *right)]);
+            assert_eq!(small.certain, []);
+        }
+        let opening = slips("- Teh team grew to 8 people");
+        assert_eq!(pairs(&opening.unsure), [("Teh", "the")]);
+        for name in [
+            "- Reported to Mei Ling Teh each week",
+            "- Teh Wei Ling trained me",
+            "- Worked for WICH and Sons",
+        ] {
+            let slips = slips(name);
+            assert_eq!((slips.unsure, slips.certain), (vec![], vec![]), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_capitalised_word_by_the_contact_details_is_a_name() {
+        let certain = |text: &str| {
+            let cv = from_text(text).unwrap();
+            find(&Document::new(&cv, 2026), &[]).certain.len()
+        };
+        let body = "\n\n\nExperience\n- Cooked lunch\n- Served guests\n- Cleaned tables\n";
+        for top in [
+            "Anna Freind\nana@example.com",
+            "Curriculum vitae\nAnna Freind, Cook\nLeeds",
+            "ANNA FREIND",
+        ] {
+            assert_eq!(certain(&format!("{top}{body}")), 0, "{top}");
+        }
+        for end in [
+            "Anna Freind\nana@example.com",
+            "ana@example.com\nAnna Freind",
+            "Phone: 020 7946 0321\nAnna Freind",
+            "Contact\nx\nx\nAnna Freind",
+        ] {
+            assert_eq!(certain(&format!("Ana{body}\n{end}")), 0, "{end}");
+        }
+        // Small letters, and lines further away, are still writing.
+        assert_eq!(certain("Ana Ruiz\nI am a freind of good food"), 1);
+        assert_eq!(certain(&format!("Ana{body}- Freind of the park")), 1);
     }
 }

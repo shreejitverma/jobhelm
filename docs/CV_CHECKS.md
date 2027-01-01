@@ -132,6 +132,10 @@ We know of no good trial for these checks.
 A false alarm is worse than a miss, so JobHelm is careful about what it questions.
 
 - A word is called misspelled only when it is on a short list of misspellings that are never right.
+- Misspellings that are also surnames, such as "teh", are only asked about.
+  The list was compared with surnames from the US census and given names from the US census and France.
+- A word with a capital at the top of the CV, or next to the contact details, is taken as a name.
+- The person's word is final: a word they accept is never mentioned again.
 - Any other unknown word is only asked about, as "check this word", and only when it is one slip away from an everyday word.
   Words with capitals, words in lists of skills, parts of links, words used three times or more, and lines in another language are left alone.
 - American, British, Canadian, and Australian spellings are all right, even mixed.

@@ -156,7 +156,7 @@ Say clearly that the score is JobHelm's own guide, since employers' systems diff
 In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `words`, `points`), `matched` and `missing` (terms as text), `job` (`coverage` in percent, `advice`, and the importance, mentions, and alternatives of each term, or `null`), and `note`.
 Terms are ordered by how much the job text stresses them.
 A job text never changes the score.
-`accepted_words` are words the person said are right; only the `check_words` finding, whose `words` name them, leaves them out.
+`accepted_words` are words the person said are right, and their word is final: the `spelling` and `check_words` findings, whose `words` name them, leave them out.
 The checks, their weights, and the evidence for each are in `docs/CV_CHECKS.md`.
 
 ### ai

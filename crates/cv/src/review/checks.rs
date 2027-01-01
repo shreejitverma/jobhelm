@@ -754,16 +754,23 @@ fn slips(document: &Document<'_>, accepted_words: &[String], found: &mut Vec<Fou
         }
     };
     let lines = |slips: &[Slip]| slips.iter().map(|slip| slip.line).collect::<Vec<_>>();
+    let words = |slips: &[Slip]| {
+        slips
+            .iter()
+            .map(|slip| slip.written.clone())
+            .collect::<Vec<_>>()
+    };
     if !slips.certain.is_empty() {
-        found.push(
+        let mut names =
             Found::new(
                 SPELLING,
                 format!("Spelling: {}.", list(&slips.certain, false)),
-                "Correct it. Clean writing is the change with the best evidence that it helps people get hired.",
+                "Correct it, or say that it is right if it is a name. Clean writing is the change with the best evidence that it helps people get hired.",
             )
             .costing(5, 3, slips.certain.len())
-            .at(document, lines(&slips.certain)),
-        );
+            .at(document, lines(&slips.certain));
+        names.words = words(&slips.certain);
+        found.push(names);
     }
     if !slips.unsure.is_empty() {
         let these = if slips.unsure.len() == 1 {
@@ -779,11 +786,7 @@ fn slips(document: &Document<'_>, accepted_words: &[String], found: &mut Vec<Fou
             )
             .costing(2, 2, slips.unsure.len())
             .at(document, lines(&slips.unsure));
-        asks.words = slips
-            .unsure
-            .iter()
-            .map(|slip| slip.written.clone())
-            .collect();
+        asks.words = words(&slips.unsure);
         found.push(asks);
     }
     if !slips.grammar.is_empty() {
