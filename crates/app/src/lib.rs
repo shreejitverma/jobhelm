@@ -23,12 +23,14 @@ mod state;
 pub use problem::{Kind, Problem};
 pub use state::App;
 
-/// The notices that the licenses of built-in data ask to be shown.
+/// The notices that the licenses of built-in data and software ask to be shown.
 fn licenses() -> String {
+    // Made by scripts/licenses.py.
+    const SOFTWARE: &str = include_str!("../licenses.txt");
     const WORDS: &str = include_str!("../../cv/data/COPYRIGHT-ESDB.txt");
     format!(
         "{}\n## Word list\n\nUsed for finding misspellings in a CV \
-         (`crates/cv/data/words.bin`).\n\n{WORDS}",
+         (`crates/cv/data/words.bin`).\n\n{WORDS}\n\n{SOFTWARE}",
         jobhelm_sources::THIRD_PARTY_NOTICES
     )
 }

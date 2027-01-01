@@ -797,9 +797,6 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         }
         return done();
       }
-      case "GET /licenses":
-        return new Response("# Third-party data\n\nCredits for the data in JobHelm.");
-
       case "GET /export":
         return new Response(csv(state.applications), { headers: { "Content-Type": "text/csv" } });
       default:

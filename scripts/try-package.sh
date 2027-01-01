@@ -27,7 +27,7 @@ case "$archive" in
   *.zip) 7z x -bd -y "-o$work/unpacked" "$archive" >/dev/null ;;
   *) tar -xzf "$archive" -C "$work/unpacked" ;;
 esac
-for file in LICENSE README.md THIRD_PARTY.md COPYRIGHT-ESDB.txt; do
+for file in LICENSE README.md THIRD_PARTY.md COPYRIGHT-ESDB.txt licenses.txt; do
   [ -s "$work/unpacked/$file" ] || fail "$file is missing"
 done
 program="$work/unpacked/jobhelm"
@@ -43,7 +43,7 @@ fi
 said=$("$program" --version)
 [ "$said" = "jobhelm $version" ] || fail "it says it is \"$said\", not version $version"
 "$program" licenses >"$work/licenses"
-for file in THIRD_PARTY.md COPYRIGHT-ESDB.txt; do
+for file in THIRD_PARTY.md COPYRIGHT-ESDB.txt licenses.txt; do
   title=$(head -n 1 "$work/unpacked/$file" | tr -d '\r')
   grep -qF "$title" "$work/licenses" || fail "\"jobhelm licenses\" leaves out $file"
 done

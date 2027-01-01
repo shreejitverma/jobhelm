@@ -1006,6 +1006,8 @@ export const m = {
     words: "Words you said are right",
     wordsHint: "The CV check does not ask about these. Press one to remove it.",
     forgetWord: (word: string) => `Remove ${word}`,
+    licensesIntro:
+      "JobHelm is free software, made with the work of many others. Their licenses ask to be shown:",
     licenses: "Licenses and credits",
     setupTitle: "Guided setup",
     setupBody: "Go through the first steps again. Nothing you have is removed.",

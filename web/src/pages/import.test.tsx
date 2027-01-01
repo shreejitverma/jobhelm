@@ -150,3 +150,12 @@ describe("going back to a backup", () => {
     expect(screen.getByText(/jobhelm-before-restore/)).toBeVisible();
   });
 });
+
+describe("licenses", () => {
+  it("are behind a link, since they fill a book", async () => {
+    useServer();
+    open("#/settings?section=data");
+    const link = await screen.findByRole("link", { name: new RegExp(m.data.licenses) });
+    expect(link).toHaveAttribute("href", "/api/licenses");
+  });
+});
