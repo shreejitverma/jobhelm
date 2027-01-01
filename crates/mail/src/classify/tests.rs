@@ -922,7 +922,7 @@ fn a_closed_vacancy_and_an_offered_date_are_not_news_by_themselves() {
         ),
         (Rejection, "Update", "Sorry, this vacancy has closed."),
         (
-            Rejection,
+            Received,
             "Update",
             "We have closed this vacancy. Thank you for your interest in Maplewood.",
         ),
@@ -936,11 +936,113 @@ fn a_closed_vacancy_and_an_offered_date_are_not_news_by_themselves() {
             "Update",
             "We are delighted to offer you the post of Chef, with a choice of start dates.",
         ),
-        (Rejection, "Vacancy closed: Staff Nurse", ""),
+        (Other, "Vacancy closed: Staff Nurse", ""),
         (
             Other,
             "Vacancy closed: Staff Nurse",
             "We will be in touch with everyone by Friday.",
+        ),
+    ]);
+}
+
+#[test]
+fn only_an_apology_makes_a_closed_vacancy_a_rejection() {
+    check(&[
+        (
+            Received,
+            "Update",
+            "Thank you for applying. The vacancy has now closed. You should hear from us within two weeks.",
+        ),
+        (
+            Received,
+            "Update",
+            "Thank you for applying. The vacancy has now closed and the panel meets on Monday.",
+        ),
+        (
+            Other,
+            "Update",
+            "This vacancy has now closed and applications are with the hiring manager.",
+        ),
+        (
+            Other,
+            "Update",
+            "The vacancy has now closed. Please allow two weeks for a response.",
+        ),
+        (
+            Other,
+            "Update",
+            "The vacancy has now closed. We are working through the applications we received.",
+        ),
+        (
+            Other,
+            "Update",
+            "We are sorry for the wait. The vacancy has now closed.",
+        ),
+        (
+            Other,
+            "Update",
+            "Unfortunately, the role has closed for applications, but yours is with the panel.",
+        ),
+        (
+            Other,
+            "Update",
+            "The position is no longer available to new applicants.",
+        ),
+        (
+            Rejection,
+            "Update",
+            "Unfortunately, the position has now closed.",
+        ),
+        (
+            Rejection,
+            "Update",
+            "We are sorry to tell you that we have closed this vacancy.",
+        ),
+    ]);
+}
+
+#[test]
+fn a_job_title_does_not_hide_an_offer() {
+    check(&[
+        (
+            Offer,
+            "Update",
+            "We are delighted to offer you the post of Call Handler.",
+        ),
+        (
+            Offer,
+            "Update",
+            "We are delighted to offer you the post of Assessment Officer.",
+        ),
+        (
+            Offer,
+            "Update",
+            "We are delighted to offer you the position of Careers Event Manager.",
+        ),
+        (
+            Offer,
+            "Update",
+            "We would like to offer you a permanent job as Workshop Supervisor.",
+        ),
+        (
+            Offer,
+            "Update",
+            "We'd like to offer you the Call Handler role at $14 per hour.",
+        ),
+        (
+            Other,
+            "Update",
+            "We would like to offer you a call about the Assessment Officer role.",
+        ),
+        (
+            Other,
+            "Update",
+            "We would like to offer you a call about the post of Assessment Officer.",
+        ),
+        (
+            Interview,
+            "Update",
+            "We are pleased to offer you an interview for the post of Call Handler.",
         ),
     ]);
 }

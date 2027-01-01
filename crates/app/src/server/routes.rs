@@ -270,7 +270,17 @@ fn job_query(pairs: Vec<(String, String)>) -> Result<(JobQuery, String), Problem
             "text" => query.text = value,
             "place" => place = value,
             "states_pay" => query.states_pay = flag(&name, &value)?,
-            "levels" => query.levels = list(&name, &value)?,
+            // Most titles state no level. `unstated` asks for those, too.
+            "levels" => {
+                let (unstated, stated): (Vec<&str>, Vec<&str>) = value
+                    .split(',')
+                    .map(str::trim)
+                    .partition(|level| *level == "unstated");
+                query.unstated_level = !unstated.is_empty();
+                if !stated.is_empty() {
+                    query.levels = list(&name, &stated.join(","))?;
+                }
+            }
             "workplaces" => query.workplaces = list(&name, &value)?,
             "posted_within_days" => query.posted_within_days = Some(number(&name, &value)?),
             "include_closed" => query.include_closed = flag(&name, &value)?,

@@ -113,6 +113,62 @@ fn files_read_the_same_as_their_text() {
     }
 }
 
+#[test]
+fn a_student_needs_no_heading_for_experience() {
+    let student = |education: &str| {
+        from_text(&format!(
+            "Ana Ruiz\nana@example.com | 07700 900142\n\n{education}\n\nAwards\nDean's List, 2021 - 2024\n\nSkills\nPython, statistics and public speaking"
+        ))
+        .unwrap()
+    };
+    let missing = "experience_heading_missing";
+    let with = student("Education\nBSc Biology, University of Leeds, 2021 - 2024");
+    assert!(!codes(&review(&with, None)).contains(missing));
+    assert!(codes(&review(&student("I like biology."), None)).contains(missing));
+}
+
+#[test]
+fn two_digit_years_are_dates() {
+    let cv = changed("September 2018 - February 2021", "Mar 19 - Jun 21");
+    let found = review(&cv, None);
+    assert!(
+        codes(&found).contains("date_short_year"),
+        "{:?}",
+        codes(&found)
+    );
+    assert!(!codes(&found).contains("dates_missing"));
+}
+
+#[test]
+fn a_version_in_the_cv_shows_the_language() {
+    let cv = from_text("Ana Ruiz\nSkills\nC++17, C#10 and C").unwrap();
+    let found = review(&cv, Some("Requirements\n- C++\n- C#\n- C\n"));
+    assert_eq!((found.missing, found.matched.len()), (vec![], 3));
+}
+
+/// Written by `XeLaTeX`, which leaves the file to xdvipdfmx. It splits words and raises endings.
+#[test]
+fn a_file_from_xelatex_keeps_its_words() {
+    let text = load(&fixtures("files").join("driver-xelatex.pdf")).text;
+    for part in [
+        "Transported refrigerated pharmaceuticals throughout Northamptonshire, Nottinghamshire and Gloucestershire, demonstrating extraordinary professionalism, documenting temperature measurements and communicating responsibly with warehouse administrators, pharmacists and veterinary practitioners.",
+        "Won the 1st prize for safe driving on the 18th of May 2021, and came 2nd in 2022\u{b9}. Drove 10\u{2075} km",
+        "ana@example.com | 07700 900142\n\nExperience\nDriver, Example Haulage, March 2019 to May 2023\n",
+    ] {
+        assert!(text.contains(part), "{part}\n\n{text}");
+    }
+}
+
+/// Written by a browser, with Hebrew, Arabic, Latin names, and numbers in the lines.
+#[test]
+fn a_file_written_from_the_right_is_read_from_the_right() {
+    let text = load(&fixtures("files").join("engineer-right-to-left.pdf")).text;
+    assert_eq!(
+        text,
+        "רחל כהן\nrachel@example.com | 050-123-4567\n\nניסיון\nמהנדסת תוכנה, חברת דוגמה 2019 - 2023\n- עבדתי עם Microsoft Excel ועם Python 3 (ארבע שנים)\n- ניהלתי צוות של 12 עובדים בתל אביב, תכננתי את העבודה של כל שבוע, הכנתי דוחות להנהלה ולמדתי עובדים חדשים להשתמש במערכת\n\nخبرة\nفاطمة حسن، مهندسة برمجيات في القاهرة منذ 2019"
+    );
+}
+
 /// A side column, as many CV designs have, drawn by a browser.
 #[test]
 fn columns_are_read_one_after_the_other() {
@@ -282,6 +338,15 @@ fn examples() -> Vec<(&'static str, CvText)> {
 
 #[test]
 fn every_check_finds_its_problem_and_costs_what_it_says() {
+    let guide = include_str!("../../../docs/CV_CHECKS.md");
+    let in_guide: std::collections::HashMap<&str, u32> = guide
+        .lines()
+        .filter_map(|line| {
+            let mut cells = line.strip_prefix("| `")?.split('|').map(str::trim);
+            let code = cells.next()?.trim_end_matches('`');
+            Some((code, cells.nth(1)?.parse().ok()?))
+        })
+        .collect();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for (code, cv) in examples() {
         let review = review(&cv, None);
@@ -296,7 +361,32 @@ fn every_check_finds_its_problem_and_costs_what_it_says() {
             (check.group, check.severity),
             "{code}"
         );
-        assert!(finding.points <= check.points, "{code}");
+        // One case costs the whole weight, unless the guide says that more cases cost more.
+        let cost = match code {
+            "spelling" => 5,
+            "grammar" => 3,
+            "check_words" => 2,
+            _ => check.points,
+        };
+        assert_eq!(finding.points, cost, "{code}");
+        // A group never falls below zero, so the score falls by exactly that much or less.
+        let group = review
+            .groups
+            .iter()
+            .find(|group| group.group == check.group)
+            .unwrap();
+        let taken: u32 = review
+            .findings
+            .iter()
+            .filter(|finding| finding.group == check.group)
+            .map(|finding| finding.points)
+            .sum();
+        assert_eq!(group.earned, group.possible.saturating_sub(taken), "{code}");
+        assert_eq!(
+            in_guide.get(code),
+            Some(&check.points),
+            "{code} in the guide"
+        );
         seen.insert(code);
     }
     let job = [
@@ -1181,6 +1271,56 @@ fn true_lines_of_a_cv_are_not_mistaken_for_something_else() {
         "Nanny for children up to 10 years old. Six years",
     );
     assert!(!codes(&review(&nanny, None)).contains("birth_date"));
+}
+
+/// Examples from reviews of this program, each once read as a fault in a correct CV.
+#[test]
+fn correct_lines_cost_nothing() {
+    const PHONE: &str = "07700 900142";
+    let cv = |phone: &str, top: &str, points: &str| {
+        from_text(&format!(
+            "Ana Ruiz\nana@example.com | {phone}\n{top}\n\nExperience\nCook, March 2019 till date\n- Cooked lunch for 80 guests and planned the menus with the head chef every week of the year\n- Led four cooks\n{points}\n\nEducation\nSchool, 2018\n\nSkills\nCooking, baking, menus, stock, budgets, rotas, hygiene and training new staff in the kitchen and bar\n"
+        ))
+        .unwrap()
+    };
+    let score = |cv: &CvText| {
+        let review = review(cv, None);
+        let costly: Vec<String> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.points > 0)
+            .map(|finding| finding.code.clone())
+            .collect();
+        (review.score, costly)
+    };
+    let perfect = (100, Vec::new());
+    assert_eq!(score(&cv(PHONE, "", "")), perfect);
+    for phone in ["9123 4567", "0171/1234567"] {
+        assert_eq!(score(&cv(phone, "", "")), perfect, "{phone}");
+    }
+    assert!(
+        codes(&review(&cv("01.2021 - 12.2024", "", ""), None)).contains("phone_missing"),
+        "a date is no phone number"
+    );
+    for top in [
+        "Nanny for children up to 12 years old",
+        "Engineer @ Stripe",
+        "Calender operator",
+    ] {
+        assert_eq!(score(&cv(PHONE, top, "")), perfect, "{top}");
+    }
+    for points in [
+        "- Worked one-to-one with pupils\n- Worked one-to-one with 3 cooks",
+        "- Art (A A B)",
+        "- Calender operator for 2 years",
+    ] {
+        assert_eq!(score(&cv(PHONE, "", points)), perfect, "{points}");
+    }
+    // Without an address, a job "@" a company is not called a broken one.
+    let text = cv(PHONE, "Engineer @ Stripe", "")
+        .text
+        .replace("ana@example.com", "Leeds");
+    assert!(codes(&review(&from_text(&text).unwrap(), None)).contains("email_missing"));
 }
 
 #[test]

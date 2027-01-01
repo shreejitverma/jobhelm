@@ -412,6 +412,11 @@ async fn local_servers_have_their_own_messages() {
         (refused, 200, AiError::Refused),
         (chat("stop", "  "), 200, AiError::BadReply),
         (chat("stop", "<think>never ends"), 200, AiError::BadReply),
+        (
+            chat("stop", "First, the cook</think>Dear team"),
+            200,
+            AiError::MaybeIncomplete,
+        ),
     ] {
         let server = Server::start(vec![reply(status, &body)]).await;
         let result = server.openai(None).cover_letter(CV, JOB, "").await;

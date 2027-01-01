@@ -1,6 +1,7 @@
 //! Optional help from an AI provider the user connected.
 
 use jobhelm_ai::{CvAdvice, FactWarning, SuggestedModel, check_facts};
+use jobhelm_core::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -9,10 +10,11 @@ use crate::{
     cv::{self, ChosenJob, JobChoice},
     secrets::Secret,
     services::{AiConnection, AiProvider},
+    state::lock,
 };
 
-/// The setting, and the name of the key in the password store.
-const AI: &str = "ai";
+/// The setting.
+pub(crate) const AI: &str = "ai";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Settings {
@@ -164,29 +166,73 @@ enum KeyChange {
     Forget,
 }
 
-/// Disconnects first and connects last. If it stops halfway, no key is left
-/// next to an address it does not belong to. When the password store refuses,
-/// the key is still the old one, and so the old settings return.
+/// Until a new key is saved or the old one is gone, the old settings stay
+/// without a key. If it stops halfway, no key is used with an address it does
+/// not belong to. When the password store refuses, the key is still the old
+/// one, and so the old settings return.
 async fn replace(
     app: &App,
     before: Option<Settings>,
     after: Option<Settings>,
     key: KeyChange,
 ) -> Result<(), Problem> {
-    app.with_store(|store| store.remove(AI)).await?;
-    let changed = app
-        .with_secrets(move |secrets| match key {
-            KeyChange::Save(key) => secrets.set(AI, &key),
-            KeyChange::Keep => Ok(()),
-            KeyChange::Forget => secrets.delete(AI),
-        })
-        .await;
-    let settings = if changed.is_ok() { after } else { before };
-    if let Some(settings) = settings {
-        app.with_store(move |store| store.put(AI, &settings))
-            .await?;
+    app.with_secrets_and_store(move |secrets, store| {
+        let old = before
+            .as_ref()
+            .filter(|before| before.has_key)
+            .map(key_name);
+        let new = after.as_ref().filter(|after| after.has_key).map(key_name);
+        let without_key = before.clone().map(|before| Settings {
+            has_key: false,
+            ..before
+        });
+        let changed = match (key, old) {
+            (KeyChange::Save(key), old) => {
+                save(&mut lock(store), without_key.as_ref())?;
+                let new = new.unwrap_or_default();
+                let saved = secrets.set(&new, &key);
+                // The old key is of no use any more. One that stays behind can
+                // only ever go to its own provider.
+                if let Some(old) = old.filter(|old| saved.is_ok() && *old != new) {
+                    let _ = secrets.delete(&old);
+                }
+                saved
+            }
+            (KeyChange::Forget, Some(old)) => {
+                save(&mut lock(store), without_key.as_ref())?;
+                secrets.delete(&old)
+            }
+            // No key changes, so the password store is not needed. A model on this
+            // computer works where there is none.
+            (KeyChange::Keep, _) | (KeyChange::Forget, None) => Ok(()),
+        };
+        let settings = if changed.is_ok() { after } else { before };
+        save(&mut lock(store), settings.as_ref())?;
+        changed.map_err(Problem::from)
+    })
+    .await
+}
+
+/// The name of the key that is saved now, if there is one.
+pub(crate) fn saved_key_name(store: &Store) -> Result<Option<String>, StoreError> {
+    let settings: Option<Settings> = store.get(AI)?;
+    Ok(settings
+        .filter(|settings| settings.has_key)
+        .map(|settings| key_name(&settings)))
+}
+
+/// The name of a key in the password store. It holds the whole destination, so
+/// a changed address never finds the key of another.
+fn key_name(settings: &Settings) -> String {
+    let address = settings.base_url.as_deref().unwrap_or("its own address");
+    format!("ai:{:?} at {address}", settings.provider)
+}
+
+fn save(store: &mut Store, settings: Option<&Settings>) -> Result<(), StoreError> {
+    match settings {
+        Some(settings) => store.put(AI, settings),
+        None => store.remove(AI),
     }
-    changed
 }
 
 /// Models to offer in the settings.
@@ -264,7 +310,8 @@ async fn connection(app: &App) -> Result<AiConnection, Problem> {
         .await?
         .ok_or_else(|| Problem::new(Kind::Conflict, "Connect an AI provider in Settings first."))?;
     let key = if settings.has_key {
-        let key = app.with_secrets(|secrets| secrets.get(AI)).await?;
+        let name = key_name(&settings);
+        let key = app.with_secrets(move |secrets| secrets.get(&name)).await?;
         Some(key.ok_or_else(|| {
             Problem::new(
                 Kind::Conflict,

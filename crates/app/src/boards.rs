@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
-use jobhelm_core::{BoardOutcome, Posting, Store, StoreError};
+use jobhelm_core::{BoardOutcome, Posting, ReadPostings, Store, StoreError};
 use jobhelm_sources::{CatalogEntry, SourceError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -468,6 +468,14 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
         Claim::Leave(read) => return Ok(read),
     };
     let board = app.services().read_board(&key, company.as_deref()).await;
+    // Long texts are looked through before the store is locked.
+    let mut postings = Vec::new();
+    let board = board.map(|mut board| {
+        postings = std::mem::take(&mut board.postings);
+        board
+    });
+    let company = single_company(&postings);
+    let postings = blocking(move || ReadPostings::new(postings)).await?;
     let is_feed = rules.is_some_and(|rules| rules.is_feed);
     app.with_store(move |store| {
         store.at_once(|store| {
@@ -485,15 +493,15 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
                     // A feed is never complete, and that is no failure.
                     let complete = board.complete && !is_feed && board.problem.is_none();
                     let outcome = if is_watched {
-                        store.record_board(&key, &board.postings, complete, now)?
+                        store.record_read(&key, &postings, complete, now)?
                     } else {
                         // It was read for one job, or removed in the meantime. Its jobs
                         // are kept as those of a removed board are.
                         let before = log.removed_at.replace(now);
-                        store.record_unwatched(&key, &board.postings, complete, before, now)?
+                        store.record_unwatched(&key, &postings, complete, before, now)?
                     };
                     log.read_at = Some(now);
-                    log.company = single_company(&board.postings).or(log.company);
+                    log.company = company.or(log.company);
                     (log.error, log.question) = match &board.problem {
                         None => (None, None),
                         Some(problem @ SourceError::NoJobsListed { .. }) => {

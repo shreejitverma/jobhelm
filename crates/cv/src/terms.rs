@@ -3,7 +3,8 @@
 //! A general name and its narrower forms share a group, and only count in one direction: see
 //! [`FoundTerm::shows`]. `terms.txt` says how the list is written.
 
-use crate::words::{key, phrases, tokens};
+use crate::dictionary::is_common;
+use crate::words::{Token, fold, key, phrases, tokens};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -173,7 +174,8 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
             let fits = spelling.exact.is_none_or(|exact| {
                 same_capitals(written, exact)
                     && (!EVERYDAY.contains(&exact)
-                        || !starts_sentence(text, start, end) && !text[end..].starts_with('-'))
+                        || !text[end..].starts_with('-') && !is_everyday(text, start, end))
+                    && (exact.len() > 1 || is_language(text, &tokens, first))
             });
             if fits {
                 found.push(FoundTerm {
@@ -193,7 +195,9 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
         let covered = kept.last().is_some_and(|last| {
             term.end <= last.end && (term.start, term.end) != (last.start, last.end)
         });
-        if !covered && !kept.contains(&term) {
+        // The same term can only have been kept among the last ones, which start where it does.
+        let mut here = kept.iter().rev().take_while(|one| one.start == term.start);
+        if !covered && !here.any(|one| *one == term) {
             kept.push(term);
         }
     }
@@ -219,15 +223,295 @@ fn same_capitals(written: &str, exact: &str) -> bool {
     written == exact || written.strip_suffix('s') == Some(&exact)
 }
 
-/// True when the word opens a sentence and more words follow, as in `Go the extra mile`.
-fn starts_sentence(text: &str, start: usize, end: usize) -> bool {
+/// True when the word opens a sentence and is most likely an everyday word there, as in `Go the
+/// extra mile`. In `Excel and Word`, `React Developer`, and `Excel skills` it is the tool.
+fn is_everyday(text: &str, start: usize, end: usize) -> bool {
+    const SMALL: &[&str] = &[
+        "The", "A", "An", "To", "For", "In", "On", "At", "With", "Into", "Out", "Up", "Above",
+        "Beyond", "Your", "Our", "From", "By", "Of", "Live", "Back", "Home",
+    ];
+    /// What people write after the name of a tool.
+    const ABOUT_A_TOOL: &[&str] = &[
+        "skill",
+        "skills",
+        "spreadsheet",
+        "spreadsheets",
+        "macros",
+        "formulas",
+        "knowledge",
+        "experience",
+        "developer",
+        "engineer",
+        "programming",
+        "certified",
+        "certification",
+        "admin",
+        "administrator",
+        "administration",
+        "dashboards",
+    ];
     let before = text[..start]
         .trim_end_matches([' ', '\t'])
         .chars()
         .next_back();
     let opens = before.is_none_or(|c| matches!(c, '\n' | '.' | '!' | '?' | '-' | '\u{2022}' | '*'));
-    let after = text[end..].trim_start_matches([' ', '\t']).chars().next();
-    opens && after.is_some_and(char::is_alphanumeric)
+    let after = text[end..].trim_start_matches([' ', '\t']);
+    if !opens || !after.starts_with(char::is_alphanumeric) {
+        return false;
+    }
+    let mut words = after
+        .split([' ', '\t'])
+        .map(|word| word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '#' && c != '+'));
+    let is_name = |word: &str| {
+        word.starts_with(char::is_uppercase) && !SMALL.contains(&word)
+            || TERMS.contains_key(key(word).as_str())
+    };
+    let next = words.next().unwrap_or_default();
+    let names_a_tool = match next {
+        // "Go and meet customers" is no list of tools.
+        "and" | "or" => words
+            .next()
+            .is_some_and(|word| is_name(word) || matches!(word, "other" | "similar")),
+        _ => next.starts_with(char::is_uppercase) && is_name(next) || ABOUT_A_TOOL.contains(&next),
+    };
+    !names_a_tool
+}
+
+/// True when a single letter, `C` or `R`, can be the language: not a grade or a class, not
+/// an initial in a name, and not a part of something else, such as `C-suite` and `20 °C`.
+fn is_language(text: &str, tokens: &[Token], index: usize) -> bool {
+    let letter = Letter::new(text, tokens, index);
+    !letter.is_part_of_something() && !letter.is_grade() && !letter.is_initial()
+}
+
+/// What `C` or `R` can belong to when they name a grade, a group, or a thing.
+const LETTERED: &[&str] = &[
+    "annex",
+    "appendix",
+    "band",
+    "block",
+    "building",
+    "cat",
+    "category",
+    "class",
+    "division",
+    "form",
+    "gate",
+    "grade",
+    "group",
+    "hep",
+    "hepatitis",
+    "level",
+    "licence",
+    "license",
+    "option",
+    "part",
+    "permit",
+    "phase",
+    "plan",
+    "room",
+    "schedule",
+    "section",
+    "series",
+    "stage",
+    "tier",
+    "type",
+    "unit",
+    "visa",
+    "vitamin",
+    "wing",
+    "zone",
+];
+/// Words that make the letters after them grades, a few words on.
+const GRADED: &[&str] = &["gcse", "gcses", "igcse", "igcses", "grade", "grades"];
+/// School subjects, which a grade follows.
+const SUBJECTS: &[&str] = &[
+    "art",
+    "biology",
+    "chemistry",
+    "economics",
+    "english",
+    "french",
+    "geography",
+    "german",
+    "history",
+    "literature",
+    "math",
+    "mathematics",
+    "maths",
+    "music",
+    "physics",
+    "psychology",
+    "religion",
+    "science",
+    "sociology",
+    "spanish",
+];
+
+/// One letter and the words of its line around it.
+struct Letter<'a> {
+    text: &'a str,
+    tokens: &'a [Token],
+    index: usize,
+    /// Where its line starts and ends.
+    line: (usize, usize),
+}
+
+impl<'a> Letter<'a> {
+    fn new(text: &'a str, tokens: &'a [Token], index: usize) -> Self {
+        // Only the words nearby matter, and a line can be as long as the text.
+        const NEAR: usize = 200;
+        let token = &tokens[index];
+        let before = text[..token.start].bytes().rev().take(NEAR);
+        let after = text[token.end..].bytes().take(NEAR);
+        let mut from = token.start - before.take_while(|&byte| byte != b'\n').count();
+        let mut to = token.end + after.take_while(|&byte| byte != b'\n').count();
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        while !text.is_char_boundary(to) {
+            to -= 1;
+        }
+        Self {
+            text,
+            tokens,
+            index,
+            line: (from, to),
+        }
+    }
+
+    /// The word some steps away in the same line.
+    fn word(&self, steps: isize) -> Option<&'a str> {
+        let token = self.tokens.get(self.index.checked_add_signed(steps)?)?;
+        (token.start >= self.line.0 && token.end <= self.line.1)
+            .then(|| &self.text[token.start..token.end])
+    }
+
+    /// What stands between that word and the next.
+    fn gap(&self, steps: isize) -> &'a str {
+        let at = |steps: isize| self.tokens.get(self.index.checked_add_signed(steps)?);
+        at(steps)
+            .zip(at(steps + 1))
+            .map_or("", |(one, next)| &self.text[one.end..next.start])
+    }
+
+    fn before(&self) -> &'a str {
+        &self.text[..self.tokens[self.index].start]
+    }
+
+    fn after(&self) -> &'a str {
+        &self.text[self.tokens[self.index].end..]
+    }
+
+    /// "20 °C", "180 C", "C/O", "Microsoft(R)", "C-suite".
+    fn is_part_of_something(&self) -> bool {
+        let (before, after) = (self.before(), self.after());
+        let is_sign = before
+            .strip_suffix('(')
+            .is_some_and(|before| before.ends_with(char::is_alphanumeric))
+            && after.starts_with(')');
+        let is_degree = before.ends_with('\u{b0}')
+            || self.gap(-1) == " "
+                && self
+                    .word(-1)
+                    .is_some_and(|word| word.bytes().all(|byte| byte.is_ascii_digit()));
+        let is_first_part = after.starts_with(['-', '\u{2011}'])
+            && self.gap(0).chars().count() == 1
+            && self.word(1).is_some_and(|word| {
+                word.starts_with(char::is_lowercase)
+                    && !["based", "code", "language", "like", "programming"].contains(&word)
+            });
+        is_sign || is_degree || is_first_part || after.starts_with("/O")
+    }
+
+    /// "grade C", "category C", "grades A to C", "C or above", "GCSE: English B, Maths C".
+    fn is_grade(&self) -> bool {
+        let is_other_grade = |word: &str| matches!(word, "A" | "B" | "D" | "E" | "F");
+        let folded = |steps: isize| self.word(steps).map_or_default(fold);
+        let listed = |list: &[&str], word: &str| {
+            list.contains(&word)
+                || word
+                    .strip_suffix('s')
+                    .is_some_and(|word| list.contains(&word))
+        };
+        let near = self.gap(-1).chars().all(|c| " -:(\u{2013}".contains(c));
+        let previous = folded(-1);
+        if near
+            && (listed(LETTERED, &previous)
+                || self.word(0) == Some("C") && listed(SUBJECTS, &previous))
+        {
+            return true;
+        }
+        let next = (folded(1), folded(2));
+        let sets_a_level = matches!(next.0.as_str(), "or" | "and")
+            && matches!(
+                next.1.as_str(),
+                "above" | "better" | "higher" | "equivalent" | "over"
+            )
+            || matches!(next.0.as_str(), "grade" | "grades")
+            || next.0 == "in" && listed(SUBJECTS, &next.1);
+        if sets_a_level
+            || self.gap(0).contains(',') && matches!(self.word(1), Some("A" | "B" | "E" | "F"))
+        {
+            return true;
+        }
+        // "A, B or C", and not "A C developer".
+        let joined = self.gap(-1).trim();
+        let step = if matches!(previous.as_str(), "and" | "or" | "to") {
+            -2
+        } else {
+            -1
+        };
+        let other = self.word(step).unwrap_or_default();
+        if is_other_grade(other) && (other != "A" || step == -2 || !joined.is_empty()) {
+            return true;
+        }
+        (-8..0)
+            .rev()
+            .take_while(|&steps| !self.gap(steps).contains(['.', ';']))
+            .any(|steps| GRADED.contains(&folded(steps).as_str()))
+    }
+
+    /// "Anna R. Lopez", "R. Lopez", "J. R. Lopez", "Lopez, R., 2019".
+    fn is_initial(&self) -> bool {
+        let is_initial = |word: &str| word.len() == 1 && word.starts_with(char::is_uppercase);
+        let is_name = |word: &&str| {
+            word.len() > 1
+                && word.starts_with(char::is_uppercase)
+                && !TERMS.contains_key(key(word).as_str())
+        };
+        let dotted = self.after().starts_with('.');
+        if self.after().starts_with(".,")
+            || dotted && self.gap(-1) == ". " && self.word(-1).is_some_and(is_initial)
+            || self.gap(0) == ". "
+                && self.gap(1).starts_with('.')
+                && self.word(1).is_some_and(is_initial)
+        {
+            return true;
+        }
+        let Some(next) = self
+            .word(1)
+            .filter(is_name)
+            .filter(|_| matches!(self.gap(0), " " | ". "))
+        else {
+            return false;
+        };
+        let previous = self
+            .word(-1)
+            .filter(is_name)
+            .filter(|_| self.gap(-1) == " ");
+        let Some(previous) = previous else {
+            return dotted && !is_common(&fold(next));
+        };
+        // "Mark R. Young" has only everyday words, and is a line of its own.
+        let (from, to) = self.line;
+        let stands_alone = dotted
+            && self.text[from..to]
+                .split_whitespace()
+                .all(|word| word.starts_with(char::is_uppercase))
+            && self.text[from..to].split_whitespace().count() <= 4;
+        stands_alone || !is_common(&fold(previous)) || !is_common(&fold(next))
+    }
 }
 
 #[cfg(test)]
@@ -471,5 +755,117 @@ mod tests {
             }
         }
         assert!(TERMS.len() > 500);
+    }
+
+    #[test]
+    fn a_tool_that_opens_a_line_is_the_tool() {
+        for (text, tools) in [
+            ("- Excel and Word", vec!["Excel", "Microsoft Word"]),
+            ("Excel or similar", vec!["Excel"]),
+            ("- React and other frameworks", vec!["React"]),
+            ("Excel and powerpoint", vec!["Excel", "PowerPoint"]),
+            (
+                "- Excel Word PowerPoint",
+                vec!["Excel", "Microsoft Word", "PowerPoint"],
+            ),
+            ("React Developer, Acme", vec!["React"]),
+            ("- Excel skills", vec!["Excel"]),
+            ("- Go the extra mile", vec![]),
+            ("Go The Extra Mile", vec![]),
+            ("- Go and meet customers", vec![]),
+            ("Word of mouth brought us guests", vec![]),
+            ("- Spring cleaning of 40 rooms", vec![]),
+        ] {
+            let found = names(text);
+            assert_eq!(found, tools, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_letter_is_a_language_only_where_it_can_be() {
+        for text in [
+            "grade C or above",
+            "Maths, C or better",
+            "GCSE Maths (C)",
+            "GCSEs: English B, Maths C",
+            "Maths C, English B",
+            "Grades A to C",
+            "A*-C",
+            "grades B and C",
+            "Class C",
+            "Category: C",
+            "Vitamin C",
+            "Hepatitis B and C",
+            "20 \u{b0}C",
+            "at 180 C",
+            "C/O 12 High Street",
+            "C-suite",
+            "C-level leaders",
+            "Anna R. Lopez",
+            "Anna R Lopez",
+            "Mark R. Young",
+            "R. Lopez",
+            "Reference: R. Lopez",
+            "J. R. Lopez",
+            "C. R. Lopez",
+            "Lopez, R., 2019",
+            "Microsoft(R)",
+            "the three C's",
+        ] {
+            let found = names(text);
+            assert!(
+                !found.contains(&"C") && !found.contains(&"R"),
+                "{text}: {found:?}"
+            );
+        }
+        for (text, language) in [
+            ("C", "C"),
+            ("- C and Rust", "C"),
+            ("C, D and Rust", "C"),
+            ("A C developer", "C"),
+            ("Senior R Developer", "R"),
+            ("Python R Java", "R"),
+            ("Python, R. Fluent in German", "R"),
+            ("Learned R. Then taught it", "R"),
+            ("Statistics (R)", "R"),
+            ("Statistics: R", "R"),
+            ("Programming in C.", "C"),
+            ("C-based firmware", "C"),
+            ("C/C++", "C"),
+            ("Python/R", "R"),
+            ("Skills:\nGrade\nC", "C"),
+            ("C 2019", "C"),
+        ] {
+            assert!(names(text).contains(&language), "{text}: {:?}", names(text));
+        }
+    }
+
+    #[test]
+    fn a_version_belongs_to_its_language() {
+        for (text, language) in [
+            ("C++17", "C++"),
+            ("C++11/14", "C++"),
+            ("C#10", "C#"),
+            ("C# 12", "C#"),
+            ("C\u{266f}", "C#"),
+            ("C#.NET", "C#"),
+            ("C#, Java", "C#"),
+        ] {
+            let found = names(text);
+            assert!(
+                found.contains(&language) && !found.contains(&"C"),
+                "{text}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_term_repeated_without_end_is_found_quickly() {
+        let start = std::time::Instant::now();
+        for word in ["Python ", "C ", "R. ", "Excel and "] {
+            assert!(find(&word.repeat(100_000)).len() <= 100_000);
+        }
+        // Comparing each with all others took minutes.
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 }

@@ -338,4 +338,81 @@ mod tests {
         );
         assert_eq!(lists("Cook", job).1, ["Python", "R", "SAS"]);
     }
+
+    #[test]
+    fn a_choice_counts_although_one_was_named_before() {
+        let both = |job: &str| {
+            for cv in ["Python", "Java"] {
+                assert_eq!(lists(cv, job).1, Vec::<String>::new(), "{cv}: {job}");
+            }
+        };
+        both("You will build services in Python.\nRequirements:\nPython or Java\n");
+        both("You will build services in Python.\nRequirements: Python or Java\n");
+        both("What you will do\n- Build services in Python\nRequirements\n- Python or Java\n");
+        both("Requirements\n- Python or Java\nWhat you will do\n- Build services in Python\n");
+        // Asked for by itself, it is no option.
+        for job in [
+            "Requirements\n- Python\n- Python or Java\n",
+            "Requirements\n- Python or Java\n- Python\n",
+            "Python is required.\nPython or Java is preferred.\n",
+        ] {
+            assert_eq!(lists("Java", job).1, ["Python"], "{job}");
+            assert_eq!(lists("Python", job).1, Vec::<String>::new(), "{job}");
+        }
+    }
+
+    #[test]
+    fn the_sign_of_a_language_stays() {
+        for job in [
+            "Requirements\n- C#\n",
+            "Requirements\n* C#\n",
+            "Requirements\n- **C#**\n",
+            "Requirements\nC#\n",
+            "## Requirements ##\n- C#\n",
+            "## Required: C# ##\n",
+            "## Required: C#\n",
+        ] {
+            let (matched, missing) = lists("C# developer", job);
+            assert_eq!((matched, missing), (vec!["C#".to_owned()], vec![]), "{job}");
+            assert_eq!(lists("C developer", job).1, ["C#"], "{job}");
+        }
+        let job = "Requirements\n- Python, Java or C#\n";
+        assert_eq!(lists("C# developer", job).1, Vec::<String>::new());
+        assert_eq!(lists("C developer", job).1, ["Python", "Java", "C#"]);
+    }
+
+    #[test]
+    fn a_grade_is_no_language() {
+        for job in [
+            "Requirements\n- GCSE Maths at grade C or above\n",
+            "Requirements\n- Maths and English GCSE, C or above\n",
+        ] {
+            let (_, missing) = lists("Cook", job);
+            assert!(!missing.contains(&"C".to_owned()), "{job}: {missing:?}");
+        }
+    }
+
+    /// The general form is only named next to what it does not show.
+    #[test]
+    fn the_general_form_follows_the_same_rule() {
+        for (cv, job, general) in [
+            (
+                "Driving licence",
+                "Full driving licence",
+                Some("Driving licence"),
+            ),
+            ("Full UK driving licence", "Driving licence", None),
+            ("Welding", "TIG welding", Some("Welding")),
+            ("MIG welding", "TIG welding", None),
+            ("TIG welding", "Welding", None),
+            ("Master's degree", "An MBA", Some("Master's degree")),
+            ("MSc", "An MBA", None),
+        ] {
+            let job = format!("Requirements\n- {job}\n");
+            let (comparison, _) = compare(&from_text(cv).unwrap(), &job);
+            let keyword = &comparison.keywords[0];
+            assert_eq!(keyword.general.as_deref(), general, "{cv}: {job}");
+            assert!(!(keyword.in_cv && keyword.general.is_some()), "{cv}: {job}");
+        }
+    }
 }

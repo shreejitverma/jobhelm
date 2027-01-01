@@ -373,13 +373,10 @@ fn sections(document: &Document<'_>, found: &mut Vec<Found>) {
         Section::Projects,
     ]);
     let studied = document.has(&[Section::Education, Section::Certifications]);
+    // Under Education alone, dates belong to study, and awards and courses have dates too.
     if !shows_work
-        && let Some(&(line, _)) = document.ranges.iter().find(|(line, _)| {
-            !matches!(
-                document.section_of(*line),
-                Section::Education | Section::Certifications
-            )
-        })
+        && !studied
+        && let Some(&(line, _)) = document.ranges.first()
     {
         found.push(
             Found::new(
@@ -646,6 +643,33 @@ fn writing(document: &Document<'_>, accepted_words: &[String], found: &mut Vec<F
     repeated(document, &points, found);
 }
 
+/// "Worked on the line" opens with "worked on", and "Worked one-to-one" does not.
+fn opens_with(text: &str, opening: &str) -> bool {
+    text.strip_prefix(opening)
+        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+}
+
+/// True for a small word written twice by mistake. "Grades: A A B", "at AT&T", "in IN", and
+/// "experience in in-house training" are right.
+fn has_doubled_word(text: &str) -> bool {
+    DOUBLED.captures_iter(text).any(|found| {
+        let mut words = found.iter().skip(1).flatten();
+        let (Some(first), Some(second)) = (words.next(), words.next()) else {
+            return false;
+        };
+        let (one, two) = (first.as_str(), second.as_str());
+        let same = one == two && one != "A" || two == one.to_lowercase() && one != two;
+        let hyphen = |c: Option<char>| matches!(c, Some('-' | '\u{2010}' | '\u{2011}'));
+        let joined = hyphen(text[..first.start()].chars().next_back())
+            || hyphen(text[second.end()..].chars().next());
+        // "a a b" are grades too.
+        let more = text[second.end()..].split_whitespace().next();
+        let graded =
+            two == "a" && more.is_some_and(|word| word.trim_end_matches([')', ',']).len() == 1);
+        same && !joined && !graded
+    })
+}
+
 fn weak_openings(document: &Document<'_>, found: &mut Vec<Found>) {
     let weak: Vec<usize> = document
         .items
@@ -655,7 +679,7 @@ fn weak_openings(document: &Document<'_>, found: &mut Vec<Found>) {
             let start = fold(&item.text);
             WEAK_OPENINGS_LIST
                 .iter()
-                .any(|opening| start.starts_with(opening))
+                .any(|opening| opens_with(&start, opening))
         })
         .map(|item| item.line)
         .collect();
@@ -741,7 +765,7 @@ fn repeated(document: &Document<'_>, points: &[&Item], found: &mut Vec<Found>) {
     let doubled: Vec<usize> = document
         .items
         .iter()
-        .filter(|item| DOUBLED.is_match(&item.text))
+        .filter(|item| has_doubled_word(&item.text))
         .map(|item| item.line)
         .collect();
     if !doubled.is_empty() {
@@ -960,6 +984,10 @@ mod tests {
             "22 33 44 55",
             "8123 4567",
             "Tel: 555-0136",
+            "9123 4567",
+            "0171/1234567",
+            "+49 171 / 1234567",
+            "Mobil 0171/1234567, 01.2021 - 12.2024",
             "+47 22334455",
             "07700 900142, since 2018",
         ] {
@@ -967,6 +995,9 @@ mod tests {
         }
         for other in [
             "Cook, 01.2021 - 12.2024",
+            "01.2021 - 12.2024",
+            "01/2021 - 12/2024",
+            "2019/20 - 2021/22",
             "2018 - 2021",
             "12/03/2019 - 14/05/2020",
             "2018 2019 2020",
@@ -974,6 +1005,73 @@ mod tests {
             "555-0136",
         ] {
             assert!(!has_phone(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_opening_ends_with_its_word() {
+        let finds = |points: &str| {
+            let cv = crate::from_text(&format!("Ana Ruiz\n\nExperience\n{points}")).unwrap();
+            let mut found = Vec::new();
+            weak_openings(&Document::new(&cv, 2026), &mut found);
+            !found.is_empty()
+        };
+        assert!(!finds(
+            "- Worked one-to-one with pupils\n- Worked one-to-one with 3 cooks"
+        ));
+        assert!(!finds("- Worked only nights\n- Worked onsite with 3 cooks"));
+        assert!(finds("- Worked on menus\n- Worked on the rota"));
+        assert!(finds("- Responsible for: stock\n- In charge of 3 cooks"));
+    }
+
+    #[test]
+    fn a_doubled_word_is_told_from_names_and_grades() {
+        for right in [
+            "Art (A A B)",
+            "Art: a a b",
+            "Grades A A A",
+            "Engineer at AT&T",
+            "Based in IN, United States",
+            "Experience in in-house training",
+            "Supplies to to-go counters",
+            "Ran the sign-in in two languages",
+            "An AN exam",
+        ] {
+            assert!(!has_doubled_word(right), "{right}");
+        }
+        for wrong in [
+            "Led the the team",
+            "The the team",
+            "Worked as a a cook",
+            "A a cook",
+            "Cooked for for 80 guests",
+            "LED THE THE TEAM",
+        ] {
+            assert!(has_doubled_word(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_employer_after_an_at_sign_is_no_address() {
+        for job in [
+            "Engineer @ Stripe",
+            "Engineer @ Booking.com",
+            "engineer @ Stripe, 2019",
+            "Cook @ the Blue Door. I cooked",
+            "Talk @ EuroPython 2021",
+        ] {
+            assert!(!BROKEN_EMAIL.is_match(job), "{job}");
+        }
+        for broken in [
+            "ana @ example.com",
+            "ana.ruiz@ example.com",
+            "ana.ruiz @example.co.uk",
+            "Ana.Ruiz@example .com",
+            "ana@example. com",
+            "ana (at) example.com",
+            "Email: ana at example.com",
+        ] {
+            assert!(BROKEN_EMAIL.is_match(broken), "{broken}");
         }
     }
 
@@ -1010,6 +1108,9 @@ mod tests {
             "Passport: 123456789",
             "Aadhaar 1234 5678 9012",
             "PAN card: ABCDE1234F",
+            "PAN: ABCDE1234F",
+            "PAN ABCDE1234F",
+            "PAN No. ABCDE1234F",
             "Tax ID is 12-3456789",
         ] {
             assert!(has_id_number(number), "{number}");
@@ -1025,6 +1126,8 @@ mod tests {
         };
         for about_work in [
             "Nanny for children up to 10 years old",
+            "children up to 12 years old",
+            "Taught children up to 12 years old",
             "Looked after twins who were 10 years old",
             "Age 11-16 teaching",
             "Age 60 and over: lunch clubs",

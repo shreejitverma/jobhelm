@@ -12,4 +12,13 @@ now: BackupSummary,
 /**
  * The file with everything from before.
  */
-previous: string, };
+previous: string, 
+/**
+ * The AI connection was not taken over, and has to be made again. A backup
+ * must not decide where a saved key or a CV goes.
+ */
+reconnect_ai: boolean, 
+/**
+ * Mail accounts to connect again, for the same reason.
+ */
+reconnect_mail: Array<string>, };

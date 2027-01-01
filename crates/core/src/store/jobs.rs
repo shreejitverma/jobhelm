@@ -30,11 +30,18 @@ pub struct BoardOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a filter of its own"
+)]
 pub struct JobQuery {
     /// Words that must all appear in the title, company, location, or description.
     pub text: String,
     /// Only these levels; empty means any.
     pub levels: Vec<Level>,
+    /// Also postings that do not state a level, which come after the others.
+    /// Without `levels`, only those.
+    pub unstated_level: bool,
     /// Only these workplaces; empty means any.
     pub workplaces: Vec<Workplace>,
     /// Only postings at most this many days old. A posting without a date
@@ -88,6 +95,7 @@ impl Default for JobQuery {
         Self {
             text: String::new(),
             levels: Vec::new(),
+            unstated_level: false,
             workplaces: Vec::new(),
             posted_within_days: None,
             states_pay: false,
@@ -110,7 +118,32 @@ pub struct Page<T> {
     pub total: u32,
     /// How many of them come last because their location is unclear.
     pub unclear: u32,
+    /// When levels were asked for: how many postings fit everything else, but do
+    /// not state a level. They count in `total` only when they were asked for.
+    pub unstated_level: u32,
 }
+
+/// Postings from a board, with the pay that their texts state.
+///
+/// Looking through long texts takes time. Make this before the store is locked.
+#[derive(Debug, Clone)]
+pub struct ReadPostings(Vec<Posting>);
+
+impl ReadPostings {
+    /// Looks through the texts.
+    #[must_use]
+    pub fn new(mut postings: Vec<Posting>) -> Self {
+        for posting in &mut postings {
+            if posting.pay.is_none() {
+                posting.pay = stated_pay(&posting.description);
+            }
+        }
+        Self(postings)
+    }
+}
+
+/// More words than anyone searches for. SQLite refuses very many.
+const MAX_WORDS: usize = 50;
 
 const COLUMNS: &str = "j.id, j.source, j.external_id, j.company, j.title, j.url, j.location, \
      j.workplace, j.level, j.posted_on, j.description, j.first_seen, j.closed_at, j.hidden, a.id, \
@@ -124,6 +157,18 @@ impl Store {
         &mut self,
         source: &str,
         postings: &[Posting],
+        complete: bool,
+        now: Timestamp,
+    ) -> Result<BoardOutcome> {
+        self.record_read(source, &ReadPostings::new(postings.to_vec()), complete, now)
+    }
+
+    /// [`Store::record_board`] for postings that were looked through before, so
+    /// that others need not wait for that.
+    pub fn record_read(
+        &mut self,
+        source: &str,
+        postings: &ReadPostings,
         complete: bool,
         now: Timestamp,
     ) -> Result<BoardOutcome> {
@@ -142,7 +187,7 @@ impl Store {
     pub fn record_unwatched(
         &mut self,
         source: &str,
-        postings: &[Posting],
+        postings: &ReadPostings,
         complete: bool,
         removed_at: Option<Timestamp>,
         now: Timestamp,
@@ -365,55 +410,76 @@ impl Store {
         Ok(job)
     }
 
-    /// Postings that fit the query, newest first, and those whose location is
-    /// unclear after all others.
+    /// Postings that fit the query, newest first. Those that do not state a
+    /// level come after those that do, and those whose location is unclear after
+    /// all others.
     pub fn jobs(&self, query: &JobQuery) -> Result<Page<Job>> {
-        let Some(places) = query.locations.as_ref() else {
-            return self.jobs_at(query, None, query.limit, query.offset);
+        let places: Vec<(Option<&[String]>, bool)> = match &query.locations {
+            None => vec![(None, false)],
+            Some(places) => vec![
+                (Some(places.sure.as_slice()), false),
+                (Some(places.unclear.as_slice()), true),
+            ],
         };
-        // One after the other: sorting them together would read every posting.
-        let limit = query.limit.min(JobQuery::MAX_LIMIT);
-        let mut page = self.jobs_at(query, Some(&places.sure), limit, query.offset)?;
-        let found = u32::try_from(page.items.len()).unwrap_or(limit);
-        let unclear = self.jobs_at(
-            query,
-            Some(&places.unclear),
-            limit.saturating_sub(found),
-            query.offset.saturating_sub(page.total),
-        )?;
-        page.items.extend(unclear.items);
-        page.unclear = unclear.total;
-        page.total += unclear.total;
-        Ok(page)
-    }
-
-    fn jobs_at(
-        &self,
-        query: &JobQuery,
-        locations: Option<&[String]>,
-        limit: u32,
-        offset: u32,
-    ) -> Result<Page<Job>> {
+        let levels: &[LevelPart] = match (query.levels.is_empty(), query.unstated_level) {
+            (true, false) => &[LevelPart::Any],
+            (true, true) => &[LevelPart::Unstated],
+            (false, _) => &[LevelPart::Stated, LevelPart::Unstated],
+        };
         let mut page = Page {
             items: Vec::new(),
             total: 0,
             unclear: 0,
+            unstated_level: 0,
         };
-        if locations.is_some_and(<[String]>::is_empty) {
-            return Ok(page);
+        let limit = query.limit.min(JobQuery::MAX_LIMIT) as usize;
+        // One part after the other: sorting them together would read every posting.
+        for (locations, is_unclear) in places {
+            for level in levels {
+                let is_unstated = *level == LevelPart::Unstated;
+                let is_wanted = !is_unstated || query.unstated_level;
+                let room = if is_wanted {
+                    limit - page.items.len()
+                } else {
+                    0
+                };
+                let offset = query.offset.saturating_sub(page.total);
+                let (items, total) = self.part(query, locations, *level, room, offset)?;
+                page.items.extend(items);
+                page.unstated_level += if is_unstated { total } else { 0 };
+                if is_wanted {
+                    page.total += total;
+                    page.unclear += if is_unclear { total } else { 0 };
+                }
+            }
         }
-        let (filter, mut values) = filter(query, locations)?;
-        page.total = self.connection.query_row(
+        Ok(page)
+    }
+
+    /// Some postings of one part of a list, and how many that part has.
+    fn part(
+        &self,
+        query: &JobQuery,
+        locations: Option<&[String]>,
+        level: LevelPart,
+        limit: usize,
+        offset: u32,
+    ) -> Result<(Vec<Job>, u32)> {
+        if locations.is_some_and(<[String]>::is_empty) {
+            return Ok((Vec::new(), 0));
+        }
+        let (filter, mut values) = filter(query, locations, level)?;
+        let total: u32 = self.connection.query_row(
             &format!("SELECT count(*) FROM jobs j WHERE {filter}"),
             params_from_iter(&values),
             |row| row.get(0),
         )?;
-        if limit == 0 || offset >= page.total {
-            return Ok(page);
+        if limit == 0 || offset >= total {
+            return Ok((Vec::new(), total));
         }
-        values.push(i64::from(limit.min(JobQuery::MAX_LIMIT)).into());
+        values.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
         values.push(i64::from(offset).into());
-        page.items = self
+        let items = self
             .connection
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM {TABLES} WHERE {filter}
@@ -421,7 +487,31 @@ impl Store {
             ))?
             .query_map(params_from_iter(&values), job_from_row)?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(page)
+        Ok((items, total))
+    }
+
+    /// The titles and levels of some postings, by id, after one of them. This is
+    /// for working levels out again in small steps.
+    pub fn levels_after(&self, id: i64, limit: u32) -> Result<Vec<(i64, String, Option<Level>)>> {
+        Ok(self
+            .connection
+            .prepare("SELECT id, title, level FROM jobs WHERE id > ?1 ORDER BY id LIMIT ?2")?
+            .query_map(params![id, limit], |row| {
+                let level: Option<Code<Level>> = row.get(2)?;
+                Ok((row.get(0)?, row.get(1)?, level.map(|code| code.0)))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Changes the levels of some postings.
+    pub fn set_levels(&mut self, levels: &[(i64, Option<Level>)]) -> Result<()> {
+        let transaction = self.write()?;
+        for (id, level) in levels {
+            transaction
+                .prepare_cached("UPDATE jobs SET level = ?2 WHERE id = ?1")?
+                .execute(params![id, level.map(Code)])?;
+        }
+        transaction.commit()
     }
 
     /// One posting.
@@ -475,6 +565,15 @@ impl Store {
         Ok(())
     }
 
+    /// Reads every posting, to find out whether that works.
+    pub(super) fn read_all_jobs(&self) -> Result<()> {
+        self.connection
+            .prepare(&format!("SELECT {COLUMNS} FROM {TABLES}"))?
+            .query_map([], job_from_row)?
+            .try_for_each(|job| job.map(drop))?;
+        Ok(())
+    }
+
     /// How many postings each board lists now, by board key.
     pub fn open_jobs(&self) -> Result<HashMap<String, u32>> {
         Ok(self
@@ -503,11 +602,28 @@ fn leads_to(link: &str, posting: &str) -> bool {
     page == own_page && own.all(|part| given.contains(&part))
 }
 
-/// The `WHERE` part for a query, and its values in order.
-fn filter(query: &JobQuery, locations: Option<&[String]>) -> Result<(String, Vec<Value>)> {
+/// Which postings of a list a part of it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LevelPart {
+    Any,
+    /// Those with one of the levels asked for.
+    Stated,
+    Unstated,
+}
+
+/// The `WHERE` part for a part of a query, and its values in order.
+fn filter(
+    query: &JobQuery,
+    locations: Option<&[String]>,
+    level: LevelPart,
+) -> Result<(String, Vec<Value>)> {
     let mut clauses = vec!["1".to_owned()];
     let mut values: Vec<Value> = Vec::new();
-    one_of("j.level", &query.levels, &mut clauses, &mut values)?;
+    match level {
+        LevelPart::Any => {}
+        LevelPart::Stated => one_of("j.level", &query.levels, &mut clauses, &mut values)?,
+        LevelPart::Unstated => clauses.push("j.level IS NULL".into()),
+    }
     one_of("j.workplace", &query.workplaces, &mut clauses, &mut values)?;
     if let Some(days) = query.posted_within_days {
         // Further back than the calendar goes means no limit.
@@ -534,7 +650,18 @@ fn filter(query: &JobQuery, locations: Option<&[String]>) -> Result<(String, Vec
         clauses.push("j.hidden = 0".into());
     }
     // Last, because SQLite goes from left to right, and this reads the long texts.
-    for word in query.text.to_lowercase().split_whitespace() {
+    // People write lists with commas, and mean the words.
+    let text = query.text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() > MAX_WORDS {
+        return Err(StoreError::Invalid(format!(
+            "Search for at most {MAX_WORDS} words at a time."
+        )));
+    }
+    for word in words {
         clauses.push("instr(j.search_text, ?) > 0".into());
         values.push(word.to_owned().into());
     }
@@ -571,7 +698,7 @@ fn stored(transaction: &Write<'_>, posting: &Posting) -> Result<Option<Job>> {
 fn record(
     transaction: &Write<'_>,
     source: &str,
-    postings: &[Posting],
+    ReadPostings(postings): &ReadPostings,
     complete: bool,
     now: Timestamp,
 ) -> Result<BoardOutcome> {
@@ -590,7 +717,7 @@ fn record(
         }
         match stored(transaction, posting)? {
             None => {
-                insert(transaction, &with_pay(posting), now)?;
+                insert(transaction, posting, now)?;
                 outcome.added += 1;
             }
             Some(job) => {
@@ -598,8 +725,8 @@ fn record(
                 if posting.description.is_empty() {
                     // It was fetched on its own; see `set_description`.
                     posting.description.clone_from(&job.posting.description);
+                    posting = with_pay(&posting);
                 }
-                let posting = with_pay(&posting);
                 if job.closed_at.is_some() || job.posting != posting {
                     update(transaction, &job, &posting)?;
                     outcome.updated += 1;

@@ -13,6 +13,6 @@ pub use model::*;
 pub use store::{
     BackupSummary, BoardOutcome, CvAnswer, CvInfo, Decision, Duplicate, FollowUp, ImportDone,
     ImportRecord, ImportUndone, Imported, JobQuery, Locations, Overview, Page, Person, PersonDraft,
-    PersonLink, Rates, Restored, SourceCount, SourceInsight, SourceVerdict, StageCount,
-    StaleApplication, Store, StoreError, WeekCount, WhenThere,
+    PersonLink, Rates, ReadPostings, Restored, SourceCount, SourceInsight, SourceVerdict,
+    StageCount, StaleApplication, Store, StoreError, WeekCount, WhenThere,
 };

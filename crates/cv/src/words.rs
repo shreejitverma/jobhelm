@@ -10,7 +10,7 @@ pub(crate) struct Token {
 }
 
 /// Splits text into words. `C++`, `C#`, `.NET`, `Node.js`, `R&D`, and `driver's` stay whole;
-/// hyphens and slashes separate.
+/// hyphens and slashes separate, and so does a version: `C++17` is `C++` and `17`.
 pub(crate) fn tokens(text: &str) -> Vec<Token> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let at = |index: usize| chars.get(index).map(|&(_, c)| c);
@@ -21,7 +21,7 @@ pub(crate) fn tokens(text: &str) -> Vec<Token> {
         let dotted = at(index) == Some('.')
             && at(index + 1).is_some_and(char::is_alphabetic)
             && (index == 0
-                || at(index - 1).is_some_and(|c| c.is_whitespace() || "(,/".contains(c)));
+                || at(index - 1).is_some_and(|c| c.is_whitespace() || "(,/#+".contains(c)));
         if !is_word(index) && !dotted {
             index += 1;
             continue;
@@ -30,10 +30,19 @@ pub(crate) fn tokens(text: &str) -> Vec<Token> {
         index += 1;
         while let Some(c) = at(index) {
             let joins = match c {
+                // `C#.NET` is two names.
+                '.' if matches!(at(index - 1), Some('+' | '#')) => false,
                 '.' | '\'' | '\u{2019}' | '&' => is_word(index + 1),
-                '+' | '#' => !is_word(index + 1),
-                // Combining marks belong to the letter before.
-                '\u{300}'..='\u{36f}' => true,
+                '+' | '#' | '\u{266f}' => {
+                    let versioned = at(index + 1).is_some_and(|c| c.is_ascii_digit())
+                        && at(first).is_some_and(|c| c.is_ascii_alphabetic())
+                        && (index == first + 1 || at(index - 1) == Some('+'));
+                    !is_word(index + 1) || versioned
+                }
+                // A digit after a sign is the version.
+                _ if matches!(at(index - 1), Some('+' | '#' | '\u{266f}')) => false,
+                // Combining marks belong to the letter before, and joiners to both letters.
+                '\u{300}'..='\u{36f}' | '\u{200c}' | '\u{200d}' => true,
                 _ => c.is_alphanumeric(),
             };
             if !joins {
@@ -55,10 +64,11 @@ pub(crate) fn tokens(text: &str) -> Vec<Token> {
 /// Lower case, straight quotes, and no accents on Latin letters.
 pub(crate) fn fold(text: &str) -> String {
     text.chars()
-        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}' | '\u{200c}' | '\u{200d}'))
         .flat_map(char::to_lowercase)
         .map(|c| match c {
             '\u{2018}' | '\u{2019}' => '\'',
+            '\u{266f}' => '#',
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
             'ç' => 'c',
             'è' | 'é' | 'ê' | 'ë' => 'e',
@@ -93,6 +103,18 @@ fn stem(word: &str) -> String {
         return word[..word.len() - 1].to_owned();
     }
     word
+}
+
+/// A Markdown heading without the `#` marks that close it. They stand after a space, so "C#"
+/// keeps its sign.
+pub(crate) fn without_closing_marks(heading: &str) -> &str {
+    let text = heading.trim_end();
+    let without = text.trim_end_matches('#');
+    if without.is_empty() || without.ends_with(char::is_whitespace) {
+        without.trim_end()
+    } else {
+        text
+    }
 }
 
 /// The longest term, in words, that is looked for.
@@ -177,6 +199,14 @@ mod tests {
             ]
         );
         assert_eq!(words("end. Next"), ["end", "Next"]);
+        assert_eq!(
+            words("C++17, C#10 and F#. A+ and 2+2"),
+            ["C++", "17", "C#", "10", "and", "F#", "A+", "and", "2", "2"]
+        );
+        assert_eq!(words("C#.NET"), ["C#", ".NET"]);
+        assert_eq!(key("C\u{266f}"), key("C#"));
+        // Persian writes a joiner inside a word.
+        assert_eq!(words("\u{645}\u{6cc}\u{200c}\u{62e}\u{648}").len(), 1);
     }
 
     #[test]

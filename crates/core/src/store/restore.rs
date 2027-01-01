@@ -27,7 +27,9 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{BUSY_TIMEOUT, MIGRATIONS, Result, Store, StoreError, migrate, sql::At};
+use super::{
+    BUSY_TIMEOUT, MIGRATIONS, Result, Store, StoreError, local_today, migrate, run_nothing, sql::At,
+};
 
 /// Pages to copy between two looks at the clock. About 4 MB.
 const PAGES_AT_ONCE: i32 = 1000;
@@ -56,6 +58,8 @@ pub struct Restored {
     pub summary: BackupSummary,
     /// The copy of what it held before.
     pub previous: PathBuf,
+    /// The settings that the backup had and that were left out, by name.
+    pub left_out: Vec<String>,
 }
 
 /// The moments at which a restore can be cut short, for tests.
@@ -69,24 +73,52 @@ enum Moment {
 }
 
 impl Store {
+    /// Reads all there is, once, so that nothing that cannot be read turns up
+    /// only after it has taken the place of good data.
+    fn read_everything(&self) -> Result<()> {
+        for application in self.applications()? {
+            self.history(application.id)?;
+        }
+        self.read_all_jobs()?;
+        self.people()?;
+        self.suggestions()?;
+        self.overview(local_today())?;
+        self.last_import()?;
+        for cv in self.cvs()? {
+            self.cv::<serde_json::Value>(Some(cv.id))?;
+            self.cv_answers(cv.id)?;
+        }
+        self.list::<serde_json::Value>("")?;
+        Ok(())
+    }
+
     /// Checks that a file is a backup that [`Store::restore`] can use, and says
     /// what is in it. Changes nothing.
     pub fn inspect_backup(file: &Path, scratch: &Path) -> Result<BackupSummary> {
         let copy = usable_copy(file, scratch)?;
-        summarize(&copy.connection)
+        summarize(&copy.store.connection)
     }
 
     /// Replaces everything with what a backup holds. The current data is first
     /// kept as a dated copy in `folder`, which must be on the same computer's
     /// disk and hold enough space.
-    pub fn restore(&mut self, file: &Path, folder: &Path, now: Timestamp) -> Result<Restored> {
-        self.restore_step_by_step(file, folder, now, &mut |_| {})
+    ///
+    /// Settings whose name starts with one of `leave_out` are not taken over.
+    pub fn restore(
+        &mut self,
+        file: &Path,
+        folder: &Path,
+        leave_out: &[&str],
+        now: Timestamp,
+    ) -> Result<Restored> {
+        self.restore_step_by_step(file, folder, leave_out, now, &mut |_| {})
     }
 
     fn restore_step_by_step(
         &mut self,
         file: &Path,
         folder: &Path,
+        leave_out: &[&str],
         now: Timestamp,
         reached: &mut dyn FnMut(Moment),
     ) -> Result<Restored> {
@@ -97,18 +129,30 @@ impl Store {
                 "This is the data JobHelm is using now. Choose a backup file.".into(),
             ));
         }
-        let copy = usable_copy(file, folder)?;
+        let mut copy = usable_copy(file, folder)?;
         reached(Moment::Checked);
-        let summary = summarize(&copy.connection)?;
+        let mut left_out = Vec::new();
+        for prefix in leave_out {
+            for (rest, _) in copy.store.list::<serde_json::Value>(prefix)? {
+                let name = format!("{prefix}{rest}");
+                copy.store.remove(&name)?;
+                left_out.push(name);
+            }
+        }
+        let summary = summarize(&copy.store.connection)?;
         reached(Moment::CopyReady);
 
         let previous = self.keep_previous(folder, now)?;
         reached(Moment::PreviousKept);
 
-        self.write_all_from(&copy.connection, reached)?;
+        self.write_all_from(&copy.store.connection, reached)?;
         reached(Moment::Written);
         sound(&self.connection)?;
-        Ok(Restored { summary, previous })
+        Ok(Restored {
+            summary,
+            previous,
+            left_out,
+        })
     }
 
     /// Copies the current data to a new file that says when.
@@ -165,7 +209,7 @@ impl Store {
 
 /// A checked copy of a backup, brought up to date. The file goes away with it.
 struct UsableCopy {
-    connection: Connection,
+    store: Store,
     // Dropped after the connection, which Windows needs.
     _file: TemporaryFile,
 }
@@ -188,13 +232,6 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
                 .into(),
         )
     };
-    let damaged = |_| {
-        StoreError::Invalid(
-            "This backup is damaged, so JobHelm did not use it. Try an older one. Nothing was \
-             changed."
-                .into(),
-        )
-    };
     if !fs::metadata(file)?.is_file() {
         return Err(not_ours());
     }
@@ -204,8 +241,7 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
     )
     .map_err(|_| not_ours())?;
     source.busy_timeout(BUSY_TIMEOUT)?;
-    // Nothing in a file from elsewhere may run while it is looked at.
-    source.pragma_update(None, "trusted_schema", false)?;
+    run_nothing(&source)?;
     let version: i64 = source
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| not_ours())?;
@@ -225,7 +261,7 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
     }
     let expected = Connection::open_in_memory()?;
     migrate(&expected, &MIGRATIONS[..version])?;
-    if version == 0 || schema(&source)? != schema(&expected)? {
+    if version == 0 || schema(&source).map_err(damaged)? != schema(&expected)? {
         return Err(not_ours());
     }
     sound(&source).map_err(damaged)?;
@@ -234,17 +270,54 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
     let temporary = TemporaryFile(path);
     let _ = fs::remove_file(&temporary.0);
     let mut copy = private_database(&temporary.0)?;
-    Backup::new(&source, &mut copy)?.run_to_completion(
-        PAGES_AT_ONCE,
-        Duration::from_millis(50),
-        None,
-    )?;
-    migrate(&copy, MIGRATIONS)?;
+    Backup::new(&source, &mut copy)?
+        .run_to_completion(PAGES_AT_ONCE, Duration::from_millis(50), None)
+        .map_err(|error| damaged(error.into()))?;
+    same_pages(&copy).map_err(damaged)?;
+    migrate(&copy, MIGRATIONS).map_err(damaged)?;
     sound(&copy).map_err(damaged)?;
+    let store = Store { connection: copy };
+    store.read_everything().map_err(damaged)?;
     Ok(UsableCopy {
-        connection: copy,
+        store,
         _file: temporary,
     })
+}
+
+/// What to say when a backup cannot be read. Trouble with this computer's own
+/// disk is not the backup's fault.
+fn damaged(error: StoreError) -> StoreError {
+    use rusqlite::ErrorCode::{CannotOpen, DiskFull, OutOfMemory, SystemIoFailure};
+    let code = match &error {
+        StoreError::Database(error) => error.sqlite_error_code(),
+        StoreError::File(_) => return error,
+        _ => None,
+    };
+    if matches!(
+        code,
+        Some(CannotOpen | DiskFull | OutOfMemory | SystemIoFailure)
+    ) {
+        return error;
+    }
+    StoreError::Invalid(
+        "This backup is damaged, so JobHelm did not use it. Try an older one. Nothing was \
+         changed."
+            .into(),
+    )
+}
+
+/// Gives a database pages of the size that JobHelm's own have. SQLite cannot
+/// copy one over another with pages of a different size.
+fn same_pages(connection: &Connection) -> Result<()> {
+    let ours: i64 =
+        Connection::open_in_memory()?.pragma_query_value(None, "page_size", |row| row.get(0))?;
+    let theirs: i64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+    if theirs != ours {
+        connection.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
+        connection.pragma_update(None, "page_size", ours)?;
+        connection.execute_batch("VACUUM")?;
+    }
+    Ok(())
 }
 
 /// A new database that only this user of the computer can read.
@@ -255,18 +328,22 @@ fn private_database(path: &Path) -> Result<Connection> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?;
     let connection = Connection::open(path)?;
-    connection.pragma_update(None, "trusted_schema", false)?;
+    run_nothing(&connection)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     Ok(connection)
 }
 
-/// Everything a database is made of, apart from what SQLite adds itself. Two
+/// Everything a database is made of, apart from what SQLite adds by itself: its
+/// indexes for keys, which have no text, and what it notes about tables. Any
+/// other name is looked at, also one that only pretends to be SQLite's. Two
 /// databases that went through the same steps have the same.
 fn schema(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     Ok(connection
         .prepare(
             "SELECT type, name, coalesce(sql, '') FROM sqlite_schema
-             WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name",
+             WHERE NOT (type = 'index' AND sql IS NULL AND name LIKE 'sqlite\\_autoindex\\_%' ESCAPE '\\')
+                 AND NOT (type = 'table' AND name IN ('sqlite_stat1', 'sqlite_stat4'))
+             ORDER BY type, name",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?)
@@ -413,7 +490,9 @@ mod tests {
         assert_eq!(summary.last_change, Some(moment(0)));
         assert_eq!(companies(&store), ["Now"], "looking changes nothing");
 
-        let done = store.restore(&backup, folder.path(), moment(5)).unwrap();
+        let done = store
+            .restore(&backup, folder.path(), &[], moment(5))
+            .unwrap();
         assert_eq!(done.summary, summary);
         assert_eq!(companies(&store), ["Then"]);
         assert_eq!(store.jobs(&JobQuery::default()).unwrap().total, 2000);
@@ -442,8 +521,12 @@ mod tests {
     fn two_restores_in_one_second_keep_two_copies() {
         let (folder, live, backup) = setting();
         let mut store = Store::open(&live).unwrap();
-        store.restore(&backup, folder.path(), moment(5)).unwrap();
-        store.restore(&backup, folder.path(), moment(5)).unwrap();
+        store
+            .restore(&backup, folder.path(), &[], moment(5))
+            .unwrap();
+        store
+            .restore(&backup, folder.path(), &[], moment(5))
+            .unwrap();
         assert_eq!(copies(folder.path()).len(), 2);
     }
 
@@ -464,7 +547,7 @@ mod tests {
                 .unwrap();
             drop(connection);
             let mut store = Store::open(&live).unwrap();
-            store.restore(&old, folder.path(), moment(0)).unwrap();
+            store.restore(&old, folder.path(), &[], moment(0)).unwrap();
             assert_eq!(companies(&store), ["Old"], "version {version}");
         }
     }
@@ -514,20 +597,127 @@ mod tests {
             "missing.db",
             "jobhelm.db",
         ] {
-            let refused = store.restore(&file(name), folder.path(), moment(0));
+            let refused = store.restore(&file(name), folder.path(), &[], moment(0));
             assert!(refused.is_err(), "{name}");
             assert_eq!(companies(&store), ["Now"], "{name}");
         }
         assert!(matches!(
-            store.restore(&file("newer.db"), folder.path(), moment(0)),
+            store.restore(&file("newer.db"), folder.path(), &[], moment(0)),
             Err(StoreError::TooNew)
         ));
         assert!(
             store
-                .restore(folder.path(), folder.path(), moment(0))
+                .restore(folder.path(), folder.path(), &[], moment(0))
                 .is_err()
         );
         assert_eq!(copies(folder.path()), Vec::<PathBuf>::new());
+    }
+
+    /// A backup that was changed by someone who knows SQLite well.
+    fn forged(folder: &Path, backup: &Path, change: &str) -> PathBuf {
+        let file = folder.join("forged.db");
+        fs::copy(backup, &file).unwrap();
+        let connection = Connection::open(&file).unwrap();
+        connection.execute_batch(change).unwrap();
+        file
+    }
+
+    #[test]
+    fn nothing_that_hides_behind_a_name_of_sqlite_gets_in() {
+        let (folder, live, backup) = setting();
+        let mut store = Store::open(&live).unwrap();
+        let hide = |kind: &str, sql: &str| {
+            format!(
+                "PRAGMA writable_schema = ON;
+                 INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql)
+                 VALUES ('{kind}', 'sqlite_autoindex_x', 'settings', 0, '{sql}');
+                 PRAGMA writable_schema = RESET;"
+            )
+        };
+        for change in [
+            hide(
+                "trigger",
+                "CREATE TRIGGER sqlite_autoindex_x AFTER INSERT ON settings BEGIN \
+                 UPDATE settings SET value = 1; END",
+            ),
+            hide("view", "CREATE VIEW sqlite_autoindex_x AS SELECT 1"),
+        ] {
+            let file = forged(folder.path(), &backup, &change);
+            let refused = store.restore(&file, folder.path(), &[], moment(0));
+            assert!(
+                matches!(refused, Err(StoreError::Invalid(_))),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(companies(&store), ["Now"]);
+    }
+
+    #[test]
+    fn a_trigger_in_the_database_itself_never_runs() {
+        let (_folder, live, _) = setting();
+        Connection::open(&live)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER x AFTER INSERT ON settings BEGIN
+                     UPDATE settings SET value = '\"evil\"' WHERE key = NEW.key;
+                 END;",
+            )
+            .unwrap();
+        let mut store = Store::open(&live).unwrap();
+        store.put("ai", &"mine").unwrap();
+        assert_eq!(store.get::<String>("ai").unwrap().as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_backup_with_other_pages_is_taken_in() {
+        let (folder, live, backup) = setting();
+        let change = "PRAGMA journal_mode = DELETE; PRAGMA page_size = 65536; VACUUM;";
+        let file = forged(folder.path(), &backup, change);
+        let mut store = Store::open(&live).unwrap();
+        store.restore(&file, folder.path(), &[], moment(0)).unwrap();
+        assert_eq!(companies(&store), ["Then"]);
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_read_to_the_end_is_refused() {
+        let (folder, live, backup) = setting();
+        let mut store = Store::open(&live).unwrap();
+        for change in [
+            "UPDATE applications SET stage = 'moon'",
+            "UPDATE history SET to_stage = 'moon'",
+            "UPDATE jobs SET posted_on = 'soon' WHERE id = 1000",
+            "INSERT INTO settings (key, value) VALUES ('x', '{')",
+        ] {
+            let file = forged(folder.path(), &backup, change);
+            let Err(StoreError::Invalid(reason)) =
+                store.restore(&file, folder.path(), &[], moment(0))
+            else {
+                panic!("{change}");
+            };
+            assert!(reason.contains("damaged"), "{change}: {reason}");
+        }
+        assert_eq!(companies(&store), ["Now"]);
+        assert_eq!(copies(folder.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn settings_can_be_left_out() {
+        let (folder, live, backup) = setting();
+        let change =
+            "INSERT INTO settings (key, value) VALUES ('ai', '1'), ('mail:a', '1'), ('b', '1')";
+        let file = forged(folder.path(), &backup, change);
+        let mut store = Store::open(&live).unwrap();
+        let done = store
+            .restore(&file, folder.path(), &["ai", "mail:"], moment(0))
+            .unwrap();
+        assert_eq!(done.left_out, ["ai", "mail:a"]);
+        let left = store.list::<serde_json::Value>("").unwrap();
+        assert!(left.iter().any(|(name, _)| name == "b"));
+        assert!(
+            !left
+                .iter()
+                .any(|(name, _)| name == "ai" || name == "mail:a")
+        );
     }
 
     #[test]
@@ -540,7 +730,7 @@ mod tests {
             .unwrap();
         let writer = Connection::open(&live).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let refused = store.restore(&backup, folder.path(), moment(0));
+        let refused = store.restore(&backup, folder.path(), &[], moment(0));
         assert!(
             matches!(refused, Err(StoreError::Conflict(_))),
             "{refused:?}"
@@ -561,6 +751,7 @@ mod tests {
         let _ = store.restore_step_by_step(
             &folder.join("then.db"),
             &folder,
+            &[],
             moment(0),
             &mut |reached| {
                 if format!("{reached:?}") == at {
@@ -602,7 +793,12 @@ mod tests {
             // A second try works, whatever the first one left behind.
             let mut store = store;
             store
-                .restore(&folder.path().join("then.db"), folder.path(), moment(9))
+                .restore(
+                    &folder.path().join("then.db"),
+                    folder.path(),
+                    &[],
+                    moment(9),
+                )
                 .unwrap();
             assert_eq!(companies(&store), ["Then"]);
         }

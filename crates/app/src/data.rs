@@ -17,7 +17,10 @@ use tokio::{
 };
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, state::blocking};
+use crate::{App, Kind, Problem, assistant, mail, state::blocking};
+
+/// The settings that say where a password, a key, or a CV is sent.
+const CONNECTIONS: &[&str] = &[assistant::AI, mail::ACCOUNT, mail::CHECKPOINTS, mail::LOG];
 
 /// The largest backup to take in: far more than a job search fills.
 const MAX_BACKUP: u64 = 4 * 1024 * 1024 * 1024;
@@ -30,6 +33,11 @@ pub struct RestoreDone {
     pub now: BackupSummary,
     /// The file with everything from before.
     pub previous: String,
+    /// The AI connection was not taken over, and has to be made again. A backup
+    /// must not decide where a saved key or a CV goes.
+    pub reconnect_ai: bool,
+    /// Mail accounts to connect again, for the same reason.
+    pub reconnect_mail: Vec<String>,
 }
 
 /// A backup on its way to the browser. The file goes away when it is sent.
@@ -93,14 +101,48 @@ pub async fn restore<E>(
 pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Problem> {
     let _restoring = app.start_restoring();
     let _turn = app.mail_turn().lock().await;
+    let _ai_turn = app.ai_turn().lock().await;
     let folder = app.folder().to_owned();
     let _in_use = use_scratch(&folder).map_err(|error| no_room(&error))?;
-    let done = app
-        .with_store(move |store| store.restore(&file, &folder, Timestamp::now()))
+    let (key, passwords) = app
+        .with_store(|store| {
+            Ok((
+                assistant::saved_key_name(store)?,
+                mail::saved_passwords(store)?,
+            ))
+        })
         .await?;
+    let done = app
+        .with_store(move |store| store.restore(&file, &folder, CONNECTIONS, Timestamp::now()))
+        .await?;
+    let left_out = |prefix: &str| {
+        let names = done.left_out.iter();
+        names
+            .filter_map(|name| name.strip_prefix(prefix))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut reconnect_mail: Vec<String> = left_out(mail::ACCOUNT);
+    reconnect_mail.extend(passwords.keys().cloned());
+    reconnect_mail.sort();
+    reconnect_mail.dedup();
+    let connected_ai: Vec<String> = left_out(assistant::AI);
+    let reconnect_ai = key.is_some() || !connected_ai.is_empty();
+    // What is saved now belongs to connections that are gone. An entry that
+    // cannot be removed can still only go to the place in its name.
+    let _ = app
+        .with_secrets(move |secrets| {
+            let names = passwords.into_values().chain(key);
+            names
+                .map(|name| secrets.delete(&name))
+                .fold(Ok(()), Result::and)
+        })
+        .await;
     Ok(RestoreDone {
         now: done.summary,
         previous: done.previous.display().to_string(),
+        reconnect_ai,
+        reconnect_mail,
     })
 }
 

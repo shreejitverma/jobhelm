@@ -714,7 +714,8 @@ impl<'a> Document<'a> {
             .filter(|(line, range)| {
                 self.section_of(*line) == Section::Experience && range.start <= range.end
             })
-            .map(|(_, range)| (range.start, range.end))
+            // The last month counts too: January to December is a year.
+            .map(|(_, range)| (range.start, range.end + 1))
             .collect();
         spans.sort_unstable();
         let mut total = 0;
@@ -1048,14 +1049,19 @@ mod tests {
             let cv = crate::from_text(&format!("Ana Ruiz\n\nExperience\n{jobs}\n\nEducation\nSchool, 1990 - 2000\n\nVolunteering\nFair helper (9 years)")).unwrap();
             Document::new(&cv, 2026).months_of_work()
         };
-        assert_eq!(months("Cook, January 2019 - January 2020"), 12);
+        assert_eq!(months("Cook, January 2015 - December 2019"), 60);
+        assert_eq!(months("Cook, January 2019 - January 2020"), 13);
+        assert_eq!(
+            months("Cook, January 2019 - June 2019\nBaker, July 2019 - December 2019"),
+            12
+        );
         assert_eq!(
             months("Cook, January 2019 - January 2020\nBaker, July 2019 - July 2020"),
-            18
+            19
         );
         assert_eq!(
             months("Cook, January 2019 - January 2020\nBaker (2 years)"),
-            36
+            37
         );
         assert_eq!(months("- Cooked for 3 years"), 0);
     }

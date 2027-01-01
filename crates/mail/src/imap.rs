@@ -182,9 +182,9 @@ impl<S: Connection> Session<S> {
         let mut found = false;
         self.run("CAPABILITY", |answer| {
             if let Response::Capabilities(all) = answer {
-                found |= all.iter().any(|capability| {
-                    matches!(capability, Capability::Atom(name) if name.eq_ignore_ascii_case("X-GM-EXT-1"))
-                });
+                found |= all
+                    .iter()
+                    .any(|capability| matches!(capability, Capability::Atom(name) if name.eq_ignore_ascii_case("X-GM-EXT-1")));
             }
         })
         .await?;

@@ -104,7 +104,7 @@ pub fn show_problem(text: &str) {
             text,
         ]);
     } else if cfg!(windows) {
-        command = Command::new("powershell.exe");
+        command = Command::new(powershell());
         command
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg("(New-Object -ComObject WScript.Shell).Popup($env:JOBHELM_TEXT, 0, 'JobHelm', 48)")
@@ -115,6 +115,13 @@ pub fn show_problem(text: &str) {
     }
     // There is nobody left to tell when even this fails.
     let _ = command.status();
+}
+
+/// Windows' own PowerShell. By its name alone, Windows would start a program
+/// called that in the folder JobHelm is in, such as Downloads.
+fn powershell() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
 /// Writes a file, making its folder first.
@@ -351,7 +358,7 @@ mod windows {
             if let Some(folder) = link.parent() {
                 fs::create_dir_all(folder)?;
             }
-            let done = Command::new("powershell.exe")
+            let done = Command::new(super::powershell())
                 .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
                 .env("JOBHELM_LINK", &link)
                 .env("JOBHELM_PROGRAM", &target.program)

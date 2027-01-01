@@ -15,6 +15,11 @@ text: string,
  */
 levels: Array<Level>, 
 /**
+ * Also postings that do not state a level, which come after the others.
+ * Without `levels`, only those.
+ */
+unstated_level: boolean, 
+/**
  * Only these workplaces; empty means any.
  */
 workplaces: Array<Workplace>, 

@@ -1,10 +1,10 @@
 //! Jobs: listing them, opening one, and adding one the user found elsewhere.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
-use jobhelm_core::{Job, JobQuery, Locations, Posting, StoreError, WhenThere};
-use jobhelm_sources::{Match, Place, SourceError, level_of, matches, place_of};
+use jobhelm_core::{Job, JobQuery, Level, Locations, Posting, StoreError, WhenThere};
+use jobhelm_sources::{LEVEL_RULE, Match, Place, SourceError, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -50,6 +50,10 @@ pub struct JobList {
     pub total: u32,
     /// How many of them come last because their location is unclear.
     pub unclear: u32,
+    /// When levels were asked for: how many jobs fit everything else, but do not
+    /// state a level. They count in `total`, and are in the list after the
+    /// others, only when `unstated` was among the levels asked for.
+    pub unstated_level: u32,
     /// The place asked for is not one JobHelm knows, so jobs everywhere are shown.
     pub place_unknown: bool,
 }
@@ -118,6 +122,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
             items: page.items.into_iter().map(|job| listed(app, job)).collect(),
             total: page.total,
             unclear: 0,
+            unstated_level: page.unstated_level,
             place_unknown,
         });
     }
@@ -166,6 +171,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
         items: items.collect(),
         total: page.total,
         unclear: page.unclear,
+        unstated_level: page.unstated_level,
         place_unknown: false,
     })
 }
@@ -374,6 +380,40 @@ async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> 
         is_new,
         can_follow: can_follow.then_some(source),
     })
+}
+
+/// Works out the levels of stored jobs again when the rule is newer than the one
+/// they were read with. It takes small steps, so that nobody waits for it.
+pub async fn renew_levels(app: &App) -> Result<(), Problem> {
+    const RULE: &str = "level_rule";
+    const AT_ONCE: u32 = 200;
+    const PAUSE: Duration = Duration::from_millis(20);
+    let used: Option<u32> = app.with_store(|store| store.get(RULE)).await?;
+    if used.is_some_and(|used| used >= LEVEL_RULE) {
+        return Ok(());
+    }
+    let mut last = 0;
+    loop {
+        let titles = app
+            .with_store(move |store| store.levels_after(last, AT_ONCE))
+            .await?;
+        let Some((id, ..)) = titles.last() else {
+            break;
+        };
+        last = *id;
+        let changed: Vec<(i64, Option<Level>)> = titles
+            .into_iter()
+            .map(|(id, title, level)| (id, level_of(&title), level))
+            .filter(|(_, new, old)| new != old)
+            .map(|(id, new, _)| (id, new))
+            .collect();
+        if !changed.is_empty() {
+            app.with_store(move |store| store.set_levels(&changed))
+                .await?;
+        }
+        tokio::time::sleep(PAUSE).await;
+    }
+    app.with_store(|store| store.put(RULE, &LEVEL_RULE)).await
 }
 
 /// Removes a job the user added as text. `based_on` is its `described_at` when

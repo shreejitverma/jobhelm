@@ -46,7 +46,7 @@ pub(crate) fn csv(applications: &[Application]) -> Result<Vec<u8>, csv::Error> {
             application.updated_at.to_string(),
             application.id.to_string(),
         ];
-        writer.write_record(row.map(harmless))?;
+        writer.write_record(row.each_ref().map(|cell| harmless(cell)))?;
     }
     writer
         .into_inner()
@@ -54,15 +54,37 @@ pub(crate) fn csv(applications: &[Application]) -> Result<Vec<u8>, csv::Error> {
 }
 
 /// Spreadsheets run a cell that starts like a formula. A quote in front makes
-/// it text.
-fn harmless(cell: String) -> String {
-    if cell.starts_with([
-        '=', '+', '-', '@', '\t', '\r', '\n', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
-    ]) {
-        format!("'{cell}")
-    } else {
-        cell
-    }
+/// it text. In some countries they also split a cell at a semicolon, so the
+/// same counts for each part of it.
+fn harmless(cell: &str) -> String {
+    map_parts(cell, |part| {
+        if is_formula(part.trim_start_matches('\'')) {
+            format!("'{part}")
+        } else {
+            part.to_owned()
+        }
+    })
+}
+
+/// The text that [`harmless`] was given.
+pub(crate) fn as_written(cell: &str) -> String {
+    map_parts(cell, |part| match part.strip_prefix('\'') {
+        Some(rest) if is_formula(rest.trim_start_matches('\'')) => rest.to_owned(),
+        _ => part.to_owned(),
+    })
+}
+
+fn is_formula(text: &str) -> bool {
+    text.starts_with([
+        '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+    ])
+}
+
+/// Changes each part of a cell that a spreadsheet could take for a cell.
+fn map_parts(cell: &str, change: impl Fn(&str) -> String) -> String {
+    cell.split_inclusive([';', ',', '\t', '|', '\n', '\r'])
+        .map(change)
+        .collect()
 }
 
 /// A way of finding a job as people say it.
@@ -88,5 +110,26 @@ pub(crate) const fn stage_name(stage: Stage) -> &'static str {
         Stage::Accepted => "Accepted",
         Stage::Rejected => "Rejected",
         Stage::Withdrawn => "Withdrawn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_part_of_a_cell_can_run_and_the_text_comes_back() {
+        for (text, safe) in [
+            ("=1+1", "'=1+1"),
+            ("a;=7", "a;'=7"),
+            ("a;'=7", "a;''=7"),
+            ("'=1", "''=1"),
+            ("a\t@b,-c\n+d", "a\t'@b,'-c\n'+d"),
+            ("It's fine; really - yes", "It's fine; really - yes"),
+            ("", ""),
+        ] {
+            assert_eq!(harmless(text), safe);
+            assert_eq!(as_written(safe), text);
+        }
     }
 }

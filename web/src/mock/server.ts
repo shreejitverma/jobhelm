@@ -783,7 +783,12 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(
           first === "check"
             ? summary
-            : { now: summary, previous: "/home/robin/jobhelm/jobhelm-before-restore.db" },
+            : {
+                now: summary,
+                previous: "/home/robin/jobhelm/jobhelm-before-restore.db",
+                reconnect_ai: server.ai.provider !== null,
+                reconnect_mail: state.accounts.map((each) => each.address),
+              },
         );
       }
       case "POST /quit": {
@@ -823,13 +828,12 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
   const elsewhere = (job: Job) => !job.location.toLowerCase().includes(place);
   // "Remote, UK" may or may not be where someone wants to work.
   const unclear = (job: Job) => elsewhere(job) && /remote|anywhere/i.test(job.location);
-  const found = jobs
+  const fitting = jobs
     .filter((job) => {
       const text = `${job.title} ${job.company} ${job.location} ${job.description}`.toLowerCase();
       const date = job.posted_on ?? job.first_seen;
       return (
         words.every((word) => text.includes(word)) &&
-        (levels.length === 0 || levels.includes(job.level ?? "")) &&
         (workplaces.length === 0 || workplaces.includes(job.workplace ?? "")) &&
         (!place || !known || !elsewhere(job) || unclear(job)) &&
         (query.get("states_pay") !== "true" || job.pay !== null) &&
@@ -840,6 +844,14 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
     })
     .sort((a, b) => (b.posted_on ?? b.first_seen).localeCompare(a.posted_on ?? a.first_seen))
     .sort((a, b) => (place && known ? Number(unclear(a)) - Number(unclear(b)) : 0));
+  const unstated = levels.length > 0 ? fitting.filter((job) => job.level === null) : [];
+  const found = fitting
+    .filter((job) => levels.length === 0 || levels.includes(job.level ?? "unstated"))
+    .sort((a, b) => {
+      const later = (job: Job) =>
+        (place && known && unclear(job) ? 2 : 0) + (levels.length > 0 && !job.level ? 1 : 0);
+      return later(a) - later(b);
+    });
   const offset = Number(query.get("offset") ?? 0);
   const limit = Number(query.get("limit") ?? 50);
   // SmartRecruiters only gives a description when one job is opened.
@@ -852,6 +864,7 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
     items,
     total: found.length,
     unclear: place && known ? found.filter(unclear).length : 0,
+    unstated_level: unstated.length,
     place_unknown: place !== "" && !known,
   };
 }

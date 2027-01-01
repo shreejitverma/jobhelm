@@ -8,20 +8,36 @@ use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, live::sentence, secrets::Secret};
+use crate::{App, Kind, Problem, live::sentence, secrets::Secret, state::lock};
 
 /// An account, under its address.
-const ACCOUNT: &str = "mail_account:";
+pub(crate) const ACCOUNT: &str = "mail_account:";
 /// How the last check of an account went, under its address.
-const LOG: &str = "mail_sync:";
+pub(crate) const LOG: &str = "mail_sync:";
 /// Where to continue in each folder, under the account's address.
-const CHECKPOINTS: &str = "mail_checkpoints:";
+pub(crate) const CHECKPOINTS: &str = "mail_checkpoints:";
 
 /// The standard port for IMAP over TLS.
 const IMAPS: u16 = 993;
 
-fn secret_name(address: &str) -> String {
-    format!("mail:{address}")
+/// The name of a password in the password store. It holds the whole
+/// destination, so a changed server never finds the password of another.
+fn secret_name(account: &Account) -> String {
+    let Account {
+        address,
+        host,
+        port,
+    } = account;
+    format!("mail:{address} at {}:{port}", host.to_lowercase())
+}
+
+/// The names of the passwords that are saved now, by address.
+pub(crate) fn saved_passwords(store: &Store) -> Result<HashMap<String, String>, StoreError> {
+    let accounts = store.list::<Account>(ACCOUNT)?;
+    let named = accounts
+        .into_iter()
+        .map(|(address, account)| (address, secret_name(&account)));
+    Ok(named.collect())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -105,24 +121,42 @@ pub async fn add_account(app: &App, new: NewMailAccount) -> Result<MailStatus, P
         .test_login(&account, &new.password)
         .await
         .map_err(|error| Problem::invalid(error.0))?;
-    let name = secret_name(&account.address);
-    app.with_secrets(move |secrets| secrets.set(&name, &new.password))
-        .await?;
-    app.with_store(move |store| {
-        store.at_once(|store| {
-            let address = &account.address;
-            let setting = format!("{ACCOUNT}{address}");
-            let before: Option<Account> = store.get(&setting)?;
-            if before.is_some_and(|before| before.host != account.host) {
-                // The places in one server's folders mean nothing on another.
-                store.remove(&format!("{CHECKPOINTS}{address}"))?;
+    let name = secret_name(&account);
+    app.with_secrets_and_store(move |secrets, store| {
+        let before = lock(store).get::<Account>(&format!("{ACCOUNT}{}", account.address))?;
+        let kept = secrets.get(&name)?;
+        secrets.set(&name, &new.password)?;
+        if let Err(error) = lock(store).at_once(|store| save_account(store, &account)) {
+            // The new password belongs to an account that was not saved.
+            match kept {
+                Some(password) => secrets.set(&name, &password)?,
+                None => secrets.delete(&name)?,
             }
-            store.remove(&format!("{LOG}{address}"))?;
-            store.put(&setting, &account)?;
-            read_status(store)
-        })
+            return Err(error.into());
+        }
+        // The password for the server before is of no use any more. One that
+        // stays behind can only ever go to that server.
+        if let Some(before) = before.map(|before| secret_name(&before))
+            && before != name
+        {
+            let _ = secrets.delete(&before);
+        }
+        Ok(())
     })
-    .await
+    .await?;
+    status(app).await
+}
+
+fn save_account(store: &mut Store, account: &Account) -> Result<(), StoreError> {
+    let address = &account.address;
+    let setting = format!("{ACCOUNT}{address}");
+    let before: Option<Account> = store.get(&setting)?;
+    if before.is_some_and(|before| secret_name(&before) != secret_name(account)) {
+        // The places in one server's folders mean nothing on another.
+        store.remove(&format!("{CHECKPOINTS}{address}"))?;
+    }
+    store.remove(&format!("{LOG}{address}"))?;
+    store.put(&setting, account)
 }
 
 /// Removes a mailbox and its password. Messages found in it stay.
@@ -131,13 +165,11 @@ pub async fn remove_account(app: &App, address: String) -> Result<(), Problem> {
     let setting = format!("{ACCOUNT}{address}");
     let known = app
         .with_store(move |store| store.get::<Account>(&setting))
-        .await?;
-    if known.is_none() {
-        return Err(StoreError::NotFound("mail account").into());
-    }
+        .await?
+        .ok_or(StoreError::NotFound("mail account"))?;
     // The password goes first: if that fails, the account is still there to
     // try again with.
-    let name = secret_name(&address);
+    let name = secret_name(&known);
     app.with_secrets(move |secrets| secrets.delete(&name))
         .await?;
     app.with_store(move |store| {
@@ -191,12 +223,17 @@ async fn read_account(
     account: Account,
     companies: Vec<String>,
 ) -> Result<Vec<FolderRead>, String> {
-    let name = secret_name(&account.address);
+    // What is stored can come from a backup, so the server is checked each time.
+    let host = app.services().mail_host(&account.address, &account.host);
+    if host.map_err(|error| error.0)? != account.host {
+        return Err("Its mail server is not the right one. Connect this account again.".into());
+    }
+    let name = secret_name(&account);
     let password = app
         .with_secrets(move |secrets| secrets.get(&name))
         .await
         .map_err(|problem| problem.message)?
-        .ok_or("Its password is missing. Add the account again.")?;
+        .ok_or("Its password is missing. Connect this account again.")?;
     let setting = format!("{CHECKPOINTS}{}", account.address);
     let checkpoints = app
         .with_store(move |store| store.get::<HashMap<String, Checkpoint>>(&setting))

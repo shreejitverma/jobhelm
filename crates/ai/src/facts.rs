@@ -111,7 +111,10 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
         // A needless warning costs a look, and a missed one can cost the job, so a claim that
         // says more than the source is not let through.
         let is_supported = known.iter().any(|other| other.shows(&term));
-        if !is_supported && !is_quoted(written, &source) {
+        // These are most often something else in a source that does not show them: an initial, a
+        // grade, or a verb.
+        let is_quoted = !matches!(written, "C" | "R" | "Go") && is_quoted(written, &source);
+        if !is_supported && !is_quoted {
             let kind = match term.kind {
                 TermKind::Qualification => FactKind::Qualification,
                 TermKind::Tool => FactKind::Tool,
@@ -768,6 +771,13 @@ mod tests {
             ["Hiring Manager", "Google", "900"]
         );
         assert_eq!(
+            claims(
+                "Led a team of [number, grew sales 40% using Salesforce",
+                "Led a team"
+            ),
+            ["40", "Salesforce"]
+        );
+        assert_eq!(
             claims("Dear [name], I know [Google\n and 900] people", "I cook"),
             ["Google", "900"]
         );
@@ -865,6 +875,23 @@ mod tests {
                 "{source} to {text}"
             );
         }
+    }
+
+    #[test]
+    fn an_initial_in_the_cv_does_not_show_the_language() {
+        for cv in ["Anna R. Lopez, analyst", "Anna R. Lopez\nMaths, grade C"] {
+            assert!(
+                claims("I analysed the data in R", cv).contains(&"R".to_owned()),
+                "{cv}"
+            );
+        }
+
+        assert_eq!(claims("I wrote it in Go", "- Go the extra mile"), ["Go"]);
+        assert!(claims("I wrote it in C", "Maths, grade C or above").contains(&"C".to_owned()));
+        assert_eq!(
+            claims("I wrote it in C#", "Skills: C#10"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

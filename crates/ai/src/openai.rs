@@ -9,8 +9,6 @@ use url::Url;
 
 /// Enough for a full set of edits, and within what common models allow.
 const MAX_TOKENS: u32 = 8_000;
-/// Text has about 4 characters to a token, or fewer. Far fewer tokens mean that text was cut.
-const MOST_CHARACTERS_PER_TOKEN: usize = 6;
 
 pub(crate) async fn ask(
     connection: &Connection,
@@ -82,10 +80,7 @@ fn text_of(reply: &Value, prompt: &Prompt, is_local: bool) -> Result<String, AiE
     let read = reply["usage"]["prompt_tokens"]
         .as_u64()
         .and_then(|count| usize::try_from(count).ok());
-    if is_local
-        && read
-            .is_some_and(|count| count > 0 && count * MOST_CHARACTERS_PER_TOKEN < prompt.length())
-    {
+    if is_local && read.is_some_and(|count| may_be_cut(count, prompt.least_tokens())) {
         return Err(AiError::PartlyRead);
     }
     if choice["finish_reason"] == "content_filter"
@@ -106,13 +101,76 @@ fn text_of(reply: &Value, prompt: &Prompt, is_local: bool) -> Result<String, AiE
             .collect(),
         _ => String::new(),
     };
-    Ok(without_thinking(&text).to_owned())
+    Ok(without_thinking(&text)?.to_owned())
 }
 
-/// Some local models write their thinking before the answer.
-fn without_thinking(text: &str) -> &str {
-    match text.trim_start().strip_prefix("<think>") {
-        Some(rest) => rest.split_once("</think>").map_or("", |(_, answer)| answer),
+/// True when a server says it read fewer tokens than the request can be, or exactly as many as
+/// fit: a window is a multiple of 1,024 tokens, and a full one most likely cut something.
+const fn may_be_cut(read: usize, least: usize) -> bool {
+    let is_full = read >= 2_048 && read.is_multiple_of(1_024);
+    read > 0 && (read * 10 < least * 9 || is_full)
+}
+
+/// Some local models write their thinking before the answer. With only the closing mark, nobody
+/// can tell what is missing before it, and thinking could end up in a letter to an employer.
+fn without_thinking(text: &str) -> Result<&str, AiError> {
+    const END: &str = "</think>";
+    let answer = match text.trim_start().strip_prefix("<think>") {
+        Some(rest) => rest.split_once(END).map_or("", |(_, answer)| answer),
         None => text,
+    };
+    if answer.contains(END) {
+        return Err(AiError::MaybeIncomplete);
+    }
+    Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_request_shows_in_the_count() {
+        // A request of 24,500 characters is at least 5,500 tokens, and a window holds 4,096.
+        for (read, least) in [
+            (4_096, 5_500),
+            (2_050, 4_700),
+            (4_000, 4_500),
+            (4_096, 4_000),
+            (1, 900),
+        ] {
+            assert!(may_be_cut(read, least), "{read} of {least}");
+        }
+        for (read, least) in [
+            (0, 900),
+            (900, 900),
+            (880, 900),
+            (5_500, 5_000),
+            (1_024, 1_000),
+            (4_095, 4_200),
+        ] {
+            assert!(!may_be_cut(read, least), "{read} of {least}");
+        }
+    }
+
+    #[test]
+    fn thinking_never_ends_up_in_the_answer() {
+        assert_eq!(without_thinking("Dear Ana"), Ok("Dear Ana"));
+        assert_eq!(
+            without_thinking("<think>Hm</think>Dear Ana"),
+            Ok("Dear Ana")
+        );
+        assert_eq!(without_thinking(" <think>never ends"), Ok(""));
+        for text in [
+            "Hm, a letter.</think>Dear Ana",
+            "</think>Dear Ana",
+            "<think>Hm</think>More</think>Dear Ana",
+        ] {
+            assert_eq!(
+                without_thinking(text),
+                Err(AiError::MaybeIncomplete),
+                "{text}"
+            );
+        }
     }
 }

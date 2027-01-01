@@ -18,6 +18,12 @@ total: number,
  */
 unclear: number, 
 /**
+ * When levels were asked for: how many jobs fit everything else, but do not
+ * state a level. They count in `total`, and are in the list after the
+ * others, only when `unstated` was among the levels asked for.
+ */
+unstated_level: number, 
+/**
  * The place asked for is not one JobHelm knows, so jobs everywhere are shown.
  */
 place_unknown: boolean, };

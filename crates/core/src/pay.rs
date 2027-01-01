@@ -11,6 +11,10 @@ use regex::{Captures, Regex};
 
 /// Different amounts to show when a posting has one for each place or level.
 const SHOWN: usize = 3;
+/// Amounts to look at in one posting. Real ones have a few.
+const LOOKED_AT: usize = 200;
+/// How much text around an amount can say what it is for, on each side.
+const NEARBY: usize = 300;
 
 /// Expands to a pattern that is checked by a test, so it is always there.
 macro_rules! pattern {
@@ -23,36 +27,36 @@ pattern!(
     AMOUNT,
     r"(?x)
     (?P<money>
-        (?: (?P<before> (?:US|CA|AU|NZ|HK|SG|[CAS])?\$ | [£€¥₹] | \b(?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|Rs\.?) )
-            [\ \u{a0}]? \d+(?:[.,'’]\d+)*(?:[\ \u{a0}]\d{3})* (?i:k\b)?
-          | \b\d+(?:[.,'’]\d+)*(?:[\ \u{a0}]\d{3})* (?i:k\b)? [\ \u{a0}]? (?: € | (?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|kr|zł)\b ) )
+        (?: (?P<before> (?:US|CA|AU|NZ|HK|SG|[CAS])?\$ | [£€¥₹] | (?-u:\b)(?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|Rs\.?) )
+            [\ \u{a0}]? \d{1,12}(?:[.,'’]\d{1,6}){0,5}(?:[\ \u{a0}]\d{3}){0,4} (?i:k(?-u:\b))?
+          | (?-u:\b)\d{1,12}(?:[.,'’]\d{1,6}){0,5}(?:[\ \u{a0}]\d{3}){0,4} (?i:k(?-u:\b))? [\ \u{a0}]? (?: € | (?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|kr|zł)(?-u:\b) ) )
         (?: [\ \u{a0}]? (?: [-–—] | to | and | bis ) [\ \u{a0}]?
             (?: (?:US|CA|AU|NZ|HK|SG|[CAS])?\$ | [£€¥₹] | (?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|Rs\.?) )?
-            [\ \u{a0}]? \d+(?:[.,'’]\d+)*(?:[\ \u{a0}]\d{3})* (?i:k\b)? (?: [\ \u{a0}]? (?: € | (?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|kr|zł)\b ) )? )?
+            [\ \u{a0}]? \d{1,12}(?:[.,'’]\d{1,6}){0,5}(?:[\ \u{a0}]\d{3}){0,4} (?i:k(?-u:\b))? (?: [\ \u{a0}]? (?: € | (?:USD|GBP|EUR|CHF|CAD|AUD|NZD|SGD|INR|SEK|NOK|DKK|PLN|AED|ZAR|kr|zł)(?-u:\b) ) )? )?
     )
     (?P<period>
-        [\ \u{a0}]? (?i: (?: per | an? | each | / | p/ ) [\ \u{a0}]? (?: year | annum | month | week | day | hour | shift | session | yr | mth | wk | hr | h )\b
-        | annually | yearly | monthly | weekly | hourly | daily | p\.a\.? | p\.h\.? | pa\b | ph\b | pcm\b )
+        [\ \u{a0}]? (?i: (?: per | an? | each | / | p/ ) [\ \u{a0}]? (?: year | annum | month | week | day | hour | shift | session | yr | mth | wk | hr | h )(?-u:\b)
+        | annually | yearly | monthly | weekly | hourly | daily | p\.a\.? | p\.h\.? | pa(?-u:\b) | ph(?-u:\b) | pcm(?-u:\b) )
     )?"
 );
 pattern!(
     TOO_BIG,
-    r"^(?i)[\s\u{a0}]?(?:m|mm|mn|bn|b|t|million|billion|trillion|crores?)\b"
+    r"^(?i)[\s\u{a0}]?(?:m|mm|mn|bn|b|t|million|billion|trillion|crores?)(?-u:\b)"
 );
 pattern!(
     ABOUT_PAY,
-    r"(?i)\b(?:salar(?:y|ies)|pay|paid|compensation|wages?|remuneration|earn(?:s|ings)?|ote|base|hourly rate|day rate|pay rate|rate of pay|gehalt|salaire|band \w+|grade \w+)\b"
+    r"(?i)(?-u:\b)(?:salar(?:y|ies)|pay|paid|compensation|wages?|remuneration|earn(?:s|ings)?|ote|base|hourly rate|day rate|pay rate|rate of pay|gehalt|salaire|band \w+|grade \w+)(?-u:\b)"
 );
 pattern!(
     ABOUT_OTHER_MONEY,
-    r"(?i)\b(?:raised|funding|funded|revenue|turnover|valuation|valued|investors?|invest(?:ed|ment)|budgets?|sales|assets|savings|stipend|allowances?|reimburse\w*|vouchers?|bonus(?:es)?|401|donat\w+|grants?|referral|insurance|cover|discount|contribution|equipment|learning|training|wellness|fees?|prizes?|customers?)\b"
+    r"(?i)(?-u:\b)(?:raised|funding|funded|revenue|turnover|valuation|valued|investors?|invest(?:ed|ment)|budgets?|sales|assets|savings|stipend|allowances?|reimburse\w*|vouchers?|bonus(?:es)?|401|donat\w+|grants?|referral|insurance|cover|discount|contribution|equipment|learning|training|wellness|fees?|prizes?|customers?)(?-u:\b)"
 );
 
 /// What the posting pays, exactly as written. `None` when it does not say.
 pub(crate) fn stated_pay(text: &str) -> Option<String> {
     let amount = AMOUNT.as_ref()?;
     let mut found: Vec<&str> = Vec::new();
-    for captures in amount.captures_iter(text) {
+    for captures in amount.captures_iter(text).take(LOOKED_AT) {
         let Some(words) = pay_in(text, &captures) else {
             continue;
         };
@@ -90,9 +94,16 @@ fn pay_in<'a>(text: &'a str, captures: &Captures<'a>) -> Option<&'a str> {
     is_pay.then(|| whole.as_str().trim())
 }
 
-/// The line, or the sentence in it, that holds `start..end`.
+/// The line, or the sentence in it, that holds `start..end`. Of a very long one,
+/// only what is near.
+///
+/// Anyone can publish a posting, so nothing here may look at the whole text for
+/// every amount in it.
 fn sentence_around(text: &str, start: usize, end: usize) -> &str {
     const MARKS: [&str; 4] = [". ", "! ", "? ", "; "];
+    let first = text.floor_char_boundary(start.saturating_sub(NEARBY));
+    let last = text.ceil_char_boundary((end + NEARBY).min(text.len()));
+    let (text, start, end) = (&text[first..last], start - first, end - first);
     let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
     let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at);
     let from = MARKS
@@ -176,6 +187,34 @@ mod tests {
             stated_pay(&text).unwrap(),
             "£10,000 per year; £20,000 per year; £30,000 per year; and more"
         );
+    }
+
+    /// Each of these took from seconds to minutes for 60,000 letters once.
+    #[test]
+    fn a_hostile_posting_takes_no_time() {
+        for part in [
+            "$1 ",
+            "\u{e9}$1 ",
+            "1 111 ",
+            "1.1",
+            "$1.1,1'",
+            "$1 to ",
+            "1 000 000 EU ",
+            "salary ",
+            "$1 per ",
+            "9",
+            "\u{a0}$",
+        ] {
+            let text = format!("\u{e9}{}", part.repeat(60_000 / part.len()));
+            let started = std::time::Instant::now();
+            let _ = stated_pay(&text);
+            // Far more than it takes, also without optimizing and on a busy computer.
+            assert!(
+                started.elapsed().as_secs() < 3,
+                "{part:?}: {:?}",
+                started.elapsed()
+            );
+        }
     }
 
     #[test]
