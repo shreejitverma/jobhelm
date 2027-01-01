@@ -6,7 +6,7 @@
 use jobhelm_cv::is_english_word;
 use jobhelm_cv::terms::{self, TermKind};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use ts_rs::TS;
 
 /// What kind of fact a warning is about.
@@ -98,46 +98,21 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
     let source = sources.join("\n");
     let mut found: Vec<(usize, FactKind, String)> = Vec::new();
 
-    let known = terms::find(&source);
     let source_words = words(&source);
     let source_set: HashSet<String> = source_words
         .iter()
         .map(|word| word.folded.clone())
         .collect();
-    let mut covered: Vec<(usize, usize)> = Vec::new();
-    for term in terms::find(&text) {
-        covered.push((term.start, term.end));
-        let written = &text[term.start..term.end];
-        // A needless warning costs a look, and a missed one can cost the job, so a claim that
-        // says more than the source is not let through.
-        let is_supported = known.iter().any(|other| other.shows(&term));
-        // These are most often something else in a source that does not show them: an initial, a
-        // grade, or a verb.
-        let is_quoted = !matches!(written, "C" | "R" | "Go") && is_quoted(written, &source);
-        if !is_supported && !is_quoted {
-            let kind = match term.kind {
-                TermKind::Qualification => FactKind::Qualification,
-                TermKind::Tool => FactKind::Tool,
-                TermKind::Skill => FactKind::Skill,
-            };
-            found.push((term.start, kind, written.to_owned()));
-        }
-    }
-
+    let covered = check_terms(&text, &source, &mut found);
     let text_words = words(&text);
-    let is_covered = |start: usize| {
-        covered
-            .iter()
-            .any(|(from, to)| (*from..*to).contains(&start))
-    };
 
-    let source_dates = month_years(&source, &source_words);
+    let source_dates: HashSet<(usize, u32)> = month_years(&source, &source_words)
+        .iter()
+        .map(|date| (date.month, date.year))
+        .collect();
     let text_dates = month_years(&text, &text_words);
     for date in &text_dates {
-        let in_source = source_dates
-            .iter()
-            .any(|other| (other.month, other.year) == (date.month, date.year));
-        if !in_source {
+        if !source_dates.contains(&(date.month, date.year)) {
             found.push((
                 date.start,
                 FactKind::Date,
@@ -145,17 +120,18 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
             ));
         }
     }
-    let is_dated = |start: usize| {
+    let dated = Spans::new(
         text_dates
             .iter()
-            .any(|date| (date.start..date.end).contains(&start))
-    };
+            .map(|date| (date.start, date.end))
+            .collect(),
+    );
 
-    let source_amounts = amounts(&source, &source_words);
+    let source_amounts = KnownAmounts::new(amounts(&source, &source_words));
     let text_amounts = amounts(&text, &text_words);
     for amount in &text_amounts {
-        let in_source = source_amounts.iter().any(|other| other.says(amount));
-        if !in_source && !is_covered(amount.start) && !is_dated(amount.start) {
+        let in_source = source_amounts.say(amount);
+        if !in_source && !covered.hold(amount.start) && !dated.hold(amount.start) {
             let kind = if amount.is_year {
                 FactKind::Date
             } else {
@@ -168,27 +144,30 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
             ));
         }
     }
-    let is_amount = |start: usize| {
-        text_amounts
-            .iter()
-            .any(|amount| (amount.start..amount.end).contains(&start))
-    };
+    let counted = text_amounts.iter().map(|amount| (amount.start, amount.end));
+    let counted = Spans::new(counted.collect());
+    let phrases = Phrases::new(&source_words);
 
     for name in names(&text, &text_words) {
+        let first = text_words.partition_point(|word| word.start < name.0);
+        let end = text_words.partition_point(|word| word.start < name.1);
         let of_name = || {
-            text_words
+            text_words[first..end]
                 .iter()
-                .filter(|word| (name.0..name.1).contains(&word.start) && word.folded != "of")
+                .filter(|word| word.folded != "of")
         };
-        if of_name()
-            .all(|word| is_covered(word.start) || is_amount(word.start) || is_dated(word.start))
-        {
+        let is_explained = |word: &Word<'_>| {
+            [&covered, &counted, &dated]
+                .iter()
+                .any(|spans| spans.hold(word.start))
+        };
+        if of_name().all(is_explained) {
             continue;
         }
         let written = &text[name.0..name.1];
         // "University of Leeds" is new when the CV has a University of York and lives in Leeds.
         let is_new = of_name().any(|word| !source_set.contains(&word.folded))
-            || (of_name().count() > 1 && !has_phrase(&source_words, &words(written)));
+            || (of_name().count() > 1 && !phrases.have(&words(written)));
         if is_new {
             found.push((name.0, FactKind::Name, written.to_owned()));
         }
@@ -207,9 +186,43 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
         .collect()
 }
 
-/// True when the source has the same words in a row, in any letter case.
+/// Adds the known skills, tools, and qualifications that the source does not show, and returns
+/// where the text names any.
+fn check_terms(text: &str, source: &str, found: &mut Vec<(usize, FactKind, String)>) -> Spans {
+    let mut known = terms::find(source);
+    let mut forms = HashSet::new();
+    known.retain(|term| forms.insert((term.name, term.form)));
+    let source_lower = source.to_lowercase();
+    let mut quoted: HashMap<&str, bool> = HashMap::new();
+    let mut covered: Vec<(usize, usize)> = Vec::new();
+    for term in terms::find(text) {
+        covered.push((term.start, term.end));
+        let written = &text[term.start..term.end];
+        // A needless warning costs a look, and a missed one can cost the job, so a claim that
+        // says more than the source is not let through.
+        let is_supported = known.iter().any(|other| other.shows(&term));
+        // These are most often something else in a source that does not show them: an initial, a
+        // grade, or a verb.
+        let is_quoted = !matches!(written, "C" | "R" | "Go")
+            && *quoted
+                .entry(written)
+                .or_insert_with(|| is_quoted(written, &source_lower));
+        if !is_supported && !is_quoted {
+            let kind = match term.kind {
+                TermKind::Qualification => FactKind::Qualification,
+                TermKind::Tool => FactKind::Tool,
+                TermKind::Skill => FactKind::Skill,
+            };
+            found.push((term.start, kind, written.to_owned()));
+        }
+    }
+
+    Spans::new(covered)
+}
+
+/// True when the source, in small letters, has the same words in a row.
 fn is_quoted(written: &str, source: &str) -> bool {
-    let (written, source) = (written.to_lowercase(), source.to_lowercase());
+    let written = written.to_lowercase();
     // `R` is not in `R&D`, nor `C` in `C++`.
     let joins = |c: char| c.is_alphanumeric() || "&+#".contains(c);
     source.match_indices(&written).any(|(at, _)| {
@@ -219,14 +232,69 @@ fn is_quoted(written: &str, source: &str) -> bool {
     })
 }
 
-/// True when the source has these words in a row, whatever stands between them.
-fn has_phrase(source: &[Word<'_>], phrase: &[Word<'_>]) -> bool {
-    source.windows(phrase.len()).any(|words| {
-        words
+/// Places in a text, for asking whether one of them holds a position.
+struct Spans(Vec<(usize, usize)>);
+
+impl Spans {
+    fn new(mut spans: Vec<(usize, usize)>) -> Self {
+        spans.sort_unstable();
+        // Places that overlap become one, so that only the last one before a position matters.
+        spans.dedup_by(|next, last| {
+            let overlaps = next.0 < last.1;
+            if overlaps {
+                last.1 = last.1.max(next.1);
+            }
+            overlaps
+        });
+        Self(spans)
+    }
+
+    fn hold(&self, position: usize) -> bool {
+        let after = self.0.partition_point(|(from, _)| *from <= position);
+        after
+            .checked_sub(1)
+            .is_some_and(|at| position < self.0[at].1)
+    }
+}
+
+/// The words of the source, by where each one stands.
+struct Phrases<'a> {
+    words: &'a [Word<'a>],
+    places: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Phrases<'a> {
+    fn new(words: &'a [Word<'a>]) -> Self {
+        let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, word) in words.iter().enumerate() {
+            places.entry(&word.folded).or_default().push(index);
+        }
+        Self { words, places }
+    }
+
+    /// True when the source has these words in a row, whatever stands between them.
+    fn have(&self, phrase: &[Word<'_>]) -> bool {
+        // The rarest word leaves the fewest places to look at.
+        let rarest = phrase
             .iter()
-            .zip(phrase)
-            .all(|(one, other)| one.folded == other.folded)
-    })
+            .enumerate()
+            .map(|(at, word)| (at, self.places.get(word.folded.as_str())))
+            .min_by_key(|(_, places)| places.map_or(0, Vec::len));
+        let Some((at, Some(places))) = rarest else {
+            return false;
+        };
+        places.iter().any(|place| {
+            place
+                .checked_sub(at)
+                .and_then(|first| self.words.get(first..first + phrase.len()))
+                .is_some_and(|words| {
+                    words
+                        .iter()
+                        .zip(phrase)
+                        .all(|(one, other)| one.folded == other.folded)
+                })
+        })
+    }
 }
 
 /// Blanks out `[placeholders]`, which the user fills in, and keeps every position. One that
@@ -242,8 +310,9 @@ fn without_placeholders(text: &str) -> String {
             out.extend(std::iter::repeat_n(' ', close + 1));
             rest = &from[close + 1..];
         } else {
-            out.push('[');
-            rest = &from[1..];
+            // Nothing else on this line can end either.
+            out.push_str(line);
+            rest = &from[line.len()..];
         }
     }
     out.push_str(rest);
@@ -302,7 +371,7 @@ fn month_years(text: &str, words: &[Word<'_>]) -> Vec<MonthYear> {
 }
 
 /// What an amount counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Unit {
     None,
     Percent,
@@ -329,6 +398,29 @@ impl Amount {
     }
 }
 
+/// The amounts of the source, each once, by their value.
+struct KnownAmounts(Vec<Amount>);
+
+impl KnownAmounts {
+    fn new(mut amounts: Vec<Amount>) -> Self {
+        let mut seen = HashSet::new();
+        amounts.retain(|amount| seen.insert((amount.value.to_bits(), amount.unit)));
+        amounts.sort_by(|a, b| a.value.total_cmp(&b.value));
+        Self(amounts)
+    }
+
+    fn say(&self, amount: &Amount) -> bool {
+        // A little more than the difference that `says` lets pass.
+        let least = amount.value - 2e-6 * amount.value.abs().max(1.0);
+        let most = amount.value + 2e-6 * amount.value.abs().max(1.0);
+        let from = self.0.partition_point(|other| other.value < least);
+        self.0[from..]
+            .iter()
+            .take_while(|other| other.value <= most)
+            .any(|other| other.says(amount))
+    }
+}
+
 fn amounts(text: &str, words: &[Word<'_>]) -> Vec<Amount> {
     let mut out = Vec::new();
     let mut index = 0;
@@ -350,11 +442,13 @@ fn amounts(text: &str, words: &[Word<'_>]) -> Vec<Amount> {
             index += 1;
         }
         let before = text[..word.start].chars().next_back();
-        let after = text[end..].trim_start();
-        let follows = |names: &[&str]| {
-            let after = after.to_lowercase();
-            names.iter().any(|name| after.starts_with(name))
-        };
+        let after: String = text[end..]
+            .trim_start()
+            .chars()
+            .take("per cent".len())
+            .flat_map(char::to_lowercase)
+            .collect();
+        let follows = |names: &[&str]| names.iter().any(|name| after.starts_with(name));
         let unit = match before {
             Some('\u{a3}') => Unit::Pounds,
             Some('$') => Unit::Dollars,
@@ -829,6 +923,67 @@ mod tests {
                 Vec::<String>::new(),
                 "{source} to {text}"
             );
+        }
+    }
+
+    /// Drafts quote postings, which come from strangers. The time once grew with the square of the
+    /// length. Now each takes a fraction of a second in a debug build, far from the limit.
+    #[test]
+    fn a_text_that_repeats_itself_does_not_hang() {
+        for piece in [
+            "C++ ",
+            "MBA ",
+            "1 ",
+            "1-",
+            "$1 \u{20ac}1 ",
+            "[",
+            "[a] ",
+            "Jan 2019 ",
+            "Acme is ",
+            "Ab1 Cd2 ",
+            "Google Leeds ",
+            "5 million ",
+        ] {
+            let text: String = piece.chars().cycle().take(60_000).collect();
+            for (text, source) in [
+                (text.as_str(), "I cook"),
+                ("I know C++", &text),
+                (&text, &text),
+            ] {
+                let start = std::time::Instant::now();
+                let _ = check_facts(text, &[source]);
+                let time = start.elapsed();
+                assert!(
+                    time < std::time::Duration::from_secs(15),
+                    "{piece:?}: {time:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn places_hold_their_own_positions() {
+        let spans = Spans::new(vec![(5, 9), (0, 2), (6, 7), (9, 10)]);
+        let held: Vec<usize> = (0..12).filter(|at| spans.hold(*at)).collect();
+        assert_eq!(held, [0, 1, 5, 6, 7, 8, 9]);
+        assert!(!Spans::new(vec![]).hold(0));
+    }
+
+    #[test]
+    fn a_name_is_looked_up_by_its_rarest_word() {
+        let source = words("of Leeds and University of York, and of Hull");
+        let phrases = Phrases::new(&source);
+        for there in ["University of York", "of Hull", "of Leeds", "York"] {
+            assert!(phrases.have(&words(there)), "{there}");
+        }
+        for not in [
+            "University of Leeds",
+            "York Hull",
+            "Hull and",
+            "Bath",
+            "and Leeds",
+        ] {
+            assert!(!phrases.have(&words(not)), "{not}");
         }
     }
 

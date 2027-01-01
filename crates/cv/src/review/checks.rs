@@ -9,6 +9,7 @@ use super::spelling::{self, Slip};
 use crate::dictionary::is_common;
 use crate::model::{CvFormat, CvGroup, CvPlace, CvSeverity};
 use crate::words::{count_words, fold, tokens};
+use std::cell::LazyCell;
 use std::collections::HashMap;
 
 /// What supports a check. `docs/CV_CHECKS.md` names the sources.
@@ -179,6 +180,7 @@ pub(super) fn run(document: &Document<'_>, accepted_words: &[String]) -> Vec<Fou
 fn has_phone(text: &str) -> bool {
     text.lines().any(|line| {
         let labelled = PHONE_LABEL.is_match(line);
+        let dates = LazyCell::new(|| super::dates::find(line));
         PHONE.find_iter(line).any(|candidate| {
             let digits = candidate
                 .as_str()
@@ -188,13 +190,14 @@ fn has_phone(text: &str) -> bool {
             // Numbers in Norway, Denmark, Singapore, and Hong Kong have eight.
             let enough = if labelled { 7 } else { 8 };
             (enough..=15).contains(&digits)
-                && !super::dates::are_all(line, candidate.start(), candidate.end())
+                && !super::dates::are_all(&dates, line, candidate.start(), candidate.end())
         })
     })
 }
 
 /// A real number right after its name. An office, a job title, and a year are none.
 fn has_id_number(line: &str) -> bool {
+    let dates = LazyCell::new(|| super::dates::find(line));
     ID_NUMBER
         .captures_iter(line)
         .filter_map(|found| found.name("number"))
@@ -209,7 +212,7 @@ fn has_id_number(line: &str) -> bool {
             digits >= 4
                 && signs >= 7
                 && !has_words
-                && !super::dates::are_all(line, found.start(), found.end())
+                && !super::dates::are_all(&dates, line, found.start(), found.end())
         })
 }
 

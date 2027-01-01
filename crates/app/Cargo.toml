@@ -41,6 +41,7 @@ jobhelm-cv.workspace = true
 jobhelm-ai.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # Reads a test mail server whose certificate nobody signed. Never part of a release.
 jobhelm-mail = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true

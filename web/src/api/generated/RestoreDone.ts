@@ -21,4 +21,8 @@ reconnect_ai: boolean,
 /**
  * Mail accounts to connect again, for the same reason.
  */
-reconnect_mail: Array<string>, };
+reconnect_mail: Array<string>, 
+/**
+ * What to know about the passwords and keys from before.
+ */
+warning?: string, };

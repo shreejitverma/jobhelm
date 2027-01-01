@@ -1,9 +1,13 @@
 //! Jobs: listing them, opening one, and adding one the user found elsewhere.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use jiff::{SignedDuration, Timestamp};
-use jobhelm_core::{Job, JobQuery, Level, Locations, Posting, StoreError, WhenThere};
+use jobhelm_core::{Job, JobQuery, Level, Locations, Posting, Store, StoreError};
 use jobhelm_sources::{LEVEL_RULE, Match, Place, SourceError, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -87,11 +91,15 @@ pub struct NewJob {
     #[serde(default)]
     #[ts(optional, as = "Option<bool>")]
     pub must_be_new: bool,
-    /// Replace the text of a job that has an application. Without this, such a
-    /// job is a conflict, so that the user is asked first.
+    /// Replace the text of a job that is there. Without this, a job with another
+    /// text or another place is a conflict, so that the user is asked first.
     #[serde(default)]
     #[ts(optional, as = "Option<bool>")]
     pub replace: bool,
+    /// Keep the job that is there, and add this one next to it.
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub keep_both: bool,
 }
 
 /// What adding a job did.
@@ -308,15 +316,91 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
             pay: None,
         }
     };
-    let when_there = match (new.must_be_new, new.replace) {
-        (true, _) => WhenThere::Refuse,
-        (false, true) => WhenThere::Update,
-        (false, false) => WhenThere::Ask,
+    let choice = Choice {
+        must_be_new: new.must_be_new,
+        replace: new.replace,
+        keep_both: new.keep_both,
     };
     let (job, is_new) = app
-        .with_store(move |store| store.add_job(&posting, when_there, Timestamp::now()))
+        .with_store(move |store| store.at_once(|store| add_text(store, posting, choice)))
         .await?;
     finish(app, job, is_new).await
+}
+
+/// What the user wants when a job is there already.
+#[derive(Debug, Clone, Copy)]
+struct Choice {
+    must_be_new: bool,
+    replace: bool,
+    keep_both: bool,
+}
+
+/// Stores a job that came as text, without losing one that only looks the same:
+/// an employer can have two openings with one title on one page.
+fn add_text(
+    store: &mut Store,
+    mut posting: Posting,
+    choice: Choice,
+) -> Result<(Job, bool), StoreError> {
+    let there = store.jobs_named(&posting.source, &posting.external_id)?;
+    let elsewhere = |job: &Job| {
+        let place = &job.posting.location;
+        !place.is_empty() && !posting.location.is_empty() && !same_name(place, &posting.location)
+    };
+    let same = there
+        .iter()
+        .find(|job| !elsewhere(job) && same_name(&job.posting.description, &posting.description));
+    // The one that a new text belongs to, if it belongs to any.
+    let closest = there.iter().find(|job| !elsewhere(job)).or(there.first());
+    match (same, closest) {
+        (Some(_), _) if choice.must_be_new => {
+            return Err(StoreError::Conflict(
+                "This job was added again in the meantime, so nothing was changed.".into(),
+            ));
+        }
+        (Some(job), _) => posting.external_id.clone_from(&job.posting.external_id),
+        (None, None) => {}
+        (None, Some(_)) if choice.keep_both || choice.must_be_new => {
+            let name = posting.external_id.clone();
+            let mut number = 2;
+            while there
+                .iter()
+                .any(|job| job.posting.external_id == posting.external_id)
+            {
+                posting.external_id = format!("{name} {number}");
+                number += 1;
+            }
+        }
+        (None, Some(job)) if choice.replace => {
+            posting.external_id.clone_from(&job.posting.external_id);
+        }
+        (None, Some(job)) => return Err(StoreError::Conflict(which_one(job))),
+    }
+    store.add_job(&posting, Timestamp::now())
+}
+
+/// Asks what to do about a job that is there with another text or place.
+fn which_one(job: &Job) -> String {
+    let Posting {
+        title,
+        company,
+        location,
+        ..
+    } = &job.posting;
+    let place = if location.is_empty() {
+        String::new()
+    } else {
+        format!(" in {location}")
+    };
+    let applied = if job.application_id.is_some() {
+        " You have an application for it, and its text is what you applied to."
+    } else {
+        ""
+    };
+    format!(
+        "JobHelm has {title} at {company}{place} already, and what you add now is different.{applied} \
+         Keep both if they are two jobs. Replace it if this is the same job."
+    )
 }
 
 /// A name without what people write differently each time.
@@ -363,7 +447,7 @@ async fn keep(app: &App, job: Job) -> Result<AddedJob, Problem> {
     }
     let posting = job.posting;
     let (job, _) = app
-        .with_store(move |store| store.add_job(&posting, WhenThere::Update, Timestamp::now()))
+        .with_store(move |store| store.add_job(&posting, Timestamp::now()))
         .await?;
     let opened = open(app, job.id).await?;
     Ok(AddedJob {
@@ -382,10 +466,13 @@ async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> 
     })
 }
 
+/// The setting with the rule that stored levels were worked out with.
+const RULE: &str = "level_rule";
+
 /// Works out the levels of stored jobs again when the rule is newer than the one
-/// they were read with. It takes small steps, so that nobody waits for it.
-pub async fn renew_levels(app: &App) -> Result<(), Problem> {
-    const RULE: &str = "level_rule";
+/// they were read with. It takes small steps, so that nobody waits for it, and
+/// takes no more of them once `stop` is set. The next start goes on then.
+pub async fn renew_levels(app: &App, stop: &AtomicBool) -> Result<(), Problem> {
     const AT_ONCE: u32 = 200;
     const PAUSE: Duration = Duration::from_millis(20);
     let used: Option<u32> = app.with_store(|store| store.get(RULE)).await?;
@@ -394,6 +481,9 @@ pub async fn renew_levels(app: &App) -> Result<(), Problem> {
     }
     let mut last = 0;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let titles = app
             .with_store(move |store| store.levels_after(last, AT_ONCE))
             .await?;
@@ -503,6 +593,12 @@ pub(crate) fn needs_text(reason: &str) -> Problem {
 /// The problem with a board, as a sentence of its own.
 pub(crate) fn said(error: &jobhelm_sources::SourceError) -> String {
     sentence(&error.to_string())
+}
+
+/// Fails when what is stored about jobs is not what this module writes.
+pub(crate) fn check_settings(store: &Store) -> Result<(), StoreError> {
+    store.get::<u32>(RULE)?;
+    Ok(())
 }
 
 #[cfg(test)]

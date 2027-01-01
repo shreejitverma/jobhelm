@@ -45,6 +45,8 @@ pub const KEY: &str = "key-1234567890";
 pub struct FakeSecrets {
     pub kept: Mutex<HashMap<String, String>>,
     pub broken: Mutex<bool>,
+    /// Entries can be saved, and not be removed.
+    pub stuck: Mutex<bool>,
 }
 
 impl FakeSecrets {
@@ -80,6 +82,9 @@ impl Secrets for FakeSecrets {
     }
     fn delete(&self, name: &str) -> Result<(), SecretsError> {
         self.check()?;
+        if *self.stuck.lock().unwrap() {
+            return Err(SecretsError("it said no".into()));
+        }
         self.kept.lock().unwrap().remove(name);
         Ok(())
     }
@@ -89,6 +94,7 @@ impl Secrets for FakeSecrets {
 pub struct MailRead {
     pub checkpoints: HashMap<String, Checkpoint>,
     pub companies: Vec<String>,
+    pub unread_since: Option<jiff::civil::Date>,
     pub password: String,
 }
 
@@ -194,10 +200,12 @@ impl Services for FakeServices {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         companies: &[String],
+        unread_since: Option<jiff::civil::Date>,
     ) -> Result<Vec<FolderRead>, MailError> {
         self.mail_reads.lock().unwrap().push(MailRead {
             checkpoints: checkpoints.clone(),
             companies: companies.to_vec(),
+            unread_since,
             password: password.expose().to_owned(),
         });
         self.mail.lock().unwrap().clone()

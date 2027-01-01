@@ -20,4 +20,8 @@ base_url: string | null,
 /**
  * True when a key is saved. The key itself is never shown.
  */
-has_key: boolean, };
+has_key: boolean, 
+/**
+ * What to know about the change that was just made.
+ */
+warning?: string, };

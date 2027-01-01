@@ -9,8 +9,7 @@ use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::Ti
 use jobhelm_core::{
     Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, Duplicate,
     FoundThrough, ImportDone, Imported, JobQuery, Level, Locations, PersonDraft, Posting,
-    ReadPostings, Reply, Signal, SourceVerdict, Stage, StageChange, Store, StoreError, WhenThere,
-    Workplace,
+    ReadPostings, Reply, Signal, SourceVerdict, Stage, StageChange, Store, StoreError, Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -1322,13 +1321,9 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
         source: "manual".into(),
         ..posting("1", "Nurse")
     };
-    let (job, new) = store
-        .add_job(&mine, WhenThere::Update, days_ago(3))
-        .unwrap();
+    let (job, new) = store.add_job(&mine, days_ago(3)).unwrap();
     assert!(new);
-    let (again, new) = store
-        .add_job(&mine, WhenThere::Update, days_ago(2))
-        .unwrap();
+    let (again, new) = store.add_job(&mine, days_ago(2)).unwrap();
     assert_eq!((again.id, new), (job.id, false));
     store.record_board(BOARD, &[], true, days_ago(1)).unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
@@ -1358,21 +1353,6 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
         .delete_job(job.id, "manual", again.described_at)
         .unwrap();
     assert_eq!(store.job(job.id).unwrap(), None);
-
-    // Undo brings it back, but never over one that was added in the meantime.
-    store
-        .add_job(&mine, WhenThere::Refuse, days_ago(1))
-        .unwrap();
-    let older = Posting {
-        description: "Older".into(),
-        ..mine
-    };
-    assert!(matches!(
-        store.add_job(&older, WhenThere::Refuse, days_ago(0)),
-        Err(StoreError::Conflict(_))
-    ));
-    let kept = store.job_by_url(&older.url).unwrap().unwrap();
-    assert_ne!(kept.posting.description, "Older");
 }
 
 #[test]
@@ -1389,9 +1369,7 @@ fn a_job_added_from_an_unwatched_board_stays_open() {
         )
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
-    store
-        .add_job(&all[0], WhenThere::Update, days_ago(3))
-        .unwrap();
+    store.add_job(&all[0], days_ago(3)).unwrap();
 
     // Read again for another job, after the first one was taken down.
     store
@@ -2034,6 +2012,24 @@ fn closed_applications_from_a_file_do_not_claim_that_there_was_no_interview() {
 }
 
 #[test]
+fn a_withdrawn_application_from_a_file_is_not_one_without_an_answer() {
+    let mut store = Store::in_memory().unwrap();
+    let row = |role: &str, stage| {
+        let mut new = draft("Acme", role, stage);
+        new.applied_on = Some(day(40));
+        new
+    };
+    let rows = [
+        row("Nurse", Stage::Rejected),
+        row("Cook", Stage::Applied),
+        row("Driver", Stage::Withdrawn),
+    ];
+    store.import("a.csv", &items(&rows), days_ago(1)).unwrap();
+    let rates = store.overview(today()).unwrap().rates;
+    assert_eq!(rates.response, Some(0.5));
+}
+
+#[test]
 fn an_old_undo_never_reaches_a_newer_import() {
     let mut store = Store::in_memory().unwrap();
     let rows = items(&[draft("Acme", "Nurse", Stage::Applied)]);
@@ -2128,42 +2124,33 @@ fn a_cv_that_cannot_be_read_is_not_thrown_away() {
 }
 
 #[test]
-fn the_text_of_a_job_with_an_application_is_not_replaced_without_asking() {
+fn adding_a_job_again_keeps_what_is_left_out() {
     let mut store = Store::in_memory().unwrap();
     let mine = Posting {
         source: "added".into(),
         location: "Leeds".into(),
         ..posting("1", "Cashier")
     };
-    let (job, _) = store.add_job(&mine, WhenThere::Ask, days_ago(3)).unwrap();
+    store.add_job(&mine, days_ago(3)).unwrap();
     let other = Posting {
         description: "Another text".into(),
         location: String::new(),
-        ..mine
+        ..mine.clone()
     };
-    let (job, _) = {
-        // Without an application, the new text takes its place.
-        assert_eq!(job.application_id, None);
-        store.add_job(&other, WhenThere::Ask, days_ago(2)).unwrap()
-    };
+    let (job, _) = store.add_job(&other, days_ago(2)).unwrap();
     assert_eq!(job.posting.description, "Another text");
-    assert_eq!(job.posting.location, "Leeds", "what is left out stays");
-    let mut linked = draft("Acme", "Cashier", Stage::Applied);
-    linked.job_id = Some(job.id);
-    store.add_application(&linked, days_ago(2)).unwrap();
-    let third = Posting {
-        description: "A third text".into(),
-        ..other.clone()
+    assert_eq!(job.posting.location, "Leeds");
+
+    let named = |id: &str| Posting {
+        external_id: id.into(),
+        ..mine.clone()
     };
-    assert!(matches!(
-        store.add_job(&third, WhenThere::Ask, days_ago(1)),
-        Err(StoreError::Conflict(_))
-    ));
-    store.add_job(&other, WhenThere::Ask, days_ago(1)).unwrap();
-    let (job, _) = store
-        .add_job(&third, WhenThere::Update, days_ago(0))
-        .unwrap();
-    assert_eq!(job.posting.description, "A third text");
+    for id in ["1 2", "12", "2"] {
+        store.add_job(&named(id), days_ago(1)).unwrap();
+    }
+    let found = store.jobs_named("added", "1").unwrap();
+    let ids: Vec<_> = found.iter().map(|job| &job.posting.external_id).collect();
+    assert_eq!(ids, ["1", "1 2"]);
 }
 
 #[test]
@@ -2252,4 +2239,144 @@ fn jobs_without_a_stated_level_are_counted_and_come_after_the_others() {
         seen.extend(titles(&store, &page));
     }
     assert_eq!(seen, ["a", "b", "d", "e"]);
+}
+
+#[test]
+fn an_application_id_is_never_used_again() {
+    let mut store = Store::in_memory().unwrap();
+    let acme = draft("Acme", "Nurse", Stage::Applied);
+    let gone = store.add_application(&acme, days_ago(2)).unwrap();
+    store
+        .queue_replies(&[mail("Acme", "No", Signal::Rejection)], days_ago(1))
+        .unwrap();
+    let message = store.suggestions().unwrap()[0].id;
+    store.delete_application(gone.id, gone.updated_at).unwrap();
+    let globex = draft("Globex", "Cook", Stage::Applied);
+    store.add_application(&globex, days_ago(1)).unwrap();
+    // A page from before the change still shows Acme.
+    let approve = Decision::Approve {
+        application_id: gone.id,
+        stage: Stage::Rejected,
+    };
+    assert!(matches!(
+        store.decide(message, approve, days_ago(0)),
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(store.applications().unwrap()[0].draft.stage, Stage::Applied);
+}
+
+/// A message from a company.
+fn mail(company: &str, subject: &str, signal: Signal) -> Reply {
+    Reply {
+        message_id: format!("<{subject}@{company}>"),
+        account: "sam@mail.example".into(),
+        from_name: company.into(),
+        from_address: format!("jobs@{}.example", company.to_lowercase()),
+        subject: subject.into(),
+        snippet: String::new(),
+        received_at: days_ago(1),
+        signal,
+    }
+}
+
+#[test]
+fn a_message_from_the_employer_is_news() {
+    let mut store = Store::in_memory().unwrap();
+    let mut sent = draft("Acme", "Nurse", Stage::Applied);
+    sent.applied_on = Some(day(20));
+    store.add_application(&sent, days_ago(20)).unwrap();
+    let stale = |store: &Store| store.overview(today()).unwrap().stale.len();
+    assert_eq!(stale(&store), 1);
+    store
+        .queue_replies(
+            &[mail("Acme", "Your documents", Signal::Other)],
+            days_ago(1),
+        )
+        .unwrap();
+    assert_eq!(stale(&store), 0, "it waits in the inbox");
+    let message = store.suggestions().unwrap()[0].id;
+    store
+        .decide(message, Decision::Dismiss, days_ago(0))
+        .unwrap();
+    assert_eq!(stale(&store), 0, "the user has read it");
+
+    // An old message that is approved today is old news.
+    let mut store = Store::in_memory().unwrap();
+    let id = store.add_application(&sent, days_ago(40)).unwrap().id;
+    let old = Reply {
+        received_at: days_ago(18),
+        ..mail("Acme", "Interview", Signal::Interview)
+    };
+    store.queue_replies(&[old], days_ago(0)).unwrap();
+    let message = store.suggestions().unwrap()[0].id;
+    let approve = Decision::Approve {
+        application_id: id,
+        stage: Stage::Interview,
+    };
+    store.decide(message, approve, days_ago(0)).unwrap();
+    assert_eq!(store.overview(today()).unwrap().stale[0].quiet_days, 18);
+}
+
+#[test]
+fn a_message_about_a_saved_job_says_when_it_was_sent_at_the_latest() {
+    for signal in [Signal::Interview, Signal::Rejection] {
+        let mut store = Store::in_memory().unwrap();
+        let saved = draft("Acme", "Nurse", Stage::Saved);
+        let id = store.add_application(&saved, days_ago(30)).unwrap().id;
+        let old = Reply {
+            received_at: days_ago(25),
+            ..mail("Acme", "News", signal)
+        };
+        store.queue_replies(&[old], days_ago(0)).unwrap();
+        let suggestion = store.suggestions().unwrap().remove(0);
+        let approve = Decision::Approve {
+            application_id: id,
+            stage: suggestion.proposed_stage.unwrap(),
+        };
+        store.decide(suggestion.id, approve, days_ago(0)).unwrap();
+        let sent = store.applications().unwrap()[0].draft.applied_on;
+        let then = days_ago(25).to_zoned_datetime(TimeZone::system()).date();
+        assert_eq!(sent, Some(then));
+        assert_eq!(
+            store
+                .overview(today())
+                .unwrap()
+                .weeks
+                .last()
+                .unwrap()
+                .applied,
+            0
+        );
+    }
+}
+
+#[test]
+fn a_very_short_company_name_does_not_claim_the_mail_of_others() {
+    // The ids, in the order of adding them below.
+    let id = |company: &str| Some(if company == "On" { 1 } else { 2 });
+    let about = |from: &str, address: &str, subject: &str| {
+        let mut store = Store::in_memory().unwrap();
+        for company in ["On", "Acme"] {
+            let sent = draft(company, "Nurse", Stage::Applied);
+            store.add_application(&sent, days_ago(3)).unwrap();
+        }
+        let message = Reply {
+            from_name: from.into(),
+            from_address: address.into(),
+            ..mail("x", subject, Signal::Rejection)
+        };
+        store.queue_replies(&[message], days_ago(1)).unwrap();
+        store.suggestions().unwrap()[0].application_id
+    };
+    for subject in [
+        "Update on your application",
+        "Update on your application to Acme",
+    ] {
+        assert_eq!(
+            about("Jane Doe", "jobs@acme.com", subject),
+            id("Acme"),
+            "{subject}"
+        );
+    }
+    assert_eq!(about("Jane Doe", "jobs@on.com", "News"), id("On"));
 }

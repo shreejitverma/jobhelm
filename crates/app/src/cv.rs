@@ -301,3 +301,9 @@ fn describe(posting: &Posting) -> String {
     .collect::<Vec<_>>()
     .join("\n")
 }
+
+/// Fails when what is stored about words is not what this module writes.
+pub(crate) fn check_settings(store: &jobhelm_core::Store) -> Result<(), jobhelm_core::StoreError> {
+    store.list::<bool>(ACCEPTED)?;
+    Ok(())
+}

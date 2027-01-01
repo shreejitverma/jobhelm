@@ -73,18 +73,6 @@ pub struct Locations {
     pub unclear: Vec<String>,
 }
 
-/// What to do with a job that is added and is already there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WhenThere {
-    /// Bring it up to date.
-    Update,
-    /// Bring it up to date, unless that changes the text of a job the user has
-    /// an application for. Then it is a conflict, with a question.
-    Ask,
-    /// Leave it alone. It is a conflict.
-    Refuse,
-}
-
 impl JobQuery {
     /// The most postings one page can hold.
     pub const MAX_LIMIT: u32 = 500;
@@ -248,35 +236,13 @@ impl Store {
         Ok(())
     }
 
-    /// Stores one posting the user added, and returns it with whether it is new.
-    /// What happens to one that is already there is up to `when_there`; it also
-    /// opens again.
-    pub fn add_job(
-        &mut self,
-        posting: &Posting,
-        when_there: WhenThere,
-        now: Timestamp,
-    ) -> Result<(Job, bool)> {
+    /// Stores one posting, and returns it with whether it is new. One with the
+    /// same source and id is brought up to date, and opens again.
+    pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {
         let mut posting = with_pay(posting);
         let transaction = self.write()?;
         let before = stored(&transaction, &posting)?;
         if let Some(job) = &before {
-            let text_changes = job.posting.description != posting.description;
-            match when_there {
-                WhenThere::Refuse => {
-                    return Err(StoreError::Conflict(
-                        "This job was added again in the meantime, so nothing was changed.".into(),
-                    ));
-                }
-                WhenThere::Ask if text_changes && job.application_id.is_some() => {
-                    return Err(StoreError::Conflict(
-                        "You have an application for this job, and its text is different. Replace \
-                         the text that JobHelm has? It is what you applied to."
-                            .into(),
-                    ));
-                }
-                WhenThere::Ask | WhenThere::Update => {}
-            }
             if posting.location.is_empty() {
                 posting.location.clone_from(&job.posting.location);
             }
@@ -292,6 +258,21 @@ impl Store {
         let job = stored(&transaction, posting)?.ok_or(StoreError::NotFound("job"))?;
         transaction.commit()?;
         Ok((job, before.is_none()))
+    }
+
+    /// The posting with this id, and those whose id is this one, a space, and
+    /// more. Oldest first.
+    pub fn jobs_named(&self, source: &str, external_id: &str) -> Result<Vec<Job>> {
+        Ok(self
+            .connection
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM {TABLES}
+                 WHERE j.source = ?1 AND (j.external_id = ?2
+                     OR substr(j.external_id, 1, length(?2) + 1) = ?2 || ' ')
+                 ORDER BY j.id"
+            ))?
+            .query_map([source, external_id], job_from_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Removes a posting the user added. One with an application stays, since

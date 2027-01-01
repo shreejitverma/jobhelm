@@ -34,6 +34,11 @@ impl Pattern {
         self.regex()?.find(text).map(|found| found.start())
     }
 
+    /// Where the first match ends.
+    pub(crate) fn find_end(&self, text: &str) -> Option<usize> {
+        self.regex()?.find(text).map(|found| found.end())
+    }
+
     #[cfg(test)]
     pub(crate) fn compiles(&self) -> bool {
         self.regex().is_some()

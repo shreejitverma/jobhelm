@@ -13,7 +13,7 @@ use crate::dictionary::is_common;
 use crate::model::{CvConfidence, CvImportance};
 use crate::terms::{self, FoundTerm, TermKind};
 use crate::words::{Token, fold, key, tokens, without_closing_marks};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Longest job text read; the rest is not looked at. Postings are far shorter.
 const MAX_JOB_BYTES: usize = 200_000;
@@ -32,7 +32,7 @@ pub(super) struct Ask {
     /// How often the job text names it.
     pub mentions: u32,
     /// Terms with the same number are alternatives: "Java or C#".
-    pub choices: Vec<usize>,
+    pub choices: BTreeSet<usize>,
     /// It is also asked for by itself, and no less strongly, so that an alternative is not
     /// enough. "You will use Python" asks for less than "Required: Python or Java".
     pub alone: bool,
@@ -258,12 +258,20 @@ fn own_names(lines: &[Line<'_>]) -> HashSet<String> {
 }
 
 /// Cuts a line into sentences, and not inside "Node.js", "B.Sc.", or "e.g. Excel".
+///
+/// A sentence far longer than people write is cut too. What a word means depends on the words
+/// around it, so a text from a stranger that never ends a sentence would take very long.
 fn sentences(line: &str) -> Vec<String> {
+    const LONGEST: usize = 1_000;
     let mut out: Vec<String> = Vec::new();
-    for piece in line.split_inclusive(['.', ';', '!', '?']) {
+    let pieces = line
+        .split_inclusive(['.', ';', '!', '?'])
+        .flat_map(|piece| split_long(piece, LONGEST));
+    for piece in pieces {
         match out.last_mut() {
             Some(last)
                 if last.ends_with('.')
+                    && last.len() < LONGEST
                     && (!piece.starts_with(' ')
                         || piece.trim_start().starts_with(char::is_lowercase)
                         || ["e.g.", "i.e.", "etc.", "U.S.", "inc.", "vs."]
@@ -275,6 +283,20 @@ fn sentences(line: &str) -> Vec<String> {
             _ => out.push(piece.to_owned()),
         }
     }
+    out
+}
+
+/// Cuts text into parts of about `longest` bytes, after a space where there is one.
+fn split_long(mut text: &str, longest: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    while text.len() > longest {
+        let end = text.floor_char_boundary(longest);
+        let cut = text[..end].rfind(' ').map_or(end, |space| space + 1);
+        let (part, rest) = text.split_at(cut);
+        out.push(part);
+        text = rest;
+    }
+    out.push(text);
     out
 }
 
@@ -438,8 +460,8 @@ fn is_asked_for(folded: &str, term: &FoundTerm, listed: bool) -> bool {
 fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
     let word =
         |index: usize| fold(&sentence[tokens[index].start..tokens[index].end]).replace('.', "");
-    let before_engineering =
-        |index: usize| (index + 1..tokens.len()).any(|next| word(next) == "engineering");
+    let engineering = (0..tokens.len()).rfind(|&index| word(index) == "engineering");
+    let before_engineering = |index: usize| engineering.is_some_and(|last| index < last);
     let Some(degree) = (0..tokens.len()).find(|&index| {
         let word = word(index);
         [
@@ -639,6 +661,24 @@ mod tests {
 
     fn terms(job: &str) -> Vec<String> {
         listed(job).into_iter().map(|(term, _, _)| term).collect()
+    }
+
+    #[test]
+    fn only_endless_sentences_are_cut() {
+        assert_eq!(split_long("one two three", 20), ["one two three"]);
+        assert_eq!(split_long("one two three", 8), ["one two ", "three"]);
+        assert_eq!(
+            split_long("\u{e9}\u{e9}\u{e9}", 3),
+            ["\u{e9}", "\u{e9}", "\u{e9}"]
+        );
+        assert_eq!(split_long("", 3), [""]);
+        // What a long list asks for is found on both sides of a cut.
+        let job = format!(
+            "Requirements\n- Python, {}Docker",
+            "stock counts, ".repeat(100)
+        );
+        let found = terms(&job);
+        assert!(found.contains(&"Python".to_owned()) && found.contains(&"Docker".to_owned()));
     }
 
     #[test]

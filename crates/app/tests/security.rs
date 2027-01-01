@@ -12,48 +12,27 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use common::{Desk, KEY, PASSWORD, application, board_read, change, posting};
+use jobhelm_app::server;
 use jobhelm_core::Posting;
 use serde_json::json;
 
-/// Every route that changes something.
-const CHANGES: [(Method, &str); 36] = [
-    (Method::POST, "/api/jobs/1/hidden"),
-    (Method::POST, "/api/boards"),
-    (Method::DELETE, "/api/boards/greenhouse:acme"),
-    (Method::POST, "/api/refresh"),
-    (Method::POST, "/api/applications"),
-    (Method::PUT, "/api/applications/1"),
-    (Method::DELETE, "/api/applications/1"),
-    (Method::POST, "/api/mail/accounts"),
-    (Method::DELETE, "/api/mail/accounts/sam@mail.example"),
-    (Method::POST, "/api/mail/sync"),
-    (Method::POST, "/api/suggestions/1"),
-    (Method::POST, "/api/cvs"),
-    (Method::POST, "/api/cv/review"),
-    (Method::PUT, "/api/ai"),
-    (Method::POST, "/api/ai/improve-cv"),
-    (Method::POST, "/api/ai/answer"),
-    (Method::POST, "/api/jobs"),
-    (Method::DELETE, "/api/jobs/1"),
-    (Method::POST, "/api/people"),
-    (Method::PUT, "/api/people/1"),
-    (Method::DELETE, "/api/people/1"),
-    (Method::PUT, "/api/applications/1/people/1"),
-    (Method::DELETE, "/api/applications/1/people/1"),
-    (Method::PUT, "/api/applications/1/people/1/asked"),
-    (Method::POST, "/api/applications/1/people/1/followed-up"),
-    (Method::PUT, "/api/cvs/1?based_on=2026-01-01T00:00:00Z"),
-    (Method::PUT, "/api/cvs/1/name"),
-    (Method::POST, "/api/cvs/1/main"),
-    (Method::PUT, "/api/cvs/1/answers"),
-    (Method::POST, "/api/cv/words"),
-    (Method::DELETE, "/api/cv/words/acmeo"),
-    (Method::POST, "/api/quit"),
-    (Method::POST, "/api/import"),
-    (Method::DELETE, "/api/import/1"),
-    (Method::POST, "/api/restore"),
-    (Method::POST, "/api/restore/check"),
-];
+/// Every address with every way to change something there, taken from the router
+/// itself, so that a new one cannot be forgotten.
+fn changes() -> Vec<(Method, String)> {
+    let addresses = server::addresses();
+    assert!(addresses.len() > 40, "{addresses:?}");
+    let filled = addresses.iter().map(|address| {
+        let part = address.replace(['{', '}'], "1");
+        part.replace("1id1", "1")
+            .replace("1key1", "greenhouse:acme")
+    });
+    filled
+        .flat_map(|address| {
+            [Method::POST, Method::PUT, Method::PATCH, Method::DELETE]
+                .map(|method| (method, address.clone()))
+        })
+        .collect()
+}
 
 fn with(host: Option<&str>, origin: Option<&str>, mark: Option<&str>) -> Request<Body> {
     let mut request = Request::post("/api/applications").header("content-type", "application/json");
@@ -125,10 +104,10 @@ async fn a_change_needs_the_header_and_our_own_origin() {
 #[tokio::test]
 async fn every_route_that_changes_something_is_guarded() {
     let desk = Desk::new();
-    for (method, path) in CHANGES {
+    for (method, path) in changes() {
         let request = Request::builder()
             .method(method.clone())
-            .uri(path)
+            .uri(&path)
             .header("host", "127.0.0.1:4627")
             .header("content-type", "application/json");
         let answer = desk.send(request.body(Body::from("{}")).unwrap()).await;
@@ -157,9 +136,10 @@ async fn another_website_cannot_start_any_request_for_data() {
         (Method::GET, "/api/applications"),
         (Method::GET, "/api/export"),
     ];
-    for (method, path) in CHANGES.into_iter().chain(reads) {
+    let reads = reads.map(|(method, path)| (method, path.to_owned()));
+    for (method, path) in changes().into_iter().chain(reads) {
         for site in ["cross-site", "same-site", "same-origin, none"] {
-            let request = change(method.clone(), path).header("sec-fetch-site", site);
+            let request = change(method.clone(), &path).header("sec-fetch-site", site);
             let answer = desk.send(request.body(Body::empty()).unwrap()).await;
             assert_eq!(
                 answer.status,

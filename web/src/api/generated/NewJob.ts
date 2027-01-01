@@ -30,7 +30,11 @@ location?: string | null,
  */
 must_be_new?: boolean, 
 /**
- * Replace the text of a job that has an application. Without this, such a
- * job is a conflict, so that the user is asked first.
+ * Replace the text of a job that is there. Without this, a job with another
+ * text or another place is a conflict, so that the user is asked first.
  */
-replace?: boolean, };
+replace?: boolean, 
+/**
+ * Keep the job that is there, and add this one next to it.
+ */
+keep_both?: boolean, };

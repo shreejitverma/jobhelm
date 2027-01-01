@@ -46,8 +46,16 @@ impl Services for Rehearsal {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         companies: &[String],
+        unread_since: Option<jiff::civil::Date>,
     ) -> Result<Vec<FolderRead>, MailError> {
-        testing::sync(account, password.expose(), checkpoints, companies).await
+        testing::sync(
+            account,
+            password.expose(),
+            checkpoints,
+            companies,
+            unread_since,
+        )
+        .await
     }
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {
         self.0.check_ai(ai)

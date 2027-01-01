@@ -10,7 +10,7 @@ use axum::{
     },
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{MethodRouter, delete, get, post, put},
 };
 use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use jobhelm_ai::{CvAdvice, SuggestedModel};
@@ -48,87 +48,104 @@ const IMPORT_LIMIT: usize = 8 * 1024 * 1024;
 type Answer<T> = Result<Json<T>, Problem>;
 type Done = Result<StatusCode, Problem>;
 
-pub(super) fn api(app: App) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        .route("/jobs", get(list_jobs).post(add_job))
-        .route("/jobs/{id}", get(open_job).delete(remove_job))
-        .route("/jobs/{id}/hidden", post(hide_job))
-        .route("/boards", get(list_boards).post(add_board))
-        .route("/boards/{key}", delete(remove_board))
-        .route("/catalog", get(catalog))
-        .route("/employers", get(search_employers))
-        .route("/refresh", get(refresh_status).post(start_refresh))
-        .route("/applications", get(applications).post(add_application))
-        .route(
+/// Every address under `/api`, and what answers there.
+fn routes() -> Vec<(&'static str, MethodRouter<App>)> {
+    vec![
+        ("/health", get(health)),
+        ("/jobs", get(list_jobs).post(add_job)),
+        ("/jobs/{id}", get(open_job).delete(remove_job)),
+        ("/jobs/{id}/hidden", post(hide_job)),
+        ("/boards", get(list_boards).post(add_board)),
+        ("/boards/{key}", delete(remove_board)),
+        ("/catalog", get(catalog)),
+        ("/employers", get(search_employers)),
+        ("/refresh", get(refresh_status).post(start_refresh)),
+        ("/applications", get(applications).post(add_application)),
+        (
             "/applications/{id}",
             put(update_application).delete(delete_application),
-        )
-        .route("/applications/{id}/history", get(history))
-        .route(
+        ),
+        ("/applications/{id}/history", get(history)),
+        (
             "/applications/{id}/people/{person}",
             put(link_person).delete(unlink_person),
-        )
-        .route("/applications/{id}/people/{person}/asked", put(set_asked))
-        .route(
+        ),
+        ("/applications/{id}/people/{person}/asked", put(set_asked)),
+        (
             "/applications/{id}/people/{person}/followed-up",
             post(finish_follow_up),
-        )
-        .route("/people", get(list_people).post(add_person))
-        .route("/people/{id}", put(update_person).delete(delete_person))
-        .route("/overview", get(overview))
-        .route("/mail", get(mail_status))
-        .route("/mail/accounts", post(add_mail_account))
-        .route("/mail/accounts/{address}", delete(remove_mail_account))
-        .route("/mail/sync", post(sync_mail))
-        .route("/suggestions", get(suggestions))
-        .route("/suggestions/{id}", post(decide))
-        .route(
+        ),
+        ("/people", get(list_people).post(add_person)),
+        ("/people/{id}", put(update_person).delete(delete_person)),
+        ("/overview", get(overview)),
+        ("/mail", get(mail_status)),
+        ("/mail/accounts", post(add_mail_account)),
+        ("/mail/accounts/{address}", delete(remove_mail_account)),
+        ("/mail/sync", post(sync_mail)),
+        ("/suggestions", get(suggestions)),
+        ("/suggestions/{id}", post(decide)),
+        (
             "/cvs",
             get(list_cvs)
                 .post(add_cv)
                 .layer(DefaultBodyLimit::max(CV_LIMIT)),
-        )
-        .route(
+        ),
+        (
             "/cvs/{id}",
             get(get_cv)
                 .put(replace_cv)
                 .delete(delete_cv)
                 .layer(DefaultBodyLimit::max(CV_LIMIT)),
-        )
-        .route("/cvs/{id}/name", put(rename_cv))
-        .route("/cvs/{id}/main", post(set_main_cv))
-        .route("/cvs/{id}/answers", get(cv_answers).put(set_cv_answer))
-        .route("/cv/questions", get(cv_questions))
-        .route("/cv/words", get(accepted_words).post(accept_word))
-        .route("/cv/words/{word}", delete(forget_word))
-        .route("/cv/review", post(review_cv))
-        .route("/ai", get(ai_status).put(update_ai))
-        .route("/ai/models", get(suggested_models))
-        .route("/ai/improve-cv", post(improve_cv))
-        .route("/ai/cover-letter", post(cover_letter))
-        .route("/ai/answer", post(answer))
-        .route("/export", get(export_applications))
-        .route(
+        ),
+        ("/cvs/{id}/name", put(rename_cv)),
+        ("/cvs/{id}/main", post(set_main_cv)),
+        ("/cvs/{id}/answers", get(cv_answers).put(set_cv_answer)),
+        ("/cv/questions", get(cv_questions)),
+        ("/cv/words", get(accepted_words).post(accept_word)),
+        ("/cv/words/{word}", delete(forget_word)),
+        ("/cv/review", post(review_cv)),
+        ("/ai", get(ai_status).put(update_ai)),
+        ("/ai/models", get(suggested_models)),
+        ("/ai/improve-cv", post(improve_cv)),
+        ("/ai/cover-letter", post(cover_letter)),
+        ("/ai/answer", post(answer)),
+        ("/export", get(export_applications)),
+        (
             "/import/preview",
             post(preview_import).layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
-        )
-        .route(
+        ),
+        (
             "/import",
             get(last_import)
                 .post(run_import)
                 .layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
-        )
-        .route("/import/{id}", delete(undo_import))
-        .route("/backup", get(backup))
+        ),
+        ("/import/{id}", delete(undo_import)),
+        ("/backup", get(backup)),
         // These count the size themselves while they write to disk.
-        .route(
+        (
             "/restore/check",
             post(inspect_backup).layer(DefaultBodyLimit::disable()),
-        )
-        .route("/restore", post(restore).layer(DefaultBodyLimit::disable()))
-        .route("/licenses", get(licenses))
-        .route("/quit", post(quit))
+        ),
+        ("/restore", post(restore).layer(DefaultBodyLimit::disable())),
+        ("/licenses", get(licenses)),
+        ("/quit", post(quit)),
+    ]
+}
+
+/// Every address, as the router writes it. For checks that must leave none out.
+#[must_use]
+pub fn addresses() -> Vec<String> {
+    let routes = routes().into_iter();
+    routes.map(|(path, _)| format!("/api{path}")).collect()
+}
+
+pub(super) fn api(app: App) -> Router {
+    routes()
+        .into_iter()
+        .fold(Router::new(), |router, (path, answer)| {
+            router.route(path, answer)
+        })
         .fallback(async || Problem::new(Kind::NotFound, "There is nothing at this address."))
         .method_not_allowed_fallback(async || {
             Problem::new(Kind::WrongMethod, "This address does not do that.")

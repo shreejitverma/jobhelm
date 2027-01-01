@@ -356,16 +356,19 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         }
         return reply(findJobs(state.jobs, query));
       case "POST /jobs": {
-        const { url, text, title, company, location, must_be_new, replace } = body as NewJob;
+        const { url, text, title, company, location, must_be_new, replace, keep_both } =
+          body as NewJob;
         const fits = (each: Job) =>
           !text || (each.title === title && each.company === company && each.source === "added");
-        const known = state.jobs.find((each) => url && each.url === url && fits(each));
-        if (known?.application_id && known.description !== text && text && !replace) {
+        const there = state.jobs.filter((each) => url && each.url === url && fits(each));
+        const same = there.find((each) => !text || each.description === text);
+        if (!same && there[0] && !replace && !keep_both && !must_be_new) {
           throw new Refusal(
-            "You have an application for this job, and its text is different. Replace the text that JobHelm has? It is what you applied to.",
+            `JobHelm has ${there[0].title} at ${there[0].company} already, and what you add now is different. Keep both if they are two jobs. Replace it if this is the same job.`,
             409,
           );
         }
+        const known = same ?? (replace ? there[0] : undefined);
         if (known && must_be_new) {
           throw new Refusal(
             "This job was added again in the meantime, so nothing was changed.",
@@ -915,6 +918,8 @@ function previewOf(state: State, request: ImportRequest): ImportPreview {
     const known = state.applications.some((each) => each.company === company && each.role === role);
     const anyway = request.add_anyway?.includes(index + 2) ?? false;
     return {
+      url: cell(line, "url"),
+      found_through: null,
       line: index + 2,
       company,
       role,
@@ -925,7 +930,7 @@ function previewOf(state: State, request: ImportRequest): ImportPreview {
       notes: line.filter((_, at) => fields[at] === "notes").join("\n"),
       skipped: company
         ? known && !anyway
-          ? "You already have this application."
+          ? "Looks like an application you already have."
           : null
         : "It has no company.",
       is_copy: known && company !== "",

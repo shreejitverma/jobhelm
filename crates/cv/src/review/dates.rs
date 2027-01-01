@@ -40,6 +40,9 @@ pub(super) struct DateRange {
 
 /// Every date in a line, in order.
 pub(super) fn find(line: &str) -> Vec<Date> {
+    if !line.bytes().any(|byte| byte.is_ascii_digit()) {
+        return Vec::new();
+    }
     let found: Vec<Date> = DATE
         .captures_iter(line)
         .filter_map(|found| date(&found))
@@ -70,15 +73,17 @@ pub(super) fn find(line: &str) -> Vec<Date> {
 
 /// True when every digit between `start` and `end` is part of a date. "029 2018 0123" is a
 /// phone number with a year in it, and "01.2021 - 12.2024" is only dates.
-pub(super) fn are_all(line: &str, start: usize, end: usize) -> bool {
-    let dates = find(line);
+///
+/// `dates` are those of the line, from [`find`], which reads the whole line.
+pub(super) fn are_all(dates: &[Date], line: &str, start: usize, end: usize) -> bool {
     line[start..end]
         .char_indices()
         .filter(|(_, c)| c.is_ascii_digit())
         .all(|(at, _)| {
-            dates
-                .iter()
-                .any(|date| (date.start..date.end).contains(&(start + at)))
+            let after = dates.partition_point(|date| date.start <= start + at);
+            after
+                .checked_sub(1)
+                .is_some_and(|last| start + at < dates[last].end)
         })
 }
 
@@ -366,7 +371,7 @@ mod tests {
 
     #[test]
     fn numbers_made_only_of_dates_are_told_from_others() {
-        let all = |line: &str| are_all(line, 0, line.len());
+        let all = |line: &str| are_all(&find(line), line, 0, line.len());
         for dates in ["01.2021 - 12.2024", "2018 - 2021", "03/2019 2020"] {
             assert!(all(dates), "{dates}");
         }

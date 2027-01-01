@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(feature = "testing")]
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use rustls::pki_types::ServerName;
 
 use crate::sync::{Tls, connect_error};
@@ -29,10 +29,20 @@ pub async fn sync(
     password: &str,
     checkpoints: &HashMap<String, Checkpoint>,
     companies: &[String],
+    unread_since: Option<Date>,
 ) -> Result<Vec<FolderRead>, MailError> {
     let tls = trusting_anything(account)?;
     let now = Timestamp::now();
-    sync_over(&tls, account, password, checkpoints, companies, now).await
+    sync_over(
+        &tls,
+        account,
+        password,
+        checkpoints,
+        companies,
+        unread_since,
+        now,
+    )
+    .await
 }
 
 /// [`test_login`](crate::test_login) for a test server.

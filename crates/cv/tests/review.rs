@@ -677,6 +677,52 @@ fn the_longest_texts_are_checked_quickly() {
 }
 
 /// People write how long a job lasted, with or without dates. In a large trial that did better.
+/// A job text comes from strangers. Some of these took many seconds even in a release build, when
+/// the time grew with the square of the length. Now each takes well under a second in a debug
+/// build on a laptop, so the limit leaves room for a slow machine.
+#[test]
+fn a_text_that_repeats_itself_does_not_hang() {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+    let cook =
+        from_text("Ana Ruiz\nCook since 2019. Python, C++ and a degree in biology.").unwrap();
+    for piece in [
+        "degree in ",
+        "degree in biology, ",
+        "bachelor's ",
+        "electrical, mechanical engineering ",
+        "must have ",
+        "experience performing ",
+        "experience with crop, ",
+        "Requirements: ",
+        "strong audit and ",
+        "Python or Java. Rust or Ruby. ",
+        "C++ ",
+        "C ",
+        "R. ",
+        "Excel and ",
+        "x; ",
+        "- Python\n",
+        "C 2019 - 2021 ",
+        "calender ",
+        "20 \u{b0}C ",
+    ] {
+        let text: String = piece.chars().cycle().take(60_000).collect();
+        for (cv, job) in [
+            (cook.clone(), Some(text.as_str())),
+            (from_text(&text).unwrap(), None),
+        ] {
+            let start = std::time::Instant::now();
+            let _ = review(&cv, job);
+            let time = start.elapsed();
+            assert!(
+                time < LIMIT,
+                "{piece:?} as a job text, {}: {time:?}",
+                job.is_some()
+            );
+        }
+    }
+}
+
 #[test]
 fn how_long_a_job_lasted_is_as_good_as_its_dates() {
     let mut cv = good("nurse");

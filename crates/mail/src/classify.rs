@@ -49,11 +49,15 @@ static OFFERED_OTHER: Pattern = Pattern::new(
         | open\ (day | evening | house) | (insight | taster)\ day | (careers? | recruitment)\ (event | fair | day) | webinar | workshop)\b
     | \b(offer | offering)\ you\ (\w+\ ){0,3}(dates | times | slots)\b",
 );
-/// A job is offered. Its title can hold any of the words above.
-static OFFERED_JOB: Pattern = Pattern::new(
-    r"\b(offer | offering)\ you\ ((the | an? | our | this)\ )?((new | paid | permanent | temporary | full-time | part-time | fixed-term)\ )*
-        (role | position | post | job | vacancy | employment | contract | apprenticeship | internship | placement | traineeship)\ (of | as)\b
-    | \b(offer | offering)\ you\ (the | an? | our | this)\ ((?-i:[A-Z])[-\w]*\ ){1,5}(role | position | post | job | vacancy)\b",
+/// Where a sentence says what someone is offered or chosen for. What follows is
+/// the thing itself.
+static OFFERED: Pattern = Pattern::new(
+    r"\b(offer | offering)\ you\ | \b(selected | chosen | successful)\ (for | as | in\ your\ application\ for)\ ",
+);
+/// What already happened does not say what comes next: "the role following your
+/// interview".
+static BEFORE: Pattern = Pattern::new(
+    r"\b(following | after | since)\ (your | the | our | a)\ (\w+\ ){0,2}(interviews? | assessment | trial | call | chat | test)(\ (shift | day))?\b",
 );
 static OFFER_SUBJECT: Pattern = Pattern::new(
     r"\b(job\ offer | offer\ letter | letter\ of\ offer | offer\ of\ (employment | a\ (job | place | position | role)) | employment\ offer | formal\ offer | your\ offer | contract\ of\ employment | employment\ contract)\b
@@ -160,13 +164,14 @@ static RECEIVED_SUBJECT: Pattern = Pattern::new(
 );
 
 #[cfg(test)]
-static ALL: [&Pattern; 21] = [
+static ALL: [&Pattern; 22] = [
     &HYPOTHETICAL,
     &POLITE,
     &NEGATED,
     &OFFER,
     &OFFERED_OTHER,
-    &OFFERED_JOB,
+    &OFFERED,
+    &BEFORE,
     &OFFER_SUBJECT,
     &OFFER_SUBJECT_TRAP,
     &REJECTION,
@@ -229,10 +234,137 @@ fn is_offer(sentence: &str) -> bool {
         let before = sentence.get(..at).unwrap_or_default();
         let clause = before.rsplit([',', ':']).next().unwrap_or_default();
         !NEGATED.is_match(clause)
-            && (OFFERED_JOB.is_match(sentence) || !OFFERED_OTHER.is_match(sentence))
+            && !is_one_step_further(sentence)
+            && (offers_a_job(sentence) || !OFFERED_OTHER.is_match(sentence))
             && !is_hypothetical(sentence)
             && !REJECTION.is_match(sentence)
     })
+}
+
+/// Names for a job.
+const JOBS: &[&str] = &[
+    "role",
+    "position",
+    "post",
+    "job",
+    "vacancy",
+    "employment",
+    "contract",
+    "apprenticeship",
+    "internship",
+    "placement",
+    "traineeship",
+];
+/// What makes the job in front of it only a description.
+const OF_A_JOB: &[&str] = &[
+    "interview",
+    "interviews",
+    "application",
+    "trial",
+    "assessment",
+    "test",
+    "fair",
+    "coaching",
+    "description",
+    "alert",
+    "alerts",
+    "search",
+    "shadowing",
+    "opportunities",
+    "centre",
+    "center",
+    "call",
+    "chat",
+    "discussion",
+];
+/// What else can be offered, and words that lead away from what is offered.
+const OTHERS: &[&str] = &[
+    "interview",
+    "interviews",
+    "call",
+    "chat",
+    "slot",
+    "slots",
+    "time",
+    "times",
+    "date",
+    "dates",
+    "discount",
+    "free",
+    "trial",
+    "assessment",
+    "feedback",
+    "voucher",
+    "coupon",
+    "coaching",
+    "opportunity",
+    "chance",
+    "test",
+    "exercise",
+    "task",
+    "webinar",
+    "workshop",
+    "tour",
+    "visit",
+    "help",
+    "advice",
+    "place",
+    "about",
+    "for",
+    "to",
+    "at",
+    "with",
+    "and",
+    "on",
+    "in",
+    "of",
+    "regarding",
+    "stage",
+    "round",
+    "step",
+    "shortlist",
+];
+
+/// True when someone is told that they were chosen, and then what comes next.
+/// They got one step further, which is not an offer yet.
+fn is_one_step_further(sentence: &str) -> bool {
+    let told = BEFORE
+        .find(sentence)
+        .map_or(sentence, |at| sentence.get(..at).unwrap_or_default());
+    !told.to_lowercase().contains("offer")
+        && (INTERVIEW.is_match(told) || ASSESSMENT.is_match(told))
+}
+
+/// True when the first thing that is offered is a job. Its title can hold any
+/// word, as in "the post of Call Handler", so only what comes before the noun
+/// and right after it can say otherwise: "a job interview" is no job.
+fn offers_a_job(sentence: &str) -> bool {
+    let Some(start) = OFFERED.find_end(sentence) else {
+        return false;
+    };
+    let rest = BEFORE
+        .find(&sentence[start..])
+        .map_or(&sentence[start..], |at| &sentence[start..start + at]);
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let mut words = rest.split_whitespace().take(10).peekable();
+    while let Some(word) = words.next() {
+        let is_title = word.starts_with(char::is_uppercase);
+        let name = plain(word);
+        if JOBS.contains(&name.as_str()) {
+            let ends = word.ends_with([',', '.', '!', ';', ':', ')']);
+            return ends
+                || !words
+                    .peek()
+                    .is_some_and(|next| OF_A_JOB.contains(&plain(next).as_str()));
+        }
+        if !is_title && OTHERS.contains(&name.as_str()) {
+            return false;
+        }
+    }
+    false
 }
 
 fn is_rejection(sentence: &str) -> bool {

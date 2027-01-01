@@ -79,13 +79,15 @@ pub trait Services: Send + Sync {
     fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String>;
     /// Checks that the mailbox can be opened.
     async fn test_login(&self, account: &Account, password: &Secret) -> ServiceResult<()>;
-    /// Reads what is new since the checkpoints, which are kept by folder.
+    /// Reads what is new since the checkpoints, which are kept by folder. The
+    /// first read goes back to `unread_since`, or further.
     async fn read_mail(
         &self,
         account: &Account,
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         companies: &[String],
+        unread_since: Option<jiff::civil::Date>,
     ) -> Result<Vec<FolderRead>, MailError>;
 
     /// Checks that a connection makes sense. Nothing is sent.

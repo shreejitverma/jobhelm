@@ -1,15 +1,19 @@
 import { type FormEvent, useId, useState } from "react";
 import { ApiError, api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
+import type { NewJob } from "../api/types.ts";
 import { href, navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
-import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
+import { Dialog, useUnsaved } from "../ui/dialog.tsx";
 import { TextArea, TextField } from "../ui/form.tsx";
 import { Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
 const NEEDS_TEXT = 422;
+
+/** What to do when a job like this one is there already. */
+type Choice = Pick<NewJob, "replace" | "keep_both">;
 
 /** The first line of a posting is nearly always its title. */
 function titleIn(text: string): string {
@@ -35,7 +39,7 @@ export function AddJob({ onClose }: { onClose: () => void }) {
   const [withText, setWithText] = useState(false);
   const [reason, setReason] = useState<string>();
   const [failure, setFailure] = useState<string>();
-  /** Asked before the text of a job that the user applied to is replaced. */
+  /** Asked when a job like this one is there already. */
   const [question, setQuestion] = useState<string>();
   const [busy, setBusy] = useState(false);
   // The title follows the text until the user types one.
@@ -43,7 +47,7 @@ export function AddJob({ onClose }: { onClose: () => void }) {
   const typed = [url, text, title ?? "", company, location].some((each) => each.trim());
   const unsaved = useUnsaved(typed, onClose);
 
-  const save = async (event: FormEvent | null, replace = false) => {
+  const save = async (event: FormEvent | null, choice: Choice = {}) => {
     event?.preventDefault();
     setFailure(undefined);
     if (!withText && !url.trim()) {
@@ -57,7 +61,7 @@ export function AddJob({ onClose }: { onClose: () => void }) {
     setBusy(true);
     try {
       const added = await api.addJob(
-        withText ? { url, text, title: shownTitle, company, location, replace } : { url },
+        withText ? { url, text, title: shownTitle, company, location, ...choice } : { url },
       );
       void invalidate("jobs");
       const { job, can_follow: board } = added;
@@ -85,13 +89,18 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       if (error instanceof ApiError && error.status === NEEDS_TEXT) {
         setReason(error.message);
         setWithText(true);
-      } else if (isConflict(error) && !replace) {
+      } else if (isConflict(error) && !choice.replace && !choice.keep_both) {
         setQuestion(messageOf(error));
       } else {
         setFailure(messageOf(error));
       }
       setBusy(false);
     }
+  };
+
+  const answer = (choice: Choice) => {
+    setQuestion(undefined);
+    void save(null, choice);
   };
 
   return (
@@ -167,17 +176,23 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       </form>
       {unsaved.question}
       {question && (
-        <ConfirmDialog
-          title={m.addJob.replaceTitle}
-          body={question}
-          confirm={m.addJob.replace}
-          cancel={m.addJob.keepOld}
-          onConfirm={() => {
-            setQuestion(undefined);
-            void save(null, true);
-          }}
-          onCancel={() => setQuestion(undefined)}
-        />
+        <Dialog
+          title={m.addJob.sameTitle}
+          onClose={() => setQuestion(undefined)}
+          footer={
+            <div className="flex flex-wrap gap-3">
+              <Button look="primary" onClick={() => answer({ keep_both: true })}>
+                {m.addJob.keepBoth}
+              </Button>
+              <Button onClick={() => answer({ replace: true })}>{m.addJob.replace}</Button>
+              <Button look="quiet" onClick={() => setQuestion(undefined)}>
+                {m.common.cancel}
+              </Button>
+            </div>
+          }
+        >
+          <p className="break-words">{question}</p>
+        </Dialog>
       )}
     </Dialog>
   );

@@ -119,7 +119,7 @@ impl Server {
         companies: &[String],
     ) -> Result<Vec<FolderRead>, MailError> {
         let now = "2027-01-10T12:00:00Z".parse().unwrap();
-        sync_over(self, &account(), PASSWORD, known, companies, now).await
+        sync_over(self, &account(), PASSWORD, known, companies, None, now).await
     }
 
     async fn serve(self, stream: DuplexStream) {
@@ -464,11 +464,41 @@ async fn a_renumbered_folder_is_read_from_the_first_day_that_was_read() {
     // By now, thirty days back no longer reach the offer.
     let later = "2027-03-01T12:00:00Z".parse().unwrap();
     let known = checkpoints(&first);
-    let second = sync_over(&server, &account(), PASSWORD, &known, &[], later)
+    let second = sync_over(&server, &account(), PASSWORD, &known, &[], None, later)
         .await
         .unwrap();
     assert_eq!(subjects(&second), ["Interview", "Job offer"]);
     assert_eq!(second[0].checkpoint.as_ref().unwrap().since, since);
+}
+
+#[tokio::test]
+async fn the_first_read_goes_back_to_mail_that_nobody_has_read() {
+    let known = mail(7, "a@acme.example", "Interview", "x");
+    let server = Server::new(vec![inbox(vec![known])]);
+    // Thirty days back would not reach it any more.
+    let now = "2027-06-01T12:00:00Z".parse().unwrap();
+    let read = async |since: Option<Date>| {
+        sync_over(
+            &server,
+            &account(),
+            PASSWORD,
+            &HashMap::new(),
+            &[],
+            since,
+            now,
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(subjects(&read(None).await), [""; 0]);
+    let backup = jiff::civil::date(2026, 12, 1);
+    let first = read(Some(backup)).await;
+    assert_eq!(subjects(&first), ["Interview"]);
+    assert_eq!(first[0].checkpoint.as_ref().unwrap().since, backup);
+    // A day closer than usual changes nothing.
+    let near = read(Some(jiff::civil::date(2027, 5, 31))).await;
+    let since = near[0].checkpoint.as_ref().unwrap().since;
+    assert_eq!(since, jiff::civil::date(2027, 5, 2));
 }
 
 fn two_folders() -> Vec<Mailbox> {
@@ -682,9 +712,17 @@ async fn mail_from_before_a_company_was_added_is_found_later() {
     let later = "2027-03-01T12:00:00Z".parse().unwrap();
     let companies = ["ACME", "Initech"].map(str::to_owned);
     let known = checkpoints(&first);
-    let second = sync_over(&server, &account(), PASSWORD, &known, &companies, later)
-        .await
-        .unwrap();
+    let second = sync_over(
+        &server,
+        &account(),
+        PASSWORD,
+        &known,
+        &companies,
+        None,
+        later,
+    )
+    .await
+    .unwrap();
     assert_eq!(subjects(&second), ["Initech: your documents"]);
     assert_eq!(second[0].read, 0, "no message is new");
     assert_eq!(
@@ -817,7 +855,7 @@ fn a_checkpoint_survives_being_stored() {
 fn a_sync_can_run_on_any_thread() {
     fn send<T: Send>(_: T) {}
     let (account, known) = (account(), HashMap::new());
-    send(sync(&account, PASSWORD, &known, &[]));
+    send(sync(&account, PASSWORD, &known, &[], None));
     send(test_login(&account, PASSWORD));
 }
 
@@ -854,7 +892,7 @@ async fn greenmail_end_to_end() {
 
     // The library itself refuses this certificate.
     assert!(matches!(
-        sync(&account, "secret", &HashMap::new(), &[]).await,
+        sync(&account, "secret", &HashMap::new(), &[], None).await,
         Err(MailError::Connect { .. })
     ));
     let wrong = test_login_over(&tls, &account, "wrong").await;
@@ -870,6 +908,7 @@ async fn greenmail_end_to_end() {
         "secret",
         &HashMap::new(),
         &[],
+        None,
         Timestamp::now(),
     )
     .await
@@ -894,6 +933,7 @@ async fn greenmail_end_to_end() {
         "secret",
         &checkpoints(&first),
         &[],
+        None,
         Timestamp::now(),
     )
     .await

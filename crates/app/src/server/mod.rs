@@ -4,6 +4,8 @@ mod assets;
 mod guard;
 mod routes;
 
+pub use routes::addresses;
+
 use std::io;
 
 use axum::{

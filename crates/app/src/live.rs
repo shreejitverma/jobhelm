@@ -123,8 +123,16 @@ impl Services for Live {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         companies: &[String],
+        unread_since: Option<jiff::civil::Date>,
     ) -> Result<Vec<FolderRead>, MailError> {
-        jobhelm_mail::sync(account, password.expose(), checkpoints, companies).await
+        jobhelm_mail::sync(
+            account,
+            password.expose(),
+            checkpoints,
+            companies,
+            unread_since,
+        )
+        .await
     }
 
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {

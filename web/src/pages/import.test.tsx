@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { formatDate } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { changes, open, useServer } from "../test/render.tsx";
 
@@ -19,7 +20,7 @@ describe("bringing in a spreadsheet", () => {
 
     const skipped = within(await screen.findByRole("list", { name: m.importing.skippedTitle(2) }));
     expect(skipped.getByText("It has no company.")).toBeVisible();
-    expect(skipped.getByText("You already have this application.")).toBeVisible();
+    expect(skipped.getByText("Looks like an application you already have.")).toBeVisible();
     const add = screen.getByRole("button", { name: m.importing.add(2) });
     expect(add).toBeDisabled();
     expect(server.state.applications).toHaveLength(before);
@@ -87,9 +88,41 @@ describe("bringing in a spreadsheet", () => {
     const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
     await user.upload(input, new File(["Acme,Nurse\nBeta,Cook"], "jobs.csv"));
     const question = await screen.findByRole("group", { name: m.importing.hasNames });
+    for (const answer of within(question).getAllByRole("radio")) expect(answer).not.toBeChecked();
     expect(screen.getByText(m.importing.firstRow("Acme, Nurse"))).toBeVisible();
     await user.click(within(question).getByRole("radio", { name: m.common.no }));
     await waitFor(() => expect(changes(server).at(-1)?.body).toMatchObject({ has_names: false }));
+  });
+
+  it("shows how it read the first row, and all that is in a row it leaves out", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    const real = server.handle;
+    server.handle = async (url, init) => {
+      const answer = await real(url, init);
+      if (!url.pathname.endsWith("/import/preview")) return answer;
+      const seen = await answer.json();
+      const more = {
+        skipped: "Looks like line 2.",
+        is_copy: true,
+        notes: "called Anna, offered 30k",
+        url: "https://zed.example/7",
+        applied_on: "2026-03-25",
+        found_through: "referral",
+      };
+      seen.rows[1] = { ...seen.rows[1], ...more };
+      return Response.json(seen);
+    };
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    await user.upload(input, new File(["Company,Role\nZed,Cook\nZed,Cook"], "jobs.csv"));
+    const question = await screen.findByRole("group", { name: m.importing.hasNames });
+    expect(within(question).getByRole("radio", { name: m.common.yes })).toBeChecked();
+    const skipped = within(await screen.findByRole("list", { name: m.importing.skippedTitle(1) }));
+    expect(skipped.getByText("Looks like line 2.")).toBeVisible();
+    expect(skipped.getByText("called Anna, offered 30k")).toBeVisible();
+    expect(skipped.getByText("https://zed.example/7")).toBeVisible();
+    expect(skipped.getByText(formatDate("2026-03-25"))).toBeVisible();
+    expect(skipped.getByText(m.importing.found(m.foundThrough.referral))).toBeVisible();
   });
 
   it("says what to do with an Excel file", async () => {
