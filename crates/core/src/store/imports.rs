@@ -75,7 +75,7 @@ pub enum Duplicate {
 
 impl Store {
     /// For each application from a file, what it seems to be a copy of.
-    pub fn duplicates(&self, items: &[Imported]) -> Result<Vec<Option<Duplicate>>> {
+    pub fn duplicates(&self, items: &[&Imported]) -> Result<Vec<Option<Duplicate>>> {
         let mut known = Known::read(&self.connection)?;
         let places = items.iter().enumerate();
         Ok(places

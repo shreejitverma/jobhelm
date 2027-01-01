@@ -8,8 +8,9 @@
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use jobhelm_core::{
     Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, Duplicate,
-    FoundThrough, ImportDone, Imported, JobQuery, Level, Locations, PersonDraft, Posting, Reply,
-    Signal, SourceVerdict, Stage, StageChange, Store, StoreError, WhenThere, Workplace,
+    FoundThrough, ImportDone, Imported, JobQuery, Level, Locations, PersonDraft, Posting,
+    ReadPostings, Reply, Signal, SourceVerdict, Stage, StageChange, Store, StoreError, WhenThere,
+    Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -1379,7 +1380,13 @@ fn a_job_added_from_an_unwatched_board_stays_open() {
     let mut store = Store::in_memory().unwrap();
     let all = [posting("1", "Nurse"), posting("2", "Cook")];
     store
-        .record_unwatched(BOARD, &all, true, None, days_ago(3))
+        .record_unwatched(
+            BOARD,
+            &ReadPostings::new(all.to_vec()),
+            true,
+            None,
+            days_ago(3),
+        )
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
     store
@@ -1388,7 +1395,13 @@ fn a_job_added_from_an_unwatched_board_stays_open() {
 
     // Read again for another job, after the first one was taken down.
     store
-        .record_unwatched(BOARD, &all[1..], true, Some(days_ago(3)), days_ago(1))
+        .record_unwatched(
+            BOARD,
+            &ReadPostings::new(all[1..].to_vec()),
+            true,
+            Some(days_ago(3)),
+            days_ago(1),
+        )
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
     store.reopen_board(BOARD, days_ago(1)).unwrap();
@@ -1731,7 +1744,10 @@ fn an_import_leaves_out_what_is_there_and_is_undone_at_once() {
         Some(Duplicate::Earlier(3)),
         None,
     ];
-    assert_eq!(store.duplicates(&rows).unwrap(), expected);
+    assert_eq!(
+        store.duplicates(&rows.iter().collect::<Vec<_>>()).unwrap(),
+        expected
+    );
 
     let done = store.import("old.csv", &rows, days_ago(2)).unwrap();
     assert_eq!((done.added, done.duplicates), (3, 3));
@@ -1952,7 +1968,9 @@ fn different_applications_are_not_taken_for_copies() {
             with("\u{2717}", "Nurse", "", 9),
         ],
     ] {
-        let copies = store.duplicates(&items(&rows)).unwrap();
+        let copies = store
+            .duplicates(&items(&rows).iter().collect::<Vec<_>>())
+            .unwrap();
         assert!(copies.iter().all(Option::is_none), "{rows:?}");
     }
 }
@@ -2146,4 +2164,27 @@ fn the_text_of_a_job_with_an_application_is_not_replaced_without_asking() {
         .add_job(&third, WhenThere::Update, days_ago(0))
         .unwrap();
     assert_eq!(job.posting.description, "A third text");
+}
+
+#[test]
+fn a_search_reads_commas_as_people_mean_them() {
+    let mut store = Store::in_memory().unwrap();
+    let nurse = Posting {
+        location: "Bristol".into(),
+        ..posting("1", "Nurse")
+    };
+    store
+        .record_board(BOARD, &[nurse], true, days_ago(1))
+        .unwrap();
+    let search = |text: &str| {
+        store.jobs(&JobQuery {
+            text: text.into(),
+            ..JobQuery::default()
+        })
+    };
+    for text in ["nurse, Bristol", "nurse,bristol", " , nurse ,"] {
+        assert_eq!(search(text).unwrap().total, 1, "{text}");
+    }
+    let much = search(&"word ".repeat(2_000));
+    assert!(matches!(much, Err(StoreError::Invalid(_))));
 }

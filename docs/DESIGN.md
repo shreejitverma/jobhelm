@@ -99,7 +99,7 @@ fn open_jobs(&self) -> Result<HashMap<String, u32>>;     // by board key
 fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
 fn at_once<T, E>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E>; // several changes as one transaction
 fn inspect_backup(file: &Path, scratch: &Path) -> Result<BackupSummary>; // changes nothing
-fn restore(&mut self, file: &Path, folder: &Path, now: Timestamp) -> Result<Restored>;
+fn restore(&mut self, file: &Path, folder: &Path, leave_out: &[&str], now: Timestamp) -> Result<Restored>; // settings that start with these are not taken over
 fn tidy_up(&mut self) -> Result<()>;                     // one file, before the program ends
 ```
 
@@ -123,7 +123,9 @@ Undo follows it too: it never replaces or removes something that changed in the 
 
 A restore cannot end with neither the old data nor the new.
 The backup is opened read-only and checked first: it must be a JobHelm file, with exactly the tables that some version makes, and no damage.
-It is then copied and brought up to date, the current data is saved as a dated copy next to the database, and the new data goes into the open database as one transaction.
+Triggers and views are switched off on every database JobHelm opens, and only what SQLite itself makes is left out of that comparison, by kind and not by name.
+Everything in the copy is read once, so that a value JobHelm does not know is found before it replaces good data.
+The backup is copied and brought up to date, the current data is saved as a dated copy next to the database, and the new data goes into the open database as one transaction.
 `crates/core/src/store/restore.rs` has tests that kill a real process at each of these steps.
 
 Migrations are numbered by their place in `MIGRATIONS` in `store/mod.rs`: never reorder them, and only add to the end after a release.
@@ -132,6 +134,9 @@ Migrations are numbered by their place in `MIGRATIONS` in `store/mod.rs`: never 
 An application can say how the job was found.
 Insights compares those ways only when two of them have at least 10 applications with an outcome each, and names a best one only when the 95% ranges do not overlap.
 An application that is still waiting does not count against a way.
+
+Nothing that comes from a job board may take long to look through, since anyone can publish there.
+Pay is worked out before the store is locked, from at most 300 bytes around each of at most 200 amounts.
 
 Pay is what the source publishes in its own field, or else what the description says, word for word.
 JobHelm never converts or estimates it.
@@ -292,6 +297,11 @@ When the keychain refuses a change, the AI settings stay as they were.
 While the keychain is asked, they stay without their key, so stopping then never leaves a key with another address.
 When a mail account cannot be saved, its earlier password is put back.
 
+Each entry is named after its whole destination: the provider and address for AI, and the address, server, and port for mail.
+So a setting that changes in any way finds no secret, and a key never goes to a place it was not entered for.
+For the same reason a restore leaves out the AI connection and the mail accounts, and `RestoreDone` says what to connect again.
+The mail server is checked before every sign-in, not only when an account is added.
+
 Every data folder has keychain entries of its own, named after its full path, so a test folder can never touch the real ones.
 A folder that is moved needs its passwords again.
 
@@ -314,6 +324,7 @@ The text of a job with an application is replaced only after the user is asked.
 A CSV import is worked out on the server and shown first; `crates/app/src/import.rs` guesses the columns, the stages, and the order of dates.
 One rule holds for every cell of a row that is added: it is stored in full in its field, or it is kept word for word in the notes.
 Only a column that the user leaves out is left out, and a test checks that on thousands of random files.
+A file with more than 200 columns, a column name of more than 200 letters, or more than 16 MB of notes is refused with the reason, and never cut.
 A quote that is never closed is refused with its line, and a stage that is negated ("no offer") is left for the user.
 Two rows are the same application only with the same company and role, no two different links, and dates at most 30 days apart; the user can add a copy anyway.
 An application that comes in closed may have had an interview that the file does not mention.

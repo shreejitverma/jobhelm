@@ -112,6 +112,28 @@ pub struct Page<T> {
     pub unclear: u32,
 }
 
+/// Postings from a board, with the pay that their texts state.
+///
+/// Looking through long texts takes time. Make this before the store is locked.
+#[derive(Debug, Clone)]
+pub struct ReadPostings(Vec<Posting>);
+
+impl ReadPostings {
+    /// Looks through the texts.
+    #[must_use]
+    pub fn new(mut postings: Vec<Posting>) -> Self {
+        for posting in &mut postings {
+            if posting.pay.is_none() {
+                posting.pay = stated_pay(&posting.description);
+            }
+        }
+        Self(postings)
+    }
+}
+
+/// More words than anyone searches for. SQLite refuses very many.
+const MAX_WORDS: usize = 50;
+
 const COLUMNS: &str = "j.id, j.source, j.external_id, j.company, j.title, j.url, j.location, \
      j.workplace, j.level, j.posted_on, j.description, j.first_seen, j.closed_at, j.hidden, a.id, \
      j.pay, j.described_at";
@@ -124,6 +146,18 @@ impl Store {
         &mut self,
         source: &str,
         postings: &[Posting],
+        complete: bool,
+        now: Timestamp,
+    ) -> Result<BoardOutcome> {
+        self.record_read(source, &ReadPostings::new(postings.to_vec()), complete, now)
+    }
+
+    /// [`Store::record_board`] for postings that were looked through before, so
+    /// that others need not wait for that.
+    pub fn record_read(
+        &mut self,
+        source: &str,
+        postings: &ReadPostings,
         complete: bool,
         now: Timestamp,
     ) -> Result<BoardOutcome> {
@@ -142,7 +176,7 @@ impl Store {
     pub fn record_unwatched(
         &mut self,
         source: &str,
-        postings: &[Posting],
+        postings: &ReadPostings,
         complete: bool,
         removed_at: Option<Timestamp>,
         now: Timestamp,
@@ -543,7 +577,18 @@ fn filter(query: &JobQuery, locations: Option<&[String]>) -> Result<(String, Vec
         clauses.push("j.hidden = 0".into());
     }
     // Last, because SQLite goes from left to right, and this reads the long texts.
-    for word in query.text.to_lowercase().split_whitespace() {
+    // People write lists with commas, and mean the words.
+    let text = query.text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() > MAX_WORDS {
+        return Err(StoreError::Invalid(format!(
+            "Search for at most {MAX_WORDS} words at a time."
+        )));
+    }
+    for word in words {
         clauses.push("instr(j.search_text, ?) > 0".into());
         values.push(word.to_owned().into());
     }
@@ -580,7 +625,7 @@ fn stored(transaction: &Write<'_>, posting: &Posting) -> Result<Option<Job>> {
 fn record(
     transaction: &Write<'_>,
     source: &str,
-    postings: &[Posting],
+    ReadPostings(postings): &ReadPostings,
     complete: bool,
     now: Timestamp,
 ) -> Result<BoardOutcome> {
@@ -599,7 +644,7 @@ fn record(
         }
         match stored(transaction, posting)? {
             None => {
-                insert(transaction, &with_pay(posting), now)?;
+                insert(transaction, posting, now)?;
                 outcome.added += 1;
             }
             Some(job) => {
@@ -607,8 +652,8 @@ fn record(
                 if posting.description.is_empty() {
                     // It was fetched on its own; see `set_description`.
                     posting.description.clone_from(&job.posting.description);
+                    posting = with_pay(&posting);
                 }
-                let posting = with_pay(&posting);
                 if job.closed_at.is_some() || job.posting != posting {
                     update(transaction, &job, &posting)?;
                     outcome.updated += 1;

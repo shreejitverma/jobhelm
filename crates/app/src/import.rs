@@ -20,11 +20,18 @@ use ts_rs::TS;
 
 use crate::{
     App, Problem,
-    export::{HEADER, found_through_name, stage_name},
+    export::{HEADER, as_written, found_through_name, stage_name},
+    state::blocking,
 };
 
 /// More rows than anyone's job search has.
 const MAX_ROWS: usize = 5_000;
+/// More columns than any tracker has.
+const MAX_COLUMNS: usize = 200;
+/// The longest name of a column, in letters. It is repeated in the notes of every row.
+const MAX_NAME: usize = 200;
+/// The most text that all notes together can hold, in bytes.
+const MAX_NOTES: usize = 16 * 1024 * 1024;
 /// Cells shown for each column.
 const SAMPLES: usize = 3;
 
@@ -181,17 +188,18 @@ pub struct ImportRow {
 
 /// Says what an import would do, and changes nothing.
 pub async fn preview(app: &App, request: ImportRequest) -> Result<ImportPreview, Problem> {
-    Ok(plan(app, &request).await?.preview)
+    Ok(plan(app, request).await?.preview)
 }
 
 /// Adds the applications in a file.
 pub async fn run(app: &App, request: ImportRequest) -> Result<ImportDone, Problem> {
-    let plan = plan(app, &request).await?;
+    let file_name = request.file_name.clone();
+    let plan = plan(app, request).await?;
     if let Some(blocked) = plan.preview.blocked {
         return Err(Problem::invalid(blocked));
     }
     let items: Vec<Imported> = plan.items.into_iter().flatten().collect();
-    app.with_store(move |store| store.import(&request.file_name, &items, Timestamp::now()))
+    app.with_store(move |store| store.import(&file_name, &items, Timestamp::now()))
         .await
 }
 
@@ -201,11 +209,15 @@ struct Plan {
     items: Vec<Option<Imported>>,
 }
 
-async fn plan(app: &App, request: &ImportRequest) -> Result<Plan, Problem> {
-    let (preview, items) = read(request)?;
-    let complete: Vec<Imported> = items.iter().flatten().cloned().collect();
-    let duplicates = app
-        .with_store(move |store| store.duplicates(&complete))
+async fn plan(app: &App, request: ImportRequest) -> Result<Plan, Problem> {
+    // A large file takes a while, and other requests must not wait for it.
+    let (preview, items) = blocking(move || read(&request)).await??;
+    let (items, duplicates) = app
+        .with_store(move |store| {
+            let complete: Vec<&Imported> = items.iter().flatten().collect();
+            let duplicates = store.duplicates(&complete)?;
+            Ok((items, duplicates))
+        })
         .await?;
     let mut plan = Plan { preview, items };
     let lines: Vec<u32> = plan
@@ -283,11 +295,18 @@ fn read(request: &ImportRequest) -> Result<(ImportPreview, Vec<Option<Imported>>
         fields: &fields,
         meaning: &meaning,
         order,
-        is_own_export,
     };
     let (mut previews, mut items) = (Vec::new(), Vec::new());
+    let mut notes = 0;
     for (line, cells) in &rows {
         let (mut row, item) = reading.row(*line, cells);
+        notes += row.notes.len();
+        if notes > MAX_NOTES {
+            return Err(Problem::invalid(
+                "The notes from this file would be too long for JobHelm. Leave out some columns, \
+                 or split it into smaller files.",
+            ));
+        }
         let is_long = cells.len() > first_width
             && (cells[first_width..].iter().any(|cell| !cell.is_empty())
                 || rows.iter().any(|(_, other)| other.len() < cells.len()));
@@ -427,6 +446,12 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
                  again.",
             )
         })?;
+        if record.len() > MAX_COLUMNS {
+            return Err(Problem::invalid(format!(
+                "This file has more than {MAX_COLUMNS} columns, so it does not look like a list of \
+                 applications. Delete the columns you do not need, and try again."
+            )));
+        }
         let cells: Vec<String> = record.iter().map(|cell| cell.trim().to_owned()).collect();
         if cells.iter().all(String::is_empty) {
             continue;
@@ -451,8 +476,22 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
     let knows_one = first.iter().any(is_known);
     let names_needed = has_names.is_none() && !knows_one && rows.len() > 1;
     let has_names = has_names.unwrap_or(true);
+    let long = |name: &String| name.chars().nth(MAX_NAME).is_some();
+    if has_names && let Some(column) = first.iter().position(long) {
+        return Err(Problem::invalid(format!(
+            "The name of column {} has more than {MAX_NAME} letters. Check that the first row has \
+             the names of the columns, and shorten that one.",
+            column + 1
+        )));
+    }
     if has_names && !rows.is_empty() {
         rows.remove(0);
+    }
+    let is_own_export = has_names && first == HEADER;
+    if is_own_export {
+        for cell in rows.iter_mut().flat_map(|(_, cells)| cells) {
+            *cell = as_written(cell);
+        }
     }
     if rows.is_empty() {
         return Err(Problem::invalid(
@@ -470,12 +509,12 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
         })
         .collect();
     Ok(Table {
-        is_own_export: has_names && first == HEADER,
         names,
         first_width,
         rows,
         has_names,
         names_needed,
+        is_own_export,
     })
 }
 
@@ -507,14 +546,6 @@ fn loose_quote(text: &str, delimiter: u8) -> Option<u32> {
         }
     }
     opened
-}
-
-/// JobHelm's own export puts a quote in front of text that looks like a formula.
-fn without_guard(cell: &str) -> &str {
-    match cell.strip_prefix('\'') {
-        Some(rest) if rest.starts_with(['=', '+', '-', '@']) => rest,
-        _ => cell,
-    }
 }
 
 /// What separates the cells: whatever splits the first row into most parts.
@@ -982,7 +1013,6 @@ struct Reading<'a> {
     fields: &'a [ImportField],
     meaning: &'a HashMap<String, Option<Stage>>,
     order: Option<DateOrder>,
-    is_own_export: bool,
 }
 
 /// A row while its cells are being read.
@@ -1024,11 +1054,6 @@ impl Reading<'_> {
             stage: None,
         };
         for ((cell, field), name) in cells.iter().zip(self.fields).zip(self.names) {
-            let cell = if self.is_own_export {
-                without_guard(cell)
-            } else {
-                cell
-            };
             if !cell.is_empty() {
                 self.cell(&mut entry, *field, name, cell);
             }
@@ -1482,6 +1507,35 @@ mod tests {
         ] {
             assert_eq!(loose_quote(text, b','), line, "{text:?}");
         }
+    }
+
+    fn refusal(text: String) -> String {
+        let request = ImportRequest {
+            file_name: "a.csv".into(),
+            text,
+            columns: None,
+            stages: HashMap::new(),
+            date_order: None,
+            has_names: None,
+            add_anyway: Vec::new(),
+        };
+        read(&request).unwrap_err().message
+    }
+
+    #[test]
+    fn a_small_file_cannot_fill_the_memory() {
+        let rows = "A,B,c\n".repeat(MAX_ROWS);
+        let long_name = format!("Company,Role,{}\n{rows}", "x".repeat(200_000));
+        assert!(refusal(long_name).contains("column 3 has more than 200 letters"));
+        let wide = format!("Company,Role{}\nA,B\n", ",x".repeat(1_000_000));
+        assert!(refusal(wide).contains("more than 200 columns"));
+        let names = format!(",{}", "x".repeat(200)).repeat(100);
+        let cells = ",y".repeat(100);
+        let notes = format!(
+            "Company,Role{names}\n{}",
+            format!("A,B{cells}\n").repeat(MAX_ROWS)
+        );
+        assert!(refusal(notes).contains("too long for JobHelm"));
     }
 
     /// Small, and the same every time.
