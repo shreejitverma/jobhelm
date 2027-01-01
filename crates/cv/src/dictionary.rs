@@ -128,7 +128,9 @@ pub(crate) fn near(word: &str) -> Option<String> {
             &letters[at + 2..],
         ])
     });
-    let removals = (1..letters.len()).map(|at| build([&letters[..at], &[], &letters[at + 1..]]));
+    let without = |at: usize| build([&letters[..at], &[], &letters[at + 1..]]);
+    let (repeated, single): (Vec<usize>, Vec<usize>) =
+        (1..letters.len()).partition(|&at| letters[at] == letters[at - 1]);
     let doubled =
         (0..letters.len()).map(|at| build([&letters[..=at], &[letters[at]], &letters[at + 1..]]));
     let additions = (1..=letters.len())
@@ -140,8 +142,9 @@ pub(crate) fn near(word: &str) -> Option<String> {
     // The likeliest slips come first.
     swaps
         .chain(doubled)
-        .chain(removals)
+        .chain(repeated.into_iter().map(without))
         .chain(additions)
+        .chain(single.into_iter().map(without))
         .chain(changes)
         .find(|candidate| is_common(candidate))
 }
@@ -180,7 +183,22 @@ mod tests {
         ] {
             assert!(is_known(word), "{word}");
         }
-        for word in ["recieved", "managment", "custoemr", "kitchin"] {
+        // Built words are known by a usual start, a usual end, or two everyday words.
+        for word in ["cyberdesign", "kitchenwise", "kitchenmanager"] {
+            assert!(!is_listed(word) && is_known(word), "{word}");
+        }
+        for word in [
+            "recieved",
+            "managment",
+            "custoemr",
+            "kitchin",
+            "kitchenzzzz",
+            "zzzzkitchen",
+            "cyberzzzz",
+            "zzzzwise",
+            "cyberant",
+            "antwise",
+        ] {
             assert!(!is_known(word), "{word}");
         }
         assert!(is_common("kitchen") && !is_common("cannulation"));
@@ -194,6 +212,10 @@ mod tests {
             ("comunity", "community"),
             ("traiining", "training"),
             ("supervison", "supervision"),
+            // A missed double letter is likelier than another missing one, such as "manger".
+            ("maner", "manner"),
+            // A missing letter is likelier than one too many, such as "stems".
+            ("sytems", "systems"),
         ] {
             assert_eq!(near(wrong).as_deref(), Some(right));
         }

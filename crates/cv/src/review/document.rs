@@ -828,4 +828,35 @@ mod tests {
         ));
         assert!(!is_english("看護師として六年間勤務"));
     }
+
+    #[test]
+    fn counts_work_by_dates_and_by_duration_once() {
+        let months = |jobs: &str| {
+            let cv = crate::from_text(&format!("Ana Ruiz\n\nExperience\n{jobs}\n\nEducation\nSchool, 1990 - 2000\n\nVolunteering\nFair helper (9 years)")).unwrap();
+            Document::new(&cv).months_of_work()
+        };
+        assert_eq!(months("Cook, January 2019 - January 2020"), 12);
+        assert_eq!(
+            months("Cook, January 2019 - January 2020\nBaker, July 2019 - July 2020"),
+            18
+        );
+        assert_eq!(
+            months("Cook, January 2019 - January 2020\nBaker (2 years)"),
+            36
+        );
+        assert_eq!(months("- Cooked for 3 years"), 0);
+    }
+
+    #[test]
+    fn a_gap_is_a_full_year() {
+        let gap = |end: &str| {
+            let cv = crate::from_text(&format!(
+                "Ana Ruiz\n\nExperience\nCook, March 2021 - May 2022\nBaker, January 2018 - {end}"
+            ))
+            .unwrap();
+            Document::new(&cv).gap()
+        };
+        assert_eq!(gap("March 2020"), None);
+        assert_eq!(gap("February 2020"), Some(3));
+    }
 }

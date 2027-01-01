@@ -275,6 +275,8 @@ mod tests {
             ("Nurse - 2 yrs 6 mos", Some(30)),
             ("Driver, 18 months", Some(18)),
             ("Teacher, five years", Some(60)),
+            ("Farmer, fifteen years", Some(180)),
+            ("Sailor, twenty years", Some(240)),
             ("Mechanic, 10+ years", Some(120)),
             ("Babysat two boys, 9 years old", None),
             ("Year 5 teacher", None),

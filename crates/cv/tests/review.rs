@@ -786,3 +786,67 @@ fn missing_terms_start_with_what_the_job_stresses() {
         [3, 1, 3, 1]
     );
 }
+
+#[test]
+fn length_advice_starts_where_the_guide_says() {
+    let with_words = |count: usize, years: &str| {
+        let start = format!("Ana Ruiz\n\nExperience\nCook ({years})\n");
+        let have = start
+            .split_whitespace()
+            .filter(|word| word.contains(char::is_alphanumeric))
+            .count();
+        from_text(&format!("{start}{}", "cook ".repeat(count - have))).unwrap()
+    };
+    let is_long = |cv: &CvText| codes(&review(cv, None)).contains("long");
+    assert!(!is_long(&with_words(900, "4 years")) && is_long(&with_words(901, "4 years")));
+    assert!(!is_long(&with_words(1_400, "5 years")) && is_long(&with_words(1_401, "5 years")));
+    assert!(!is_long(&with_words(1_900, "15 years")) && is_long(&with_words(1_901, "15 years")));
+    let pages = |count: u32| {
+        let layout = CvLayout {
+            pages: Some(count),
+            ..CvLayout::default()
+        };
+        CvText {
+            layout,
+            ..with_words(300, "4 years")
+        }
+    };
+    assert!(!is_long(&pages(2)) && is_long(&pages(3)));
+}
+
+#[test]
+fn a_few_small_letters_are_noticed_and_a_habit_is_not() {
+    let noticed = |starts: &[&str]| {
+        let points: Vec<String> = starts
+            .iter()
+            .map(|start| format!("- {start} 80 lunches a day"))
+            .collect();
+        let points = points.join("\n");
+        let review = review(&with_job_points(&points), None);
+        codes(&review).contains("capitals")
+    };
+    assert!(noticed(&["Cooked", "Served", "Packed", "cleaned"]));
+    assert!(noticed(&[
+        "Cooked", "Served", "Packed", "Sold", "cleaned", "made"
+    ]));
+    for usual in [
+        &["Cooked", "Served", "cleaned"][..],
+        &["Cooked", "Served", "Packed", "cleaned", "made"],
+        &["Cooked", "Served", "Packed", "dbt"],
+        &["Cooked", "Served", "Packed", "iPad"],
+        &["Cooked", "Served", "Packed", "to"],
+        &["Cooked", "Served", "Packed", "Sold"],
+    ] {
+        assert!(!noticed(usual), "{usual:?}");
+    }
+}
+
+#[test]
+fn only_a_very_low_share_of_the_job_brings_a_finding() {
+    let job = "Requirements\n- Python\n- Docker\n- Kafka\n- Tableau\n- Terraform";
+    let finds = |cv: &str, job: &str| {
+        codes(&review(&from_text(cv).unwrap(), Some(job))).contains("job_terms_missing")
+    };
+    assert!(!finds("Ana Ruiz\nPython", job));
+    assert!(finds("Ana Ruiz\nPython", &format!("{job}\n- Ansible")));
+}

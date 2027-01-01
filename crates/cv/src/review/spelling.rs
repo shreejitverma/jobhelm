@@ -318,6 +318,10 @@ pub(super) fn find(document: &Document<'_>) -> Slips {
 /// True when a line is in another language, as in a quotation or a foreign title.
 fn is_foreign(text: &str, tokens: &[Token]) -> bool {
     let (english, other) = small_words(text);
+    if english > other {
+        // Someone who makes many slips needs the help the most.
+        return false;
+    }
     if other >= 2 && other > english {
         return true;
     }
@@ -603,5 +607,135 @@ mod tests {
             assert_eq!(fold(wrong), *wrong);
             assert!(right.split(' ').all(is_known), "{right}");
         }
+    }
+
+    fn questioned(points: &str) -> Vec<String> {
+        slips(points)
+            .unsure
+            .into_iter()
+            .map(|slip| slip.written)
+            .collect()
+    }
+
+    #[test]
+    fn parts_of_links_and_names_are_not_questioned() {
+        for name in [
+            "custoemr@shop.com",
+            "ana@custoemr",
+            "www/custoemr",
+            "custoemr/list",
+            "a_custoemr",
+            "custoemr_a",
+            "custoemr.io",
+            "io.custoemr",
+            "a\\custoemr",
+            "custoemr\\a",
+            "#custoemr",
+            "+custoemr",
+            "custoemr2",
+            "2custoemr",
+            "pre-custoemr",
+            "custoemr-led",
+            "custoemr&co",
+            "Custoemr",
+            "CUSTOEMR",
+            "custoeMr",
+        ] {
+            assert_eq!(
+                questioned(&format!("- Served each {name} and the team")),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
+        for plain in [
+            "custoemr",
+            "custoemr.",
+            "custoemr, and",
+            "(custoemr)",
+            "custoemr:",
+        ] {
+            assert_eq!(
+                questioned(&format!("- Served each {plain}")),
+                ["custoemr"],
+                "{plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_running_text_is_questioned() {
+        assert_eq!(questioned("- Served custoemr"), Vec::<String>::new());
+        let in_section = |heading: &str| {
+            let cv = from_text(&format!(
+                "Ana Ruiz\n\n{heading}\nServed each custoemr and the team"
+            ))
+            .unwrap();
+            find(&Document::new(&cv)).unsure.len()
+        };
+        for (heading, count) in [
+            ("Summary", 1),
+            ("Education", 1),
+            ("Skills", 0),
+            ("Languages", 0),
+            ("Publications", 0),
+            ("Contact", 0),
+        ] {
+            assert_eq!(in_section(heading), count, "{heading}");
+        }
+    }
+
+    #[test]
+    fn a_first_word_is_questioned_only_when_it_looks_like_a_verb() {
+        assert_eq!(questioned("- Orgainzed the rota"), ["Orgainzed"]);
+        for line in [
+            "Orgainzed the rota each week",
+            "- Orgainzed Crime Unit, London",
+            "- Custoemr service at the front desk",
+            "- Hleped the team each day",
+            "- ORGAINZED the rota each week",
+            "- We Orgainzed the rota each week",
+        ] {
+            assert_eq!(questioned(line), Vec::<String>::new(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_in_another_language_is_told_from_one_with_slips() {
+        // Without small words to go by, two unknown words in nine long ones are slips, and in
+        // eight the line is foreign. With small words of English, all of them are slips.
+        let nine = "- served custoemr after custoemrs while cleaned kitchen tables today";
+        assert_eq!(questioned(nine), ["custoemr", "custoemrs"]);
+        let eight = nine.replace(" today", "");
+        assert_eq!(questioned(&eight), Vec::<String>::new());
+        assert_eq!(
+            questioned(&format!("{eight} and")),
+            ["custoemr", "custoemrs"]
+        );
+        assert_eq!(
+            questioned("- Served custoemrs and claened kitchin floors"),
+            ["custoemrs", "claened", "kitchin"]
+        );
+        // As many small words of English as of another language is still English.
+        assert_eq!(
+            questioned("- Served custoemr at Casa de la Playa in town"),
+            ["custoemr"]
+        );
+        assert_eq!(
+            questioned("- Served custoemr at Casa de la Playa"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_number_of_lookups_is_limited() {
+        let cv = from_text("Ana Ruiz\n\nExperience\n- Served custoemr after kitchin work").unwrap();
+        let document = Document::new(&cv);
+        let item = &document.items[1];
+        let count = |mut left: usize| {
+            let mut slips = Slips::default();
+            words(item, &tokens(&item.text), &mut left, &mut slips);
+            (slips.unsure.len(), left)
+        };
+        assert_eq!((count(0), count(1), count(5)), ((0, 0), (1, 0), (2, 3)));
     }
 }
