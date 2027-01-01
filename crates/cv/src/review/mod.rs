@@ -21,8 +21,9 @@ const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and ea
 /// `this_year` is the year "present" stands for. The caller gives it, so that the same CV in
 /// the same year always gets the same review.
 ///
-/// `accepted_words` are words the person has said are right. The `check_words` finding leaves
-/// them out, whatever their capitals and accents. No other check looks at them.
+/// `accepted_words` are words the person has said are right. Their word is final: the `spelling`
+/// and `check_words` findings leave them out, whatever their capitals and accents. No other
+/// check looks at them.
 #[must_use]
 pub fn review(
     cv: &CvText,

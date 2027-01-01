@@ -920,28 +920,49 @@ fn an_accepted_word_is_silent_and_free_and_nothing_else_changes() {
     assert_eq!((asked(&all).len(), all.score), (0, before.score + 4));
     assert!(!codes(&all).contains("check_words"));
 
-    // Only whole words count, and a sure slip stays one even when it is in the list.
+    // Only whole words count.
     for part in [
         "kitch",
         "kitchins",
         "custoemr",
         "the kitchin",
         "",
-        "recieved",
+        "received",
     ] {
         assert_eq!(with(&[part]), before, "{part}");
     }
 }
 
+/// Some misspellings are somebody's name, and a person's word about their own CV is final.
 #[test]
-fn only_the_question_about_words_names_words() {
+fn a_person_can_overrule_a_certain_typo() {
+    let cv = with_job_points("- Recieved 80 guests a day\n- Did the managment of orders");
+    let with = |accepted: &[String]| jobhelm_cv::review(&cv, None, THIS_YEAR, accepted);
+    let words = |review: &CvReview| -> Vec<String> {
+        let finding = review
+            .findings
+            .iter()
+            .find(|finding| finding.code == "spelling");
+        finding.map_or_default(|finding| finding.words.clone())
+    };
+    let before = with(&[]);
+    assert_eq!(words(&before), ["Recieved", "managment"]);
+    let one = with(&["RECIEVED".to_owned()]);
+    assert_eq!(
+        (words(&one), one.score),
+        (vec!["managment".to_owned()], before.score + 3)
+    );
+    let both = with(&["recieved".to_owned(), "managment".to_owned()]);
+    assert!(!codes(&both).contains("spelling"));
+    assert_eq!(both.score, before.score + 8);
+}
+
+#[test]
+fn only_spelling_findings_name_words() {
     for (code, cv) in examples() {
         for finding in review(&cv, None).findings {
-            assert_eq!(
-                finding.words.is_empty(),
-                finding.code != "check_words",
-                "{code}"
-            );
+            let has_words = ["spelling", "check_words"].contains(&finding.code.as_str());
+            assert_eq!(!finding.words.is_empty(), has_words, "{code}");
         }
     }
 }
