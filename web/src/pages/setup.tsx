@@ -96,6 +96,7 @@ export function SetupPage() {
             {m.setup.skipAll}
           </Button>
         </div>
+        {index > 0 && <h1 className="sr-only">{m.setup.title}</h1>}
         {index === 0 && (
           <div className="mb-8">
             <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{m.setup.title}</h1>

@@ -441,7 +441,9 @@ export const m = {
     addAnyway: "Add anyway",
     leaveOut: "Leave it out",
     anywayLabel: (line: number, added: boolean) =>
-      added ? `Leave out line ${figure.format(line)}` : `Add line ${figure.format(line)} anyway`,
+      added
+        ? `Leave it out: line ${figure.format(line)}`
+        : `Add anyway: line ${figure.format(line)}`,
     next: (what: string) => `Next: ${what}`,
     notCsv:
       "JobHelm reads CSV files. Open this file in your spreadsheet program, save it as CSV, and choose that one.",
@@ -470,7 +472,8 @@ export const m = {
       skipped > 0
         ? `Ready. ${figure.format(added)} to add, ${figure.format(skipped)} left out.`
         : `Ready. ${figure.format(added)} to add.`,
-    add: (n: number) => `Add ${count(n, "application", "applications")}`,
+    add: (n: number) =>
+      n === 0 ? "Add applications" : `Add ${count(n, "application", "applications")}`,
     done: (n: number) => `Added ${count(n, "application", "applications")}`,
     duplicates: (n: number) => `${count(n, "was", "were")} there already.`,
     see: "See them",

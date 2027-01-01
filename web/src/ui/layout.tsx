@@ -97,7 +97,9 @@ export function EmptyState({
         <Icon name={icon} className="size-5" />
       </span>
       <p className="font-bold">{title}</p>
-      <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">{body}</p>
+      <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-balance text-muted-foreground">
+        {body}
+      </p>
       {children && <div className="mt-5 flex flex-wrap justify-center gap-3">{children}</div>}
     </div>
   );
