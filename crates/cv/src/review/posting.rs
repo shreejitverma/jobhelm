@@ -1,0 +1,757 @@
+//! Reading a job text: what it asks of the person, and how sure that is.
+//!
+//! A list with noise in it makes people doubt themselves, so a term has to earn its place.
+//! Known terms in the parts that describe the work are clear. Broad words, abbreviations, and
+//! phrases after words such as "experience with" are only possible. Everything about the
+//! employer, pay, benefits, and the law is left out.
+
+use super::posting_words::{
+    ASIDE, ASKING, BRANCHES, BROAD_CUES, CUES, ENDS, FIELDS, NOT_SKILLS, PARTS, Part, SKILL_NOUNS,
+    TEAMWORK, TOO_BROAD, VAGUE,
+};
+use crate::dictionary::is_common;
+use crate::model::{CvConfidence, CvImportance};
+use crate::terms::{self, FoundTerm, TermKind};
+use crate::words::{Token, fold, key, tokens};
+use std::collections::{HashMap, HashSet};
+
+/// Longest job text read; the rest is not looked at. Postings are far shorter.
+const MAX_JOB_BYTES: usize = 200_000;
+const MAX_TERMS: usize = 60;
+
+/// Something the job text asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Ask {
+    pub term: String,
+    /// The key under which the CV may have it.
+    pub key: String,
+    /// The entry in the shared list, when it is there.
+    pub known: Option<FoundTerm>,
+    pub importance: CvImportance,
+    pub confidence: CvConfidence,
+    /// How often the job text names it.
+    pub mentions: u32,
+    /// Terms with the same number are alternatives: "Java or C#".
+    pub choice: Option<usize>,
+}
+
+/// A line of the text, with what it is about.
+struct Line<'a> {
+    text: &'a str,
+    part: Part,
+    listed: bool,
+}
+
+/// What a job text asks for, in the order it does.
+pub(super) fn asks(job: &str) -> Vec<Ask> {
+    let mut end = job.len().min(MAX_JOB_BYTES);
+    while !job.is_char_boundary(end) {
+        end -= 1;
+    }
+    let lines = read_lines(&job[..end]);
+    let employers = employers(&lines);
+    let own_names = own_names(&lines);
+    let mut out: Vec<Ask> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut choices = 0;
+    for line in lines.iter().filter(|line| line.part != Part::Ignored) {
+        for sentence in sentences(line.text) {
+            let folded = fold(&sentence);
+            let about_else = ASIDE.iter().any(|aside| folded.contains(aside))
+                || line.part == Part::Opening && !ASKING.iter().any(|word| folded.contains(word));
+            if about_else {
+                continue;
+            }
+            let importance = importance(&folded, line.part);
+            let mut terms = sentence_terms(&sentence, importance, line.listed);
+            terms.retain(|term| {
+                let name = fold(&term.text);
+                // What the employer names while it talks about itself is its own, unless it is
+                // a skill that everyone knows.
+                !employers.contains(name.trim_end_matches("'s"))
+                    && (term.known.is_some() || !own_names.contains(&name))
+            });
+            terms.sort_by_key(|term| term.start);
+            let groups = choices_in(&sentence, &terms, &mut choices);
+            for (term, choice) in terms.into_iter().zip(groups) {
+                let id = term
+                    .known
+                    .map_or_else(|| key(&term.text), |known| format!("={}", known.form));
+                match index.get(&id) {
+                    Some(&at) => {
+                        let ask = &mut out[at];
+                        ask.importance = ask.importance.min(importance);
+                        ask.confidence = ask.confidence.min(term.confidence);
+                        ask.mentions = ask.mentions.saturating_add(1);
+                    }
+                    None if out.len() < MAX_TERMS => {
+                        index.insert(id, out.len());
+                        out.push(Ask {
+                            key: key(&term.text),
+                            term: term.text,
+                            known: term.known,
+                            importance,
+                            confidence: term.confidence,
+                            mentions: 1,
+                            choice,
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Gives every line its part. When the text has headings, what stands before the first is
+/// about the employer.
+fn read_lines(job: &str) -> Vec<Line<'_>> {
+    let mut part = Part::Opening;
+    let mut lines = Vec::new();
+    let mut bullet_alone = false;
+    for raw in job.lines() {
+        let raw = raw.trim();
+        let text = raw
+            .trim_start_matches([
+                '-', '*', '\u{2022}', '\u{b7}', '\u{25cf}', '\u{2013}', ' ', '#',
+            ])
+            .trim_end_matches(['*', '#', ' ']);
+        if text.is_empty() {
+            // Some boards put the bullet on a line of its own.
+            bullet_alone = !raw.is_empty() || bullet_alone && raw.is_empty();
+            continue;
+        }
+        let marked = raw.starts_with(['-', '\u{2022}', '\u{b7}', '\u{25cf}', '\u{2013}'])
+            || (raw.starts_with('*') && !raw.starts_with("**"));
+        let listed = marked || bullet_alone;
+        bullet_alone = false;
+        if !listed && let Some(named) = part_heading(text) {
+            part = named;
+            if text
+                .split_once(':')
+                .is_none_or(|(_, rest)| rest.trim().is_empty())
+            {
+                continue;
+            }
+        }
+        lines.push(Line { text, part, listed });
+    }
+    let has_parts = lines
+        .iter()
+        .any(|line| matches!(line.part, Part::Required | Part::Work | Part::Preferred));
+    for line in &mut lines {
+        if line.part == Part::Opening && !has_parts {
+            line.part = Part::Work;
+        }
+    }
+    lines
+}
+
+/// The part a heading line starts, if the line is a heading that tells.
+fn part_heading(line: &str) -> Option<Part> {
+    let label = line.split_once(':').map_or(line, |(label, _)| label).trim();
+    let words = label.split_whitespace().count();
+    // "We are looking for a cook who is:" leads a list, however long it is.
+    let leads_a_list = line.ends_with(':');
+    let label = if leads_a_list {
+        label.rsplit(['.', '!', '?']).next().unwrap_or(label).trim()
+    } else {
+        label
+    };
+    let words = if leads_a_list { words.min(10) } else { words };
+    if words > 10 || label.ends_with(['.', ',', ';']) {
+        return None;
+    }
+    let after = line.split_once(':').map(|(_, rest)| rest.trim());
+    let folded = fold(label);
+    let found = PARTS
+        .iter()
+        .find(|(_, names)| names.iter().any(|name| folded.contains(name)))
+        .map(|&(part, _)| part);
+    // "About Brightwell" is about an employer, and "About the role" was found above.
+    let about = folded.starts_with("about ") || folded.starts_with("who is ");
+    let found = found.or(about.then_some(Part::Ignored))?;
+    // "Experience with children" asks for something, and "Experience" is a heading.
+    let asks =
+        CUES.iter().any(|cue| folded.contains(cue)) && after.is_none_or(|rest| !rest.is_empty());
+    let starts_big = label.chars().next().is_some_and(|c| !c.is_lowercase());
+    // "MBA required" asks for something too.
+    let holds_terms = found != Part::Ignored
+        && after.is_none()
+        && terms::find(label).iter().any(|term| !term.broad);
+    (starts_big && !asks && !holds_terms).then_some(found)
+}
+
+/// Names the employer uses for itself and its products: "At Brightwell, we", "Brightwell is a".
+/// "Proficient at Excel" names no employer, so only the lines about the employer count, and the
+/// start of any other line.
+fn employers(lines: &[Line<'_>]) -> HashSet<String> {
+    const BEFORE: &[&str] = &["at", "about", "join", "joining", "why"];
+    const AFTER: &[&str] = &["is", "was", "has", "exists", "builds", "makes", "helps"];
+    let mut out = HashSet::new();
+    for line in lines {
+        let about_employer = matches!(line.part, Part::Opening | Part::Ignored);
+        let tokens = tokens(line.text);
+        let word = |token: &Token| &line.text[token.start..token.end];
+        for (index, pair) in tokens.windows(2).enumerate() {
+            let (first, second) = (word(&pair[0]), word(&pair[1]));
+            let together = line.text[pair[0].end..pair[1].start]
+                .chars()
+                .all(|c| c == ' ');
+            let introduced = (about_employer || index == 0)
+                && BEFORE.contains(&fold(first).as_str())
+                && second.starts_with(char::is_uppercase);
+            let described = about_employer
+                && index == 0
+                && first.starts_with(char::is_uppercase)
+                && AFTER.contains(&fold(second).as_str());
+            let name = match (together && introduced, described) {
+                (true, _) => fold(second),
+                (_, true) => fold(first),
+                _ => continue,
+            };
+            out.insert(name.strip_suffix("'s").unwrap_or(&name).to_owned());
+        }
+    }
+    out
+}
+
+/// Words with capitals in the lines about the employer, such as the names of its products.
+fn own_names(lines: &[Line<'_>]) -> HashSet<String> {
+    lines
+        .iter()
+        .filter(|line| matches!(line.part, Part::Opening | Part::Ignored))
+        .flat_map(|line| {
+            tokens(line.text)
+                .into_iter()
+                .map(|token| &line.text[token.start..token.end])
+                .filter(|word| word.starts_with(char::is_uppercase))
+                .map(fold)
+        })
+        .collect()
+}
+
+/// Cuts a line into sentences, and not inside "Node.js", "B.Sc.", or "e.g. Excel".
+fn sentences(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for piece in line.split_inclusive(['.', ';', '!', '?']) {
+        match out.last_mut() {
+            Some(last)
+                if last.ends_with('.')
+                    && (!piece.starts_with(' ')
+                        || piece.trim_start().starts_with(char::is_lowercase)
+                        || ["e.g.", "i.e.", "etc.", "U.S.", "inc.", "vs."]
+                            .iter()
+                            .any(|short| last.ends_with(short))) =>
+            {
+                last.push_str(piece);
+            }
+            _ => out.push(piece.to_owned()),
+        }
+    }
+    out
+}
+
+fn importance(folded: &str, part: Part) -> CvImportance {
+    let says = |words: &[&str]| words.iter().any(|word| folded.contains(word));
+    let bonus = says(&[
+        "preferred",
+        "a plus",
+        "desirable",
+        "nice to have",
+        "ideally",
+        "bonus",
+        "advantage",
+        "would be great",
+        "beneficial",
+        "not essential",
+        "not required",
+    ]);
+    if bonus || part == Part::Preferred {
+        CvImportance::Preferred
+    } else if part == Part::Required
+        || says(&[
+            "must ",
+            "required",
+            "essential",
+            "you have",
+            "you need",
+            "mandatory",
+        ])
+    {
+        CvImportance::Required
+    } else {
+        CvImportance::Mentioned
+    }
+}
+
+/// A term in a sentence.
+struct Term {
+    text: String,
+    known: Option<FoundTerm>,
+    confidence: CvConfidence,
+    start: usize,
+    end: usize,
+}
+
+/// Known terms, fields of study, then phrases after a cue, then abbreviations.
+fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec<Term> {
+    let asked = importance != CvImportance::Mentioned;
+    let folded = fold_same_length(sentence);
+    // "Work closely with Product Marketing and Payroll" names teams.
+    let teams = (!asked)
+        .then(|| TEAMWORK.iter().filter_map(|words| folded.find(words)).min())
+        .flatten()
+        .unwrap_or(sentence.len());
+    let mut out: Vec<Term> = terms::find(sentence)
+        .into_iter()
+        .filter(|term| term.start < teams)
+        // "Work with Product Management and Design", by the capitals.
+        .filter(|term| {
+            let named_team = term.kind == TermKind::Skill
+                && sentence[term.start..].starts_with(char::is_uppercase)
+                && sentence[term.start..term.end].contains(char::is_lowercase)
+                && folded[..term.start].contains("with ");
+            asked || !named_team
+        })
+        .filter(|term| !term.broad || asked && is_asked_for(&folded, term, listed))
+        .map(|term| Term {
+            text: sentence[term.start..term.end].to_owned(),
+            known: Some(term),
+            confidence: if term.broad {
+                CvConfidence::Possible
+            } else {
+                CvConfidence::Clear
+            },
+            start: term.start,
+            end: term.end,
+        })
+        .collect();
+    let tokens = tokens(sentence);
+    let mut add = |start: usize, end: usize, confidence: CvConfidence| {
+        let overlaps = out.iter().any(|term| start < term.end && term.start < end);
+        if !overlaps {
+            out.push(Term {
+                text: sentence[start..end].to_owned(),
+                known: None,
+                confidence,
+                start,
+                end,
+            });
+        }
+    };
+    for (start, end) in fields_of_study(sentence, &tokens) {
+        add(start, end, CvConfidence::Clear);
+    }
+    if !asked {
+        return out;
+    }
+    for (start, end) in phrases(sentence, &tokens, listed) {
+        add(start, end, CvConfidence::Possible);
+    }
+    for token in &tokens {
+        if is_abbreviation(sentence, token) {
+            add(token.start, token.end, CvConfidence::Possible);
+        }
+    }
+    out
+}
+
+/// Lower case, with every position kept.
+fn fold_same_length(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let small = c.to_lowercase().next().unwrap_or(c);
+            if small.len_utf8() == c.len_utf8() {
+                small
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// True when the words around a broad term make it something to have: "strong leadership
+/// skills", "experience in retail", or a short list item of its own.
+fn is_asked_for(folded: &str, term: &FoundTerm, listed: bool) -> bool {
+    let (before, after) = (&folded[..term.start], &folded[term.end..]);
+    let after = after.trim_start();
+    let is_named = [
+        "skill",
+        "experience",
+        "abilit",
+        "knowledge",
+        "background",
+        "expertise",
+        "proficien",
+        "certif",
+        "qualif",
+    ]
+    .iter()
+    .any(|word| after.starts_with(word));
+    // The cue may stand a few words back, in a list: "experience in sales, retail or hospitality".
+    let near: String = before
+        .chars()
+        .rev()
+        .take(70)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let is_cued = CUES.iter().chain(BROAD_CUES).any(|cue| {
+        near.rfind(cue).is_some_and(|at| {
+            let between = &near[at + cue.len()..];
+            between.split_whitespace().count() <= 7
+        })
+    });
+    let words = folded.split_whitespace().count();
+    is_named || is_cued || (listed && words <= 5) || words <= 3
+}
+
+/// "Degree in biology, chemistry or a related field".
+fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
+    let word =
+        |index: usize| fold(&sentence[tokens[index].start..tokens[index].end]).replace('.', "");
+    let before_engineering =
+        |index: usize| (index + 1..tokens.len()).any(|next| word(next) == "engineering");
+    let Some(degree) = (0..tokens.len()).find(|&index| {
+        let word = word(index);
+        [
+            "degree",
+            "degrees",
+            "bachelor's",
+            "bachelors",
+            "bachelor",
+            "master's",
+            "masters",
+            "phd",
+            "bs",
+            "ba",
+            "bsc",
+            "msc",
+            "ms",
+            "diploma",
+        ]
+        .contains(&word.as_str())
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut index = degree + 1;
+    // The list of fields ends where the sentence turns to experience.
+    while index < tokens.len()
+        && ![
+            "experience",
+            "years",
+            "with",
+            "plus",
+            "equivalent",
+            "combination",
+        ]
+        .contains(&word(index).as_str())
+    {
+        let longest = (index..tokens.len().min(index + 3)).rev().find(|&last| {
+            let phrase = fold(&sentence[tokens[index].start..tokens[last].end]);
+            FIELDS.contains(&phrase.as_str())
+                // "Electrical, Mechanical, or Computer Engineering"
+                || (before_engineering(last) && BRANCHES.contains(&phrase.as_str()))
+        });
+        if let Some(last) = longest {
+            out.push((tokens[index].start, tokens[last].end));
+            index = last;
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Capitals such as "JCAHO" or "HAZWOPER", when nothing says they are something else.
+fn is_abbreviation(sentence: &str, token: &Token) -> bool {
+    let word = &sentence[token.start..token.end];
+    let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+    let capitals = word.chars().filter(|c| c.is_uppercase()).count();
+    let shouting = sentence.chars().filter(|c| c.is_uppercase()).count() * 2
+        > sentence.chars().filter(|c| c.is_alphabetic()).count();
+    let plain = word
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '&');
+    (3..=8).contains(&word.len())
+        && plain
+        && letters >= 2
+        && capitals == letters
+        && !shouting
+        && !NOT_SKILLS.contains(&word)
+}
+
+/// The things named after a cue, such as "experience with crop insurance and grain storage",
+/// and short list items that are a name on their own.
+fn phrases(sentence: &str, tokens: &[Token], listed: bool) -> Vec<(usize, usize)> {
+    let folded: Vec<String> = tokens
+        .iter()
+        .map(|token| fold(&sentence[token.start..token.end]))
+        .collect();
+    let mut out = Vec::new();
+    for cue in CUES {
+        let words: Vec<&str> = cue.split(' ').collect();
+        for at in 0..folded.len().saturating_sub(words.len()) {
+            if folded[at..].iter().zip(&words).all(|(a, b)| a == b) {
+                named_after(sentence, tokens, &folded, at + words.len(), &mut out);
+            }
+        }
+    }
+    if listed && out.is_empty() && tokens.len() <= 4 {
+        named_after(sentence, tokens, &folded, 0, &mut out);
+    }
+    out
+}
+
+fn named_after(
+    sentence: &str,
+    tokens: &[Token],
+    folded: &[String],
+    from: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let mut first: Option<usize> = None;
+    let mut close = |first: &mut Option<usize>, last: usize| {
+        let Some(start) = first.take() else {
+            return;
+        };
+        let telling = |index: &usize| !VAGUE.contains(&folded[*index].as_str());
+        let (Some(start), Some(last)) =
+            ((start..=last).find(telling), (start..=last).rfind(telling))
+        else {
+            return;
+        };
+        if last - start < 4 && names_a_skill(&folded[start..=last]) {
+            out.push((tokens[start].start, tokens[last].end));
+        }
+    };
+    for index in from..tokens.len() {
+        let word = folded[index].as_str();
+        let gap = if index > from {
+            &sentence[tokens[index - 1].end..tokens[index].start]
+        } else {
+            ""
+        };
+        if gap.contains([',', '/', '(', ')', ':', '\u{2013}', '\u{2014}']) {
+            close(&mut first, index - 1);
+        }
+        let opens = index == from && matches!(word, "a" | "an" | "the" | "our" | "your");
+        if matches!(word, "and" | "or") {
+            close(&mut first, index.saturating_sub(1));
+        } else if ENDS.contains(&word) && !opens {
+            close(&mut first, index.saturating_sub(1));
+            return;
+        } else if !ENDS.contains(&word) && first.is_none() {
+            first = Some(index);
+        }
+    }
+    if let Some(last) = tokens.len().checked_sub(1) {
+        close(&mut first, last);
+    }
+}
+
+/// True for a phrase that ends in a skill, and for a single word that is rare enough to be one.
+fn names_a_skill(words: &[String]) -> bool {
+    let Some(last) = words.last() else {
+        return false;
+    };
+    if words.len() == 1 {
+        let rare = last.len() >= 6 && last.chars().all(char::is_alphabetic) && !is_common(last);
+        return (rare || SKILL_NOUNS.contains(&last.as_str()))
+            && !TOO_BROAD.contains(&last.as_str());
+    }
+    SKILL_NOUNS.contains(&last.as_str())
+}
+
+/// Gives the same number to terms that are alternatives: neighbours joined only by commas,
+/// slashes, and "or", as in "Java, Go or C#" and "biology, chemistry or a related field".
+fn choices_in(sentence: &str, terms: &[Term], count: &mut usize) -> Vec<Option<usize>> {
+    let mut out = vec![None; terms.len()];
+    let mut first = 0;
+    let mut says_or = false;
+    for index in 0..terms.len() {
+        let next = terms
+            .get(index + 1)
+            .map_or(sentence.len(), |term| term.start);
+        let after = fold(sentence.get(terms[index].end..next).unwrap_or_default());
+        let words: Vec<&str> = after
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let goes_on =
+            index + 1 < terms.len() && words.iter().all(|word| matches!(*word, "or" | "a" | "an"));
+        says_or |= if goes_on {
+            words.contains(&"or")
+        } else {
+            words.first() == Some(&"or")
+        };
+        if goes_on {
+            continue;
+        }
+        if says_or && index > first {
+            *count += 1;
+            out[first..=index].fill(Some(*count));
+        }
+        first = index + 1;
+        says_or = false;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(job: &str) -> Vec<(String, CvConfidence, CvImportance)> {
+        asks(job)
+            .into_iter()
+            .map(|ask| (ask.term, ask.confidence, ask.importance))
+            .collect()
+    }
+
+    fn terms(job: &str) -> Vec<String> {
+        listed(job).into_iter().map(|(term, _, _)| term).collect()
+    }
+
+    #[test]
+    fn importance_comes_from_headings_and_words() {
+        let found = listed(
+            "About the role\nYou will use Tableau.\nRequirements\nPython\nSQL is a plus\nNice to have\nRust, Kafka\nBenefits\nFirst aid courses and counselling\n",
+        );
+        let found: Vec<(&str, CvImportance)> = found
+            .iter()
+            .map(|(term, _, importance)| (term.as_str(), *importance))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Tableau", CvImportance::Mentioned),
+                ("Python", CvImportance::Required),
+                ("SQL", CvImportance::Preferred),
+                ("Rust", CvImportance::Preferred),
+                ("Kafka", CvImportance::Preferred),
+            ]
+        );
+    }
+
+    #[test]
+    fn times_places_benefits_and_the_law_are_not_asked_for() {
+        for line in [
+            "Able to work CET or EST hours",
+            "Based in Leeds, UK or NYC",
+            "Travel across EMEA",
+            "We offer dental insurance and a 401k",
+            "Our counselling service and first aid courses are open to all",
+            "Regardless of race, we welcome people who use sign language",
+            "You must be a U.S. person under export control rules",
+            "Experience with different types of power",
+            "Knowledge of our brand and senior leaders",
+            "Strong KPI and OKR focus",
+            "A DUI conviction rules you out",
+        ] {
+            let job = format!("Requirements\n- {line}\n");
+            let found = terms(&job);
+            let allowed = ["counselling", "first aid", "dental"];
+            assert!(
+                found.iter().all(|term| allowed.contains(&term.as_str())),
+                "{line}: {found:?}"
+            );
+        }
+        let after = "Requirements\n- Excel\nWhat we offer\n- First aid training\n- Payroll advances\nEqual opportunity\nWe use Workday to ask about disability.\n";
+        assert_eq!(terms(after), ["Excel"]);
+    }
+
+    #[test]
+    fn the_employer_and_its_products_are_not_skills() {
+        let job = "About Notion\nNotion is a place to write. Notion helps teams.\nRequirements\n- Experience with Notion and Figma\n- Proficient at Excel\n";
+        assert_eq!(terms(job), ["Figma", "Excel"]);
+        let job = "Requirements\n- Experience with Notion and Figma\n";
+        assert_eq!(terms(job), ["Notion", "Figma"]);
+    }
+
+    #[test]
+    fn the_opening_is_about_the_employer_unless_it_asks() {
+        let job = "Brightwell makes payroll and CRM software.\nExperience with Salesforce is a plus.\nDuties\n- Answer calls about bookkeeping\n";
+        assert_eq!(terms(job), ["Salesforce", "bookkeeping"]);
+        // A short text without headings is all there is.
+        assert_eq!(terms("Cook with HACCP knowledge wanted."), ["HACCP"]);
+    }
+
+    #[test]
+    fn teams_to_work_with_are_not_skills() {
+        let job = "Duties\n- Run payroll, and work closely with Product Marketing and Business Development\n";
+        assert_eq!(terms(job), ["payroll"]);
+        let job = "Duties\n- Work with Product Management and Design to build APIs in Python\n";
+        assert_eq!(terms(job), ["Python"]);
+    }
+
+    #[test]
+    fn broad_words_need_a_reason() {
+        for (line, count) in [
+            ("Strong leadership skills", 1),
+            (
+                "Keep senior leadership informed of progress each and every week",
+                0,
+            ),
+            ("Five years in retail or hospitality", 2),
+            (
+                "We change how people think about healthcare and insurance for good",
+                0,
+            ),
+            ("Mentoring", 1),
+            ("Experience in audit", 1),
+        ] {
+            let found = listed(&format!("Requirements\n- {line}\n"));
+            assert_eq!(found.len(), count, "{line}: {found:?}");
+            assert!(
+                found
+                    .iter()
+                    .all(|(_, confidence, _)| *confidence == CvConfidence::Possible)
+            );
+        }
+    }
+
+    #[test]
+    fn fields_of_study_follow_a_degree() {
+        assert_eq!(
+            terms("Requirements\n- B.S. in Electrical, Mechanical, or Computer Engineering\n"),
+            ["B.S", "Electrical", "Mechanical", "Computer Engineering"]
+        );
+        assert_eq!(
+            terms(
+                "Requirements\n- Degree in nursing or biology\n- Interest in history and physics\n"
+            ),
+            ["nursing", "biology"]
+        );
+    }
+
+    #[test]
+    fn unknown_abbreviations_are_only_possible() {
+        let found = listed(
+            "Requirements\n- Current HAZWOPER and JKLM training, or willing to start it ASAP\nDuties\n- File the QRST form\n",
+        );
+        let names: Vec<&str> = found.iter().map(|(term, _, _)| term.as_str()).collect();
+        assert_eq!(names, ["HAZWOPER", "JKLM"]);
+        assert!(
+            found
+                .iter()
+                .all(|(_, confidence, _)| *confidence == CvConfidence::Possible)
+        );
+    }
+
+    #[test]
+    fn a_bullet_on_its_own_line_marks_the_next() {
+        assert_eq!(
+            terms("Requirements\n-\nForklift licence\n\n-\nMentoring\n"),
+            ["Forklift licence", "Mentoring"]
+        );
+    }
+
+    #[test]
+    fn a_huge_job_text_is_cut_at_a_character() {
+        assert_eq!(asks(&"\u{e9}".repeat(MAX_JOB_BYTES)), []);
+    }
+}

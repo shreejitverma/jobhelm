@@ -7,8 +7,8 @@
 )]
 
 use jobhelm_cv::{
-    CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS, checks, from_text,
-    read,
+    CvConfidence, CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS,
+    checks, from_text, read,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -417,11 +417,17 @@ fn each_profession_is_compared_with_its_job() {
         (
             "teacher",
             vec!["Qualified Teacher Status", "Key Stage 2", "SEND"],
-            vec!["enhanced DBS"],
+            vec!["enhanced DBS check"],
         ),
         (
             "electrician",
-            vec!["18th Edition", "2391", "ECS", "driving licence", "EICR"],
+            vec![
+                "18th Edition",
+                "2391",
+                "ECS",
+                "Full driving licence",
+                "EICR",
+            ],
             vec!["PAT testing", "IPAF"],
         ),
         (
@@ -444,10 +450,12 @@ fn each_profession_is_compared_with_its_job() {
             );
         }
         for term in missing {
+            let mut listed = found.missing.iter().chain(&found.possible);
             assert!(
-                found.missing.iter().any(|other| other == term),
-                "{name}: {term} in {:?}",
-                found.missing
+                listed.any(|other| other == term),
+                "{name}: {term} in {:?} and {:?}",
+                found.missing,
+                found.possible
             );
         }
         // Benefits and alternatives are not asked of the person.
@@ -772,8 +780,14 @@ fn unsure_words_are_asked_about_and_sure_ones_are_not() {
 fn coverage_is_shown_without_a_push_to_reach_all() {
     let review = compared("nurse");
     let job = review.job.as_ref().unwrap();
-    let all = review.matched.len() + review.missing.len();
-    assert_eq!(job.coverage as usize, review.matched.len() * 100 / all);
+    // Only clear terms count.
+    let clear: Vec<_> = job
+        .keywords
+        .iter()
+        .filter(|keyword| keyword.confidence == CvConfidence::Clear)
+        .collect();
+    let shown = clear.iter().filter(|keyword| keyword.in_cv).count();
+    assert_eq!(job.coverage, u32::try_from(shown * 100 / clear.len()).ok());
     assert!(job.advice.contains("A third to a half is common"));
     assert!(job.advice.contains("If you do not have it, leave it out"));
     assert!(!codes(&review).contains("job_terms_missing"));
@@ -964,5 +978,141 @@ fn only_spelling_findings_name_words() {
             let has_words = ["spelling", "check_words"].contains(&finding.code.as_str());
             assert_eq!(!finding.words.is_empty(), has_words, "{code}");
         }
+    }
+}
+
+/// Each posting, with its clear and its possible terms.
+const POSTINGS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "accountant",
+        &[
+            "Bachelor's degree",
+            "accounting",
+            "finance",
+            "CPA",
+            "ACCA",
+            "GAAP",
+            "month-end close",
+            "Advanced Excel",
+            "NetSuite",
+        ],
+        &[],
+    ),
+    (
+        "carpenter",
+        &["CSCS card", "carpentry", "reading drawings"],
+        &[],
+    ),
+    (
+        "chef",
+        &[
+            "food hygiene certificate",
+            "fine dining",
+            "stock control",
+            "HACCP",
+        ],
+        &[],
+    ),
+    (
+        "driver",
+        &["HGV Class 2", "driver CPC", "Forklift licence"],
+        &[],
+    ),
+    (
+        "electrician",
+        &[
+            "NVQ",
+            "18th Edition",
+            "Full driving licence",
+            "power tools",
+            "EICR",
+            "fault finding",
+        ],
+        &[],
+    ),
+    (
+        "engineer",
+        &[
+            "Python",
+            "Go",
+            "Rust",
+            "PostgreSQL",
+            "Kafka",
+            "Kubernetes",
+            "Terraform",
+        ],
+        &[],
+    ),
+    (
+        "lawyer",
+        &[
+            "Juris Doctor",
+            "licence to practise law",
+            "litigation",
+            "contract drafting",
+        ],
+        &[],
+    ),
+    (
+        "nurse",
+        &[
+            "Registered nurse",
+            "NMC pin",
+            "wound care",
+            "IV therapy",
+            "electronic patient records",
+            "Immediate Life Support",
+        ],
+        &[],
+    ),
+    (
+        "scientist",
+        &[
+            "BSc",
+            "biology",
+            "chemistry",
+            "flow cytometry",
+            "R",
+            "PCR",
+            "cell culture",
+        ],
+        &[],
+    ),
+    ("shop", &["customer service", "cash handling"], &["retail"]),
+    (
+        "teacher",
+        &[
+            "Qualified Teacher Status",
+            "phonics",
+            "behaviour management",
+            "Key Stage 2",
+            "SEN",
+            "Spanish",
+        ],
+        &[],
+    ),
+    (
+        "welder",
+        &[
+            "MIG",
+            "TIG welding",
+            "read blueprints",
+            "OSHA 10",
+            "OSHA 30",
+        ],
+        &["aluminium fabrication"],
+    ),
+];
+
+/// Short invented postings with the kinds of noise that real ones have: time zones, places,
+/// benefits, slogans, the employer's own products, other teams, and the law.
+#[test]
+fn postings_from_many_professions_give_only_what_they_ask_for() {
+    for (name, clear, possible) in POSTINGS {
+        let job =
+            std::fs::read_to_string(fixtures("postings").join(format!("{name}.txt"))).unwrap();
+        let review = review(&from_text("Ana Ruiz\nzzzz").unwrap(), Some(&job));
+        assert_eq!(review.missing, *clear, "{name}");
+        assert_eq!(review.possible, *possible, "{name}");
     }
 }

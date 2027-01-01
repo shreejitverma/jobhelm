@@ -97,7 +97,7 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
     let source = sources.join("\n");
     let mut found: Vec<(usize, FactKind, String)> = Vec::new();
 
-    let known: HashSet<&str> = terms::find(&source).iter().map(|term| term.name).collect();
+    let known = terms::find(&source);
     let source_words = words(&source);
     let source_set: HashSet<String> = source_words
         .iter()
@@ -107,10 +107,10 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
     for term in terms::find(&text) {
         covered.push((term.start, term.end));
         let written = &text[term.start..term.end];
-        let literal = words(written)
-            .iter()
-            .all(|word| source_set.contains(&word.folded));
-        if !known.contains(term.name) && !literal {
+        // A needless warning costs a look, and a missed one can cost the job, so a claim that
+        // says more than the source is not let through.
+        let is_supported = known.iter().any(|other| other.shows(&term));
+        if !is_supported && !is_quoted(written, &source) {
             let kind = match term.kind {
                 TermKind::Qualification => FactKind::Qualification,
                 TermKind::Tool => FactKind::Tool,
@@ -177,6 +177,18 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
             text,
         })
         .collect()
+}
+
+/// True when the source has the same words in a row, in any letter case.
+fn is_quoted(written: &str, source: &str) -> bool {
+    let (written, source) = (written.to_lowercase(), source.to_lowercase());
+    // `R` is not in `R&D`, nor `C` in `C++`.
+    let joins = |c: char| c.is_alphanumeric() || "&+#".contains(c);
+    source.match_indices(&written).any(|(at, _)| {
+        let before = source[..at].chars().next_back();
+        let after = source[at + written.len()..].chars().next();
+        !before.is_some_and(joins) && !after.is_some_and(joins)
+    })
 }
 
 /// Blanks out `[placeholders]`, which the user fills in, and keeps every position.
@@ -360,6 +372,93 @@ mod tests {
         ] {
             assert_eq!(found(text), [(kind, words.to_owned())], "{text}");
         }
+    }
+
+    #[test]
+    fn another_qualification_is_flagged_although_it_is_of_the_same_kind() {
+        for (cv, text, words) in [
+            ("MSc Finance", "Holds an MBA", "MBA"),
+            ("BA History", "Has a BSc", "BSc"),
+            ("BEng Civil Engineering", "Has an LLB", "LLB"),
+            ("bachelor's degree in law", "Has an LLB", "LLB"),
+            ("CELTA, 2019", "Has a DELTA", "DELTA"),
+            ("HGV Class 2 driver", "HGV Class 1 driver", "HGV Class 1"),
+            ("OSHA 10 card, team of 30", "Has an OSHA 30 card", "OSHA 30"),
+            (
+                "Drove a forklift",
+                "Has a forklift licence",
+                "forklift licence",
+            ),
+            ("MIG welding", "TIG welding", "TIG welding"),
+            ("British Sign Language (BSL)", "Uses ASL", "ASL"),
+            ("Led R&D in C++", "Programs in R", "R"),
+        ] {
+            let found: Vec<String> = check_facts(text, &[cv])
+                .into_iter()
+                .map(|warning| warning.text)
+                .collect();
+            assert_eq!(found, [words], "{cv}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_same_qualification_in_other_words_is_not_flagged() {
+        for (cv, text) in [
+            ("B.Sc. Nursing", "Has a BSc in nursing"),
+            ("BSc Nursing", "Has a bachelor's degree in nursing"),
+            ("MBA", "Has a master's degree"),
+            ("HGV Class 2", "Has an HGV licence"),
+            ("OSHA 10 card", "Has an OSHA 10 card"),
+            ("OSHA 10 card", "Trained in OSHA rules"),
+            ("bsc nursing", "Has a BSc"),
+            ("TIG welding", "Welding and TIG"),
+            ("K8s and Postgres", "Kubernetes and PostgreSQL"),
+            ("Mentored juniors", "Mentoring juniors"),
+        ] {
+            assert_eq!(check_facts(text, &[cv]), [], "{cv}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_narrower_claim_is_flagged_and_a_broader_one_is_not() {
+        for (general, narrower) in [
+            ("Ruby scripts", "Ruby on Rails scripts"),
+            ("machining", "CNC machining"),
+            ("cannulation", "IV cannulation"),
+            ("troubleshooting", "electrical fault finding"),
+            ("forecasting", "financial forecasting"),
+            (".NET", "ASP.NET"),
+            ("welding", "TIG welding"),
+            ("sign language", "BSL"),
+            ("HTML", "HTML5"),
+            ("audit", "internal audit"),
+            ("compliance", "regulatory compliance"),
+            ("food safety", "HACCP"),
+            ("counted stock in GIS", "counted stock in ArcGIS"),
+        ] {
+            assert_eq!(
+                check_facts(narrower, &[general]).len(),
+                1,
+                "{general} to {narrower}"
+            );
+            assert_eq!(
+                check_facts(general, &[narrower]),
+                [],
+                "{narrower} to {general}"
+            );
+        }
+        // Neither says the other.
+        for (one, other) in [
+            ("network security", "cyber security"),
+            ("fraud prevention", "fraud detection"),
+            ("prepared content", "content marketing"),
+        ] {
+            assert_eq!(check_facts(other, &[one]).len(), 1, "{one} to {other}");
+        }
+        assert_eq!(
+            check_facts("network security", &["cyber security"]).len(),
+            1
+        );
     }
 
     #[test]

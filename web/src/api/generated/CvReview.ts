@@ -24,9 +24,14 @@ findings: Array<CvFinding>,
  */
 matched: Array<string>, 
 /**
- * Terms of the job text that the CV does not have, most stressed first.
+ * Clear terms of the job text that the CV does not have, most stressed first.
  */
 missing: Array<string>, 
+/**
+ * Terms the job text may ask for and the CV does not have. JobHelm is not sure of these, so
+ * show them as a question, and not as something missing.
+ */
+possible: Array<string>, 
 /**
  * More about those terms, when a job text was given.
  */

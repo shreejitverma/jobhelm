@@ -5,9 +5,13 @@ mod dates;
 mod document;
 mod job;
 mod patterns;
+mod posting;
+mod posting_words;
 mod spelling;
 
-use crate::model::{CvFinding, CvGroup, CvGroupScore, CvPlace, CvReview, CvText};
+use crate::model::{
+    CvConfidence, CvFinding, CvGroup, CvGroupScore, CvKeyword, CvPlace, CvReview, CvText,
+};
 pub use checks::{Check, Evidence, checks};
 use document::Document;
 
@@ -41,20 +45,24 @@ pub fn review(
             comparison
         });
     let (groups, findings) = score(found);
-    let terms = |in_cv: bool| -> Vec<String> {
+    let terms = |wanted: &dyn Fn(&CvKeyword) -> bool| -> Vec<String> {
         job.iter()
             .flat_map(|job| &job.keywords)
-            .filter(|keyword| keyword.in_cv == in_cv)
+            .filter(|keyword| wanted(keyword))
             .map(|keyword| keyword.term.clone())
             .collect()
     };
-    let (matched, missing) = (terms(true), terms(false));
+    let is_clear = |keyword: &CvKeyword| keyword.confidence == CvConfidence::Clear;
+    let matched = terms(&|keyword| keyword.in_cv);
+    let missing = terms(&|keyword| !keyword.in_cv && is_clear(keyword));
+    let possible = terms(&|keyword| !keyword.in_cv && !is_clear(keyword));
     CvReview {
         score: groups.iter().map(|group| group.earned).sum(),
         groups,
         findings,
         matched,
         missing,
+        possible,
         job,
         note: NOTE.to_owned(),
     }

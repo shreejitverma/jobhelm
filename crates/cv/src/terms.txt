@@ -1,262 +1,279 @@
 # Skills, tools, and qualifications, with the other ways people write them.
-# kind | name | other spellings
-#   q qualification or licence, s skill, t tool
-#   = before a spelling: only with exactly these capitals
+#
+# kind | general name, same thing, same thing | narrower thing, its other spelling | ...
+#
+#   kind   q qualification or licence, s skill, t tool
+#          ~ after the kind: the general name is a broad word, which names a skill only in some places
+#   ,      two ways to write the same thing: each stands for the other
+#   |      a narrower thing: it shows the general one, and nothing but itself shows it.
+#          MIG welding shows welding. Welding does not show MIG, and neither does TIG.
+#   =      only with exactly these capitals
+#
+# When in doubt, use a bar or a line of its own. A comma claims that someone who has one has the other.
 # Plurals, hyphens, spaces, and accents are handled by the code, so they are not listed.
 
 # Education
-q|bachelor's degree|bachelors|bachelor degree|bachelor of science|bachelor of arts|bachelor of engineering|bachelor of nursing|=BSc|=BA|=B.A|=BS|=B.S|=BEng|=BASc|=BCom|=BBA|=LLB|=BSN|=BEd|undergraduate degree|honours degree
-q|master's degree|masters degree|master degree|master of science|master of arts|=MSc|=MEng|=MBA|=MPhil|=MSN|=MEd|=MPH|=MSW
-q|doctorate|=PhD|doctoral degree|=DPhil|doctor of philosophy
-q|high school diploma|=GED|high school certificate
-q|GCSEs|=GCSE
-q|A levels|=A-levels|=A-level
+q|bachelor's degree, bachelors, bachelor degree, undergraduate degree|=BSc, =BS, =B.S, bachelor of science|=BA, =B.A, bachelor of arts|=BEng, =BASc, bachelor of engineering|=BSN, bachelor of nursing, bachelor of science in nursing|=BCom, bachelor of commerce|=BBA, bachelor of business administration|=LLB|=BEd, bachelor of education|honours degree
+q|master's degree, masters degree, master degree|=MSc, =M.S, master of science|=MA degree, =M.A, master of arts|=MEng, master of engineering|=MBA, =M.B.A, master of business administration|=MPhil|=MSN|=MEd, =M.Ed, master of education|=MPH, master of public health|=MSW, master of social work
+q|doctorate, doctoral degree|=PhD, =DPhil, doctor of philosophy
+q|high school diploma, high school certificate
+q|GED, =GED, general educational development
+q|GCSEs, =GCSE
+q|A levels, =A-levels, =A-level
 q|apprenticeship|completed apprenticeship
-q|NVQ|=NVQ
-q|BTEC|=BTEC
-q|City and Guilds|city & guilds
+q|NVQ, =NVQ
+q|BTEC, =BTEC
+q|City and Guilds, city & guilds
 
 # Driving and transport
-q|driving licence|driver's licence|driver's license|driver license|driver licence|driving license|full uk licence
-q|HGV licence|=HGV|=LGV|lgv licence|hgv license|=Class 1|=Class 2
-q|CDL|=CDL|commercial driver's license|commercial driving licence
-q|CPC|=CPC|driver cpc
-q|forklift licence|forklift license|forklift certificate|forklift certification|forklift|fork lift truck|=FLT
+q|driving licence, driver's licence, driver's license, driver license, driver licence, driving license|full driving licence, full driving license|full uk licence, full uk driving licence
+q|HGV licence, =HGV, =LGV, lgv licence, hgv license|=Class 1, hgv class 1, class 1 licence|=Class 2, hgv class 2, class 2 licence
+q|CDL, =CDL, commercial driver's license, commercial driving licence|class a cdl, cdl class a|class b cdl, cdl class b
+q|CPC, =CPC|driver cpc
+q|forklift licence, forklift license, forklift certificate, forklift certification, =FLT licence
+s|forklift operation, forklift, fork lift truck, =FLT
 s|route planning
-s|vehicle checks|vehicle inspection
+s~|vehicle checks, vehicle inspection
 
 # Health and care
-q|registered nurse|=RN|=RGN|registered general nurse
-q|NMC registration|=NMC|nmc pin|nmc registered
-q|nursing licence|nursing license|rn license|rn licence
-q|licensed practical nurse|=LPN|=LVN
-q|certified nursing assistant|=CNA
-q|HCPC registration|=HCPC|hcpc registered
-q|GMC registration|=GMC
+q|registered nurse, =RN|=RGN, registered general nurse
+q|NMC registration, =NMC, nmc pin, nmc registered
+q|nursing licence, nursing license|rn license, rn licence
+q|licensed practical nurse, =LPN, =LVN
+q|certified nursing assistant, =CNA
+q|HCPC registration, =HCPC, hcpc registered
+q|GMC registration, =GMC
 q|Care Certificate
-q|basic life support|=BLS
-q|immediate life support|=ILS
-q|advanced life support|advanced cardiac life support|=ALS|=ACLS
-q|paediatric life support|pediatric advanced life support|=PALS
-q|CPR|=CPR|cardiopulmonary resuscitation
-q|first aid|first aider|first aid at work
-s|wound care|wound management|wound dressing
+q|basic life support, =BLS
+q|immediate life support, =ILS
+q|advanced life support, =ALS|advanced cardiac life support, =ACLS
+q|paediatric life support, pediatric life support|paediatric advanced life support, pediatric advanced life support, =PALS
+q|CPR, =CPR, cardiopulmonary resuscitation
+q|first aid, first aider|first aid at work|paediatric first aid, pediatric first aid
+s|wound care, wound management|wound dressing
 s|cannulation|iv cannulation
-s|venepuncture|phlebotomy|venipuncture|blood draw|taking blood
-s|intravenous therapy|=IV|intravenous|iv therapy|intravenous medication
-s|medication administration|administering medication|administer medication|medicines management|giving medication|administering medicines
-s|triage
-s|patient care|care of patients
-s|patient assessment|assessing patients
+s|phlebotomy, blood draw, taking blood|venepuncture, venipuncture
+s|intravenous, =IV|intravenous therapy, iv therapy, iv fluids, intravenous fluids, intravenous medication, iv medication
+s|medication administration, administering medication, administer medication, giving medication, administering medicines
+s|medicines management
+s~|triage
+s|patient care, care of patients
+s|patient assessment, assessing patients
 s|patient education
-s|care planning|care plan
-s|personal care
-s|palliative care|end of life care
-s|intensive care|critical care|=ICU|=ITU
-s|emergency department|emergency care|=ED|=ER|accident and emergency|=A&E
-s|acute care|acute medicine|acute medical
-s|infection control|infection prevention
-s|moving and handling|manual handling|patient handling
-s|dementia care|dementia
+s|care planning, care plan
+s~|personal care
+s|palliative care, end of life care
+s|intensive care, critical care, =ICU, =ITU
+s|emergency department, emergency care, =ED, =ER, accident and emergency, =A&E
+s|acute care|acute medicine, acute medical
+s|infection control, infection prevention
+s|moving and handling, manual handling|patient handling
+s|dementia|dementia care
 s|mental health
-s|learning disabilities|learning disability
-s|vital signs|patient observations
-s|early warning scores|=NEWS2|=NEWS
+s|learning disabilities, learning disability
+s|vital signs, patient observations
+s|early warning scores, =NEWS2, =NEWS
 s|discharge planning
-s|catheterisation|catheterization|catheter care
-s|physiotherapy|physical therapy
+s|catheterisation, catheterization|catheter care
+s|physiotherapy, physical therapy
 s|occupational therapy
-s|counselling|counseling
+s|counselling, counseling
 s|safeguarding|child protection
-t|electronic patient records|electronic health record|electronic medical record|electronic patient record|=EHR|=EMR|=EPR
-t|Epic|=Epic
-t|Cerner|cerner
-t|SystmOne|systmone
-t|EMIS|=EMIS
-s|HIPAA|=HIPAA
-s|dental nursing|dental assisting
-s|pharmacy dispensing|dispensing
+t|electronic patient records, electronic health record, electronic medical record, electronic patient record, =EHR, =EMR, =EPR
+t|Epic, =Epic
+t|Cerner, cerner
+t|SystmOne, systmone
+t|EMIS, =EMIS
+s|HIPAA, =HIPAA
+s|dental nursing
+s|dental assisting
+s|dispensing|pharmacy dispensing
 
 # Teaching and childcare
-q|qualified teacher status|=QTS
-q|PGCE|=PGCE
-q|teaching licence|teaching license|teaching certificate|teaching credential|teacher certification|state teaching certification
-q|TEFL|=TEFL|=CELTA|=TESOL|=DELTA
-q|DBS check|=DBS|enhanced dbs|dbs certificate|criminal record check|background check
-q|early years qualification|early years educator
-s|early years|=EYFS|early years foundation stage
-s|key stage 1|=KS1
-s|key stage 2|=KS2
-s|key stage 3|=KS3
-s|key stage 4|=KS4
-s|special educational needs|=SEN|=SEND|special education|special needs|=SENCO
-s|behaviour management|behavior management|classroom management
-s|lesson planning|lesson plan|planning lessons
+q|qualified teacher status, =QTS
+q|PGCE, =PGCE
+q|teaching licence, teaching license, teaching certificate, teaching credential, teacher certification|state teaching certification
+q|TEFL, =TEFL|=TESOL|=CELTA|=DELTA
+q|DBS check, =DBS, dbs certificate, criminal record check|enhanced dbs, enhanced dbs check
+q|early years qualification
+s|early years|=EYFS, early years foundation stage
+s|key stage 1, =KS1
+s|key stage 2, =KS2
+s|key stage 3, =KS3
+s|key stage 4, =KS4
+s|special educational needs, =SEN, =SEND, special education, special needs
+q|SENCO, =SENCO
+s|behaviour management, behavior management|classroom management
+s|lesson planning, lesson plan, planning lessons
 s|phonics
-s|differentiation|differentiated instruction
-s|curriculum development|curriculum design|curriculum planning
-s|individual education plans|individualized education program|=IEP
-s|student assessment|pupil assessment|formative assessment
+s~|differentiation, differentiated instruction
+s|curriculum development, curriculum design, curriculum planning
+s|individual education plans, individualized education program, =IEP
+s|student assessment, pupil assessment|formative assessment
 s|tutoring
-s|childcare|child care
+s|childcare, child care
 t|Google Classroom
-t|Moodle|moodle
+t|Moodle, moodle
 
 # Trades, construction, and manufacturing
-q|18th Edition|18th edition wiring regulations|=BS 7671|=BS7671
-q|inspection and testing qualification|=2391|=C&G 2391
-q|CSCS card|=CSCS
-q|ECS card|=ECS|ecs gold card
-q|IPAF|=IPAF
-q|PASMA|=PASMA
-q|Gas Safe|gas safe registered|gas safe registration
-q|electrician's licence|journeyman electrician|journeyman license|electrical license|electrical licence
-q|OSHA certification|=OSHA|=OSHA 10|=OSHA 30
-q|IOSH|=IOSH|iosh managing safely
-q|NEBOSH|=NEBOSH
-q|F-gas|f gas certification
-q|SMSTS|=SMSTS
-q|SSSTS|=SSSTS
-s|electrical installation|electrical installations
-s|EICR|=EICR|electrical installation condition report
-s|testing and inspection|inspection and testing|inspect and test
-s|fault finding|fault diagnosis|troubleshooting|electrical fault finding
+q|18th Edition, 18th edition wiring regulations, =BS 7671, =BS7671
+q|inspection and testing qualification, =2391, =C&G 2391
+q|CSCS card, =CSCS
+q|ECS card, =ECS|ecs gold card
+q|IPAF, =IPAF
+q|PASMA, =PASMA
+q|Gas Safe, gas safe registered, gas safe registration
+q|electrician's licence, electrical license, electrical licence, electrician's license|journeyman electrician, journeyman license, journeyman licence, journeyman card|master electrician, master electrician license
+q|OSHA certification, =OSHA|=OSHA 10, osha 10 hour|=OSHA 30, osha 30 hour
+q|IOSH, =IOSH|iosh managing safely
+q|NEBOSH, =NEBOSH
+q|F-gas, f gas certification
+q|SMSTS, =SMSTS
+q|SSSTS, =SSSTS
+s|electrical installation, electrical installations
+s|EICR, =EICR, electrical installation condition report
+s|testing and inspection, inspection and testing, inspect and test
+s|fault finding, fault diagnosis, troubleshooting|electrical fault finding, electrical troubleshooting|mechanical troubleshooting
 s|first fix
 s|second fix
-s|three-phase|3 phase
-s|EV chargers|ev charger installation|electric vehicle charger
-s|PAT testing|portable appliance testing
+s|three-phase, 3 phase
+s|EV chargers, electric vehicle charger|ev charger installation
+s|PAT testing, portable appliance testing
 s|conduit|conduit bending
-s|solar installation|solar panels|solar pv
-s|reading drawings|blueprint reading|reading blueprints|read blueprints|technical drawings|engineering drawings
+s|solar PV, solar panels|solar installation, solar panel installation
+s|technical drawings, engineering drawings|reading drawings, blueprint reading, reading blueprints, read blueprints
 s|plumbing
 s|carpentry
 s|joinery
 s|bricklaying
 s|plastering
 s|tiling
-s|painting and decorating
+s~|painting and decorating
 s|roofing
-s|welding|=MIG|=TIG|mig welding|tig welding
-s|machining|=CNC|cnc machining|cnc machine
+s|welding|=MIG, mig welding, gas metal arc welding, =GMAW|=TIG, tig welding, gas tungsten arc welding, =GTAW|stick welding, =SMAW|robotic welding|aluminium welding, aluminum welding
+s~|machining|=CNC, cnc machining, cnc machine|CNC programming|CNC milling|cnc turning
 s|soldering
 s|scaffolding
 s|working at height
 s|risk assessment
-s|health and safety|workplace safety|=HSE|=EHS
-s|preventive maintenance|planned preventative maintenance|preventative maintenance|=PPM
-s|building maintenance|facilities maintenance
-s|HVAC|=HVAC|heating and ventilation
-s|quality control|quality inspection|=QC
-s|quality assurance|=QA
-s|lean manufacturing|=Lean
-s|Six Sigma|six sigma
-s|5S|=5S
-s|assembly|assembly line
-t|PLC programming|=PLC|=PLCs
-t|AutoCAD|autocad
-t|SolidWorks|solidworks
-t|Revit|revit
-t|CAD|=CAD|computer aided design
-t|BIM|=BIM|building information modelling
+s|health and safety, workplace safety, =HSE, =EHS
+s|preventive maintenance, planned preventative maintenance, preventative maintenance, =PPM
+s|building maintenance, facilities maintenance
+s|HVAC, =HVAC, heating and ventilation
+s~|quality control, =QC|quality inspection
+s~|quality assurance, =QA
+s~|lean manufacturing, =Lean
+q|Six Sigma|lean six sigma|green belt, six sigma green belt, lean six sigma green belt|black belt, six sigma black belt, lean six sigma black belt
+s|5S, =5S
+s~|assembly|assembly line|mechanical assembly|electronic assembly, electronics assembly
+t|PLC programming, =PLC, =PLCs
+t|AutoCAD, autocad
+t|SolidWorks, solidworks
+t|Revit, revit
+t|CAD, =CAD, computer aided design
+t|BIM, =BIM, building information modelling
 
 # Warehouse, retail, hospitality, cleaning, and security
-q|food hygiene certificate|food hygiene|food handler certificate|food handlers card|food safety certificate|=ServSafe|food handler
-q|personal licence|alcohol licence|alcohol server certification
-q|SIA licence|=SIA|sia door supervisor
-s|food safety|=HACCP
-s|food preparation|food prep
-s|allergen awareness|allergens
-s|barista|espresso
-s|bartending|cocktails
-s|waiting tables|table service|food service
+q|food hygiene certificate, food handler certificate, food handlers card, food safety certificate|=ServSafe
+q|personal licence, alcohol licence
+q|alcohol server certification
+q|SIA licence, =SIA|sia door supervisor
+s|food safety, food hygiene|=HACCP
+s|food preparation, food prep
+s|allergen awareness, allergens
+s|barista
+s|bartending|cocktails, cocktail making
+s|food service|waiting tables, table service
 s|housekeeping
-s|event planning|event management|events management
-s|customer service|customer care|client service|guest service
-s|cash handling|handling cash|till operation|operating a till
-s|point of sale|=POS|=EPOS
-s|visual merchandising|merchandising
-s|stock control|stock management|inventory management|inventory control|stock taking
-s|order picking|picking and packing|pick and pack
-s|goods in|receiving goods|shipping and receiving
-s|upselling|up selling
+s|event planning, event management, events management
+s|customer service, customer care, client service, guest service
+s|cash handling, handling cash, till operation, operating a till
+s|point of sale, =POS, =EPOS
+s~|merchandising|visual merchandising
+s|stock control, stock management, inventory management, inventory control|stock taking
+s|order picking, picking and packing, pick and pack
+s|goods in, receiving goods, shipping and receiving
+s|upselling, up selling
 s|deep cleaning
-s|COSHH|=COSHH
-s|CCTV|=CCTV
+s|COSHH, =COSHH
+s|CCTV, =CCTV
 s|conflict resolution|de-escalation
-s|hair colouring|hair coloring
-s|floristry|floral design
+s|hair colouring, hair coloring
+s|floristry, floral design
 s|gardening|horticulture
 s|landscaping
 
 # Office, finance, legal, and people
-q|ACCA|=ACCA
-q|CIMA|=CIMA
-q|CPA|=CPA|certified public accountant
-q|CFA|=CFA|chartered financial analyst
-q|AAT|=AAT
-q|CIPD|=CIPD
-q|SHRM|=SHRM|=SHRM-CP
-q|PMP|=PMP|project management professional
-q|PRINCE2|=PRINCE2|prince2 practitioner
-q|paralegal certificate|=CILEX
-q|bar admission|admitted to the bar
-t|Microsoft Office|ms office|office 365|microsoft 365
-t|Excel|=Excel|ms excel|microsoft excel|=EXCEL
-t|Microsoft Word|=Word|ms word
-t|PowerPoint|powerpoint
-t|Outlook|=Outlook|microsoft outlook
-t|Google Workspace|google docs|google sheets|g suite
-t|Microsoft Access|ms access
-t|SAP|=SAP
-t|Oracle|=Oracle
-t|Sage|=Sage
-t|Xero|xero
-t|QuickBooks|quickbooks
-t|Workday|=Workday
-t|Salesforce|salesforce
-t|HubSpot|hubspot
-t|Zendesk|zendesk
-t|CRM|=CRM|customer relationship management
-t|ERP|=ERP
-s|pivot tables|pivot table
+q|ACCA, =ACCA
+q|CIMA, =CIMA
+q|CPA, =CPA, certified public accountant
+q|CFA, =CFA, chartered financial analyst
+q|AAT, =AAT
+q|CIPD, =CIPD
+q|SHRM, =SHRM|=SHRM-CP|=SHRM-SCP
+q|PMP, =PMP, project management professional
+q|PRINCE2, =PRINCE2|prince2 foundation|prince2 practitioner
+q|paralegal certificate
+q|CILEX, =CILEX
+q|bar admission, admitted to the bar
+t|Microsoft Office, ms office, microsoft office suite|office 365, microsoft 365
+t|Excel, =Excel, ms excel, microsoft excel, =EXCEL|advanced excel|excel macros, =VBA
+t|Microsoft Word, =Word, ms word
+t|PowerPoint, powerpoint
+t|Outlook, =Outlook, microsoft outlook
+t|Google Workspace, g suite|google docs|google sheets
+t|Microsoft Access, ms access
+t|SAP, =SAP
+t|Oracle, =Oracle
+t|Sage, =Sage
+t|Xero, xero
+t|QuickBooks, quickbooks
+t|Workday, =Workday
+t|Salesforce, salesforce
+t|HubSpot, hubspot
+t|Zendesk, zendesk
+t|CRM, =CRM, customer relationship management
+t|ERP, =ERP
+s|pivot tables, pivot table
 s|data entry
-s|typing
-s|diary management|calendar management
-s|minute taking|taking minutes
-s|reception|front desk
+s~|typing
+s|diary management, calendar management
+s|minute taking, taking minutes
+s~|reception, front desk
 s|bookkeeping
-s|accounts payable|purchase ledger|=AP
-s|accounts receivable|sales ledger|=AR
-s|bank reconciliation|reconciliations|account reconciliation
+s|accounts payable, purchase ledger, =AP
+s|accounts receivable, sales ledger, =AR
+s|reconciliations, account reconciliation|bank reconciliation
 s|payroll
-s|budgeting|budget management|managing budgets
-s|forecasting|financial forecasting
+s~|budgeting|budget management, managing budgets
+s~|forecasting|financial forecasting|budget forecasting|sales forecasting|cash flow forecasting, cash forecasting|demand forecasting
 s|financial reporting
-s|financial modelling|financial modeling
-s|auditing|audit
-s|tax returns|tax preparation|=VAT
+s|financial modelling, financial modeling
+s~|auditing, audit|internal audit, internal auditing|external audit
+s|tax returns, tax preparation
+s|VAT, =VAT, vat returns
 s|management accounts
-s|=IFRS|ifrs
-s|=GAAP|gaap
-s|invoicing
-s|procurement|purchasing
-s|contract management|contract negotiation
-s|negotiation
-s|compliance|regulatory compliance
-s|=GDPR|gdpr|data protection
-s|recruitment|talent acquisition|recruiting
-s|onboarding
+s|=IFRS, ifrs
+s|=GAAP, gaap
+s~|invoicing
+s~|procurement, purchasing
+s|contract management
+s|contract negotiation, negotiating contracts
+s~|negotiation
+s~|compliance|regulatory compliance
+s|data protection|=GDPR, gdpr
+s~|recruitment, recruiting|talent acquisition
+s~|onboarding
 s|employee relations
-s|performance management
+s~|performance management
 s|legal research
-s|case management
+s~|case management
 s|project management
-s|stakeholder management|managing stakeholders
-s|change management
-s|process improvement|continuous improvement
+s~|stakeholder management, managing stakeholders
+s~|change management
+s~|process improvement, continuous improvement
 s|business analysis
-s|strategic planning
+s~|strategic planning
 
 # Sales, marketing, and design
 s|account management
@@ -265,179 +282,856 @@ s|lead generation
 s|cold calling
 s|telesales
 s|market research
-s|social media|social media management
-s|content marketing|content creation
+s~|social media|social media management|social media marketing
+s|content creation|content marketing
 s|copywriting
 s|email marketing
-s|search engine optimisation|search engine optimization|=SEO
-s|paid search|=PPC|=SEM|pay per click
-s|brand management|branding
-s|public relations|=PR
+s|search engine optimisation, search engine optimization, =SEO
+s|paid search, =PPC, pay per click|=SEM
+s~|branding|brand management
+s~|public relations, =PR
 s|graphic design
-s|illustration
+s~|illustration
 s|video editing
-s|photography
-s|user experience design|=UX|ux design
-s|user interface design|=UI|ui design
+s~|photography
+s|UX, =UX, user experience|user experience design, ux design|ux research
+s|UI, =UI, user interface|user interface design, ui design
 s|user research
-s|wireframing|wireframes
+s|wireframing, wireframes
 s|prototyping
-s|translation
+s~|translation
 s|proofreading
 t|Google Analytics|=GA4
-t|Google Ads|google adwords
-t|Mailchimp|mailchimp
-t|WordPress|wordpress
-t|Shopify|shopify
-t|Adobe Creative Suite|adobe creative cloud
-t|Photoshop|photoshop
-t|Illustrator|=Illustrator|adobe illustrator
-t|InDesign|indesign
-t|Premiere Pro|premiere pro
-t|Figma|figma
-t|Sketch|=Sketch
-t|Canva|canva
+t|Google Ads, google adwords
+t|Mailchimp, mailchimp
+t|WordPress, wordpress
+t|Shopify, shopify
+t|Adobe Creative Suite, adobe creative cloud
+t|Photoshop, photoshop
+t|Illustrator, =Illustrator, adobe illustrator
+t|InDesign, =InDesign, =Indesign, =INDESIGN
+t|Premiere Pro, premiere pro
+t|Figma, figma
+t|Sketch, =Sketch
+t|Canva, canva
 
 # Science and laboratory
-s|PCR|=PCR|=qPCR|polymerase chain reaction
+s|PCR, =PCR, polymerase chain reaction|=qPCR
 s|pipetting
 s|microscopy
 s|cell culture
 s|chromatography|=HPLC
 s|water sampling
-s|field work|fieldwork|field sampling
-s|laboratory experience|lab work|laboratory techniques|lab techniques
-s|=GLP|good laboratory practice
-s|=GMP|good manufacturing practice
+s|field work, fieldwork|field sampling
+s~|laboratory experience, lab work, laboratory techniques, lab techniques
+s|=GLP, good laboratory practice
+s|=GMP, good manufacturing practice
 s|clinical trials
 s|ecology
 s|microbiology
-t|GIS|=GIS|=ArcGIS|=QGIS
+t|GIS, =GIS|=ArcGIS, arcgis pro|=QGIS
 
 # Data and software
-t|Python|python
-t|Java|=Java
-t|JavaScript|javascript|=JS
-t|TypeScript|typescript
-t|C++|c++
-t|C#|c#
-t|C|=C
-t|Go|=Go|golang
-t|Rust|=Rust
-t|Ruby|=Ruby|ruby on rails
-t|PHP|=PHP
-t|Swift|=Swift
-t|Kotlin|kotlin
-t|Scala|=Scala
-t|R|=R
-t|MATLAB|matlab
-t|SAS|=SAS
-t|SPSS|=SPSS
-t|Stata|=Stata
-t|SQL|=SQL
-t|PostgreSQL|postgresql|postgres
-t|MySQL|mysql
-t|MongoDB|mongodb
-t|Redis|redis
-t|Kafka|kafka|apache kafka
-t|Spark|=Spark|apache spark|=PySpark
-t|Airflow|=Airflow|apache airflow
-t|Snowflake|=Snowflake
-t|dbt|=dbt
-t|React|=React|react.js|reactjs
-t|Angular|=Angular|angular.js
-t|Vue|=Vue|vue.js
-t|Node.js|node.js|=Node
-t|Django|django
-t|Spring|=Spring Boot|=Spring
-t|.NET|.net|asp.net|=dotnet
-t|HTML|=HTML|=HTML5
-t|CSS|=CSS|=CSS3
-t|GraphQL|graphql
-t|REST APIs|=REST|restful|rest api
-t|gRPC|grpc
-t|AWS|=AWS|amazon web services
-t|Azure|azure|microsoft azure
-t|Google Cloud|=GCP|google cloud platform
-t|Docker|docker
-t|Kubernetes|kubernetes|=K8s|=k8s
-t|Terraform|terraform
-t|Ansible|ansible
-t|Linux|linux
-t|Git|=Git|=git
-t|GitHub Actions|github actions
-t|Jenkins|jenkins
-t|Jira|jira
-t|Tableau|tableau
-t|Power BI|power bi
-t|TensorFlow|tensorflow
-t|PyTorch|pytorch
-t|pandas|=pandas
-q|AWS certification|aws certified
-q|CompTIA|=CompTIA|=CompTIA A+|=Security+|=Network+
-q|CCNA|=CCNA
-q|CISSP|=CISSP
-q|ITIL|=ITIL
-q|Scrum certification|=CSM|certified scrum master|professional scrum master
-s|CI/CD|=CI|continuous integration|continuous delivery|continuous deployment
-s|microservices|micro services
+t|Python, python
+t|Java, =Java
+t|JavaScript, javascript, =JS
+t|TypeScript, typescript
+t|C++, c++
+t|C#, c#
+t|C, =C
+t|Go, =Go, golang
+t|Rust, =Rust
+t|Ruby, =Ruby|ruby on rails
+t|PHP, =PHP
+t|Swift, =Swift
+t|Kotlin, kotlin
+t|Scala, =Scala
+t|R, =R
+t|MATLAB, matlab
+t|SAS, =SAS
+t|SPSS, =SPSS
+t|Stata, =Stata
+t|SQL, =SQL
+t|PostgreSQL, postgresql, postgres
+t|MySQL, mysql
+t|MongoDB, mongodb
+t|Redis, redis
+t|Kafka, kafka, apache kafka
+t|Spark, =Spark, apache spark|=PySpark
+t|Airflow, =Airflow, apache airflow
+t|Snowflake, =Snowflake
+t|dbt, =dbt
+t|React, =React, react.js, reactjs
+t|Angular, =Angular, angular.js
+t|Vue, =Vue, vue.js
+t|Node.js, node.js, =Node
+t|Django, django
+t|Spring, =Spring|=Spring Boot
+t|.NET, .net, =dotnet, .net framework, .net core|asp.net
+t|HTML, =HTML|=HTML5
+t|CSS, =CSS|=CSS3
+t|GraphQL, graphql
+t|REST APIs, =REST, restful, rest api
+t|gRPC, grpc
+t|AWS, =AWS, amazon web services
+t|Azure, azure, microsoft azure
+t|Google Cloud, =GCP, google cloud platform
+t|Docker, docker
+t|Kubernetes, kubernetes, =K8s, =k8s
+t|Terraform, terraform
+t|Ansible, ansible
+t|Linux, linux
+t|Git, =Git, =git
+t|GitHub Actions, github actions
+t|Jenkins, jenkins
+t|Jira, jira
+t|Tableau, tableau
+t|Power BI, power bi
+t|TensorFlow, tensorflow
+t|PyTorch, pytorch
+t|pandas, =pandas
+q|AWS certification, aws certified
+q|CompTIA, =CompTIA|=CompTIA A+|=Security+, =CompTIA Security+|=Network+, =CompTIA Network+
+q|CCNA, =CCNA
+q|CISSP, =CISSP
+q|ITIL, =ITIL
+q|scrum certification|=CSM, certified scrum master|=PSM, professional scrum master|=CSPO, certified scrum product owner
+s|CI/CD|=CI, continuous integration|continuous delivery|continuous deployment
+s|microservices, micro services
 s|distributed systems
-s|machine learning|=ML
+s|machine learning, =ML
 s|deep learning
-s|natural language processing|=NLP
-s|data analysis|data analytics|analysing data|analyzing data
-s|data visualisation|data visualization
+s|natural language processing, =NLP
+s|data analysis, analysing data, analyzing data|data analytics
+s|data visualisation, data visualization
 s|data engineering
-s|statistics|statistical analysis
-s|A/B testing|ab testing
-s|unit testing|unit tests
-s|test automation|automated testing
+s~|statistics|statistical analysis|statistical modelling, statistical modeling
+s|A/B testing, ab testing
+s|unit testing, unit tests
+s|test automation, automated testing
 s|code review
-s|system design|systems design
-s|object oriented programming|=OOP
-s|agile
+s|system design, systems design
+s|object oriented programming, =OOP
+s~|agile
 s|scrum
 s|kanban
-s|DevOps|devops
-s|site reliability engineering|=SRE
+s|DevOps, devops
+s|site reliability engineering, =SRE
 s|observability
 s|incident response
-s|network security|cyber security|information security
-s|networking|=TCP/IP
-s|technical support|it support|help desk|helpdesk|service desk
-s|=ETL|etl
+s|network security
+s|cyber security
+s|information security
+s~|networking|=TCP/IP
+s|technical support, it support|help desk, service desk
+s|=ETL, etl
 
 # Languages
-s|English|=English
-s|Spanish|=Spanish
-s|French|=French
-s|German|=German
-s|Italian|=Italian
-s|Portuguese|=Portuguese
-s|Polish|=Polish
-s|Dutch|=Dutch
-s|Arabic|=Arabic
-s|Hindi|=Hindi
-s|Urdu|=Urdu
-s|Bengali|=Bengali
-s|Mandarin|=Mandarin|mandarin chinese
-s|Cantonese|=Cantonese
-s|Japanese|=Japanese
-s|Korean|=Korean
-s|Russian|=Russian
-s|Ukrainian|=Ukrainian
-s|Welsh|=Welsh
-s|sign language|=BSL|=ASL
+s~|English, =English
+s|Spanish, =Spanish
+s|French, =French
+s|German, =German
+s|Italian, =Italian
+s|Portuguese, =Portuguese
+s|Polish, =Polish
+s|Dutch, =Dutch
+s|Arabic, =Arabic
+s|Hindi, =Hindi
+s|Urdu, =Urdu
+s|Bengali, =Bengali
+s|Mandarin, =Mandarin, mandarin chinese
+s|Cantonese, =Cantonese
+s|Japanese, =Japanese
+s|Korean, =Korean
+s|Russian, =Russian
+s|Ukrainian, =Ukrainian
+s|Welsh, =Welsh
+s|sign language|=BSL, british sign language|=ASL, american sign language
 
 # Working with people
-s|leadership|team leadership|leading a team|team management
-s|mentoring|mentored|mentor
-s|training staff|staff training|trained staff
-s|public speaking|presentations|presenting
-s|report writing|writing reports
-s|record keeping|keeping records
-s|time management
-s|teamwork|team work
-s|volunteer management|managing volunteers
+s~|leadership|team leadership, leading a team, team management
+s~|mentoring, mentored, mentor
+s~|training staff, staff training, trained staff
+s~|presentations, presenting|public speaking
+s~|report writing, writing reports
+s~|record keeping, keeping records
+s~|time management
+s~|teamwork
+s|volunteer management, managing volunteers
 s|fundraising
 s|grant writing
+
+# More tools, by field
+t|Microsoft Project, ms project
+t|Microsoft Teams, ms teams
+t|Microsoft Visio, =Visio
+t|SharePoint, sharepoint
+t|Power Automate, power automate
+t|Google Tag Manager, google tag manager
+t|Slack, =Slack
+t|Zoom, =Zoom
+t|Asana, =Asana
+t|Trello, =Trello
+t|Airtable, airtable
+t|Notion, =Notion
+t|Confluence, =Confluence
+t|Monday.com, monday.com
+t|Smartsheet, smartsheet
+t|Adobe Acrobat, =Acrobat
+t|After Effects, after effects
+t|Adobe XD, adobe xd
+t|Lightroom, lightroom
+t|Final Cut Pro, final cut
+t|DaVinci Resolve, davinci resolve
+t|Avid Media Composer, =Avid, media composer
+t|Pro Tools, =Pro Tools
+t|Cinema 4D, cinema 4d
+t|Blender, =Blender
+t|Maya, =Maya, autodesk maya
+t|Unity, =Unity
+t|Unreal Engine, unreal engine
+t|SketchUp, sketchup
+t|Rhino, =Rhino, rhinoceros 3d
+t|InVision, invision
+t|Framer, =Framer
+t|Procreate, =Procreate
+t|ADP, =ADP|adp workforce now
+t|Paychex, paychex
+t|Paylocity, paylocity
+t|BambooHR, bamboohr
+t|Gusto, =Gusto
+t|UKG, =UKG
+t|Kronos, =Kronos
+t|Greenhouse, =Greenhouse
+t|Lever, =Lever
+t|Ashby, =Ashby
+t|applicant tracking systems, applicant tracking system, =ATS
+t|HRIS, =HRIS
+t|PeopleSoft, peoplesoft
+t|NetSuite, netsuite
+t|BlackLine, blackline
+t|FloQast, floqast
+t|Coupa, coupa
+t|Concur, =Concur, sap concur
+t|Kyriba, kyriba
+t|Anaplan, anaplan
+t|Adaptive Insights, adaptive insights
+t|Hyperion, =Hyperion
+t|Bloomberg Terminal, =Bloomberg
+t|FactSet, factset
+t|Capital IQ, capital iq
+t|PitchBook, pitchbook
+t|TurboTax, turbotax
+t|DocuSign, docusign
+t|Ironclad, =Ironclad
+t|Westlaw, westlaw
+t|LexisNexis, lexisnexis, =Lexis
+t|Relativity, =Relativity
+t|Marketo, marketo
+t|Pardot, pardot
+t|Klaviyo, klaviyo
+t|Braze, =Braze
+t|Iterable, =Iterable
+t|Semrush, semrush
+t|Ahrefs, ahrefs
+t|Hootsuite, hootsuite
+t|Sprout Social, sprout social
+t|Meta Ads Manager, meta ads, facebook ads
+t|LinkedIn Recruiter, linkedin recruiter
+t|Outreach.io, =Outreach.io
+t|Salesloft, =Salesloft
+t|Gong, =Gong
+t|Amplitude, =Amplitude
+t|Mixpanel, mixpanel
+t|Looker, =Looker
+t|Looker Studio
+t|Qualtrics, qualtrics
+t|SurveyMonkey, surveymonkey
+t|Toast, =Toast POS
+t|OpenTable, opentable
+t|content management system, content management systems, =CMS platform
+t|learning management system, learning management systems, =LMS
+t|Canvas LMS, canvas lms
+t|PowerSchool, powerschool
+t|warehouse management system, warehouse management systems, =WMS
+t|manufacturing execution systems, manufacturing execution system, =MES
+t|product lifecycle management, product life cycle management, =PLM
+t|CATIA, catia
+t|Creo, =Creo
+t|Siemens NX, =NX, siemens nx
+t|ANSYS, ansys
+t|Abaqus, abaqus
+t|LabVIEW, labview
+t|Simulink, simulink
+t|Altium, altium
+t|Cadence, =Cadence
+t|OrCAD, orcad
+t|Mastercam, mastercam
+t|Fusion 360, fusion 360
+t|G-code, g code
+t|Teamcenter, teamcenter
+t|Windchill, windchill
+t|Primavera P6, primavera, =P6
+t|Procore, procore
+t|Bluebeam, bluebeam
+t|PlanGrid, plangrid
+t|Navisworks, navisworks
+t|REDCap, redcap
+t|LIMS, =LIMS
+t|ELISA, =ELISA
+t|eClinicalWorks, eclinicalworks
+t|athenahealth, athenahealth, =Athena
+t|Meditech, meditech
+t|Dentrix, dentrix
+t|PyTest, pytest
+t|NumPy, numpy
+t|scikit-learn, scikit learn
+t|Keras, keras
+t|Databricks, databricks
+t|BigQuery, bigquery
+t|Redshift, =Redshift
+t|Hadoop, hadoop
+t|Hive, =Hive
+t|Presto, =Presto
+t|Cassandra, =Cassandra
+t|DynamoDB, dynamodb
+t|Elasticsearch, elasticsearch
+t|RabbitMQ, rabbitmq
+t|NoSQL, nosql
+t|Bash, =Bash
+t|PowerShell, powershell
+t|Perl, =Perl
+t|Fortran, fortran
+t|Verilog
+t|SystemVerilog
+t|VHDL, vhdl
+t|ROS, =ROS|=ROS2
+t|OpenCV, opencv
+t|CUDA, =CUDA
+t|Next.js, next.js
+t|Tailwind, tailwind
+t|Flask, =Flask
+t|FastAPI, fastapi
+t|Laravel, laravel
+t|Android, =Android
+t|iOS, =iOS
+t|Windows Server, windows server
+t|Active Directory, active directory
+t|Okta, okta
+t|ServiceNow, servicenow
+t|Splunk, splunk
+t|Datadog, datadog
+t|Grafana, grafana
+t|Prometheus, =Prometheus
+t|CircleCI, circleci
+t|GitHub, github
+t|GitLab, gitlab
+t|Bitbucket, bitbucket
+t|Helm, =Helm
+t|Postman, =Postman
+t|Selenium, selenium
+t|Cypress, =Cypress
+t|Playwright, =Playwright
+t|Fivetran, fivetran
+t|LangChain, langchain
+t|oscilloscopes, oscilloscope
+t|multimeters, multimeter
+t|spectrum analyzers, spectrum analyzer, spectrum analyser
+t|coordinate measuring machine, =CMM
+t|calipers
+t|micrometers
+t|pallet jack, pallet truck, pallet jacks
+
+# More qualifications
+q|law degree|juris doctor, =JD degree, =J.D
+q|nurse practitioner licence, nurse practitioner license|=PMHNP, =PMHNP-BC|=FNP, =FNP-C|=CRNP
+q|ASCP certification, =ASCP
+q|pharmacy technician certification, =CPhT
+q|licensed clinical social worker, =LCSW
+q|LICSW, =LICSW, licensed independent clinical social worker
+q|licensed professional counselor, =LPC
+q|LPCC, =LPCC
+q|licensed mental health counselor, =LMHC
+q|licensed marriage and family therapist, =LMFT
+q|board certification, board certified
+q|board eligible
+q|BCBA, =BCBA
+q|DEA registration, =DEA license, =DEA
+q|state licence, state license, state licensure
+q|CRCM, =CRCM
+q|CAMS, =CAMS
+q|CIPP, =CIPP|=CIPP/US|=CIPP/E
+q|CIPM, =CIPM
+q|CISA, =CISA
+q|CISM, =CISM
+q|CIA certification, certified internal auditor
+q|CTP, =CTP, certified treasury professional
+q|CEBS, =CEBS
+q|Series 7, =Series 7
+q|Series 63, =Series 63
+q|Series 66, =Series 66
+q|FINRA licence, =FINRA
+q|insurance licence, insurance license
+q|real estate licence, real estate license
+q|cosmetology licence, cosmetology license
+q|security clearance|secret clearance, secret security clearance|top secret clearance, top secret security clearance|=TS/SCI
+q|professional engineer licence, =PE license, professional engineer license
+q|engineer in training, =EIT
+q|FAA Part 107, =Part 107
+q|A&P licence, =A&P License, =A&P license
+q|IPC certification|=IPC-A-610|=J-STD-001, =IPC J-STD-001
+q|AWS D1.1, =AWS D1.1
+q|AWS D17.1, =AWS D17.1
+q|certified welder, welding certification
+q|EPA 608, =EPA 608, =EPA 608 certification
+q|TWIC, =TWIC card
+q|CNOR, =CNOR
+q|PHR, =PHR
+q|SPHR, =SPHR
+
+# More standards, rules, and methods
+s|SOX, =SOX, sarbanes oxley
+s|ASC 606, =ASC 606
+s|internal controls, internal control
+s|COSO, =COSO
+s|NIST, =NIST
+s|SOC 2, =SOC 2
+s|ISO 9001, =ISO 9001
+s|ISO 13485, =ISO 13485
+s|ISO 27001, =ISO 27001
+s|AS9100, =AS9100
+s|CLIA, =CLIA
+s|CAP accreditation, =CAP/CLIA
+s|JCAHO, =JCAHO, joint commission
+s|FDA regulations, =FDA regulations, =FDA
+s|ITAR, =ITAR
+s|KYC, =KYC, know your customer
+s|anti-money laundering, =AML
+s|CCPA, =CCPA
+s|FERPA, =FERPA
+s|ERISA, =ERISA
+s|FMLA, =FMLA
+s|HL7, =HL7|=FHIR
+s|ICD-10, =ICD-10, =ICD10
+s|CPT codes, =CPT codes, =CPT
+s|medical coding
+s|medical billing
+s|medical terminology
+s|prior authorization, prior authorisation
+s|utilization management, utilisation management
+s|revenue cycle management
+s|risk adjustment
+s|value-based care
+s|population health
+s|telehealth, telemedicine
+s|EMDR, =EMDR
+s|motivational interviewing
+s|crisis intervention
+s|trauma-informed care
+s|psychotherapy|cognitive behavioural therapy, cognitive behavioral therapy, =CBT|dialectical behaviour therapy, dialectical behavior therapy
+s|family therapy
+s|group therapy
+s|substance use treatment, substance abuse treatment
+s|medication management
+s|psychiatric evaluation, psychiatric evaluations
+s|treatment planning, treatment plans
+s|genetic counselling, genetic counseling
+s|histology
+s|specimen collection
+s|specimen processing
+s|CRISPR, =CRISPR
+s|mass spectrometry
+s|flow cytometry
+s|western blot
+s|bioinformatics
+s|computational biology
+s|experimental design, design of experiments, =DOE
+s|assay development
+s|regulatory affairs
+s|clinical research
+s|product management
+s|product marketing
+s|go-to-market strategy, =GTM strategy
+s|roadmapping|product roadmap
+s|programme management, program management
+s|programme evaluation, program evaluation|monitoring and evaluation, =M&E
+s|variance analysis
+s|month-end close, month end close
+s|general ledger
+s|journal entries
+s|revenue recognition
+s|cash management
+s|treasury management
+s|expense management
+s|financial analysis
+s|financial planning and analysis, =FP&A
+s~|financial statements
+s|technical accounting
+s|cost accounting
+s~|valuation
+s|due diligence
+s|mergers and acquisitions, =M&A
+s|underwriting
+s|claims processing, claims adjudication
+s|actuarial science
+s|benefits administration
+s|compensation analysis
+s|leave administration, leave management
+s|workforce planning
+s|succession planning
+s|organisational design, organizational design
+s|HR business partnering
+s|full-cycle recruiting, full cycle recruiting
+s|candidate sourcing
+s|contract drafting, drafting contracts
+s|contract review
+s|litigation
+s|commercial contracts
+s|intellectual property
+s|employment law
+s|data privacy|privacy law
+s|constitutional law
+s|regulatory reporting
+s|risk management
+s|fraud prevention
+s|fraud detection
+s|vendor management
+s|supplier management
+s|supply chain management
+s|strategic sourcing
+s~|logistics
+s|demand planning
+s|production planning, production scheduling
+s|material handling
+s|materials management
+s|order fulfilment, order fulfillment
+s|cycle counting, cycle counts
+s|export compliance|import and export compliance
+s|shop floor management
+s|root cause analysis, =RCCA
+s|corrective and preventive action, =CAPA
+s|FMEA, =FMEA|=PFMEA|=DFMEA
+s|statistical process control, =SPC
+s|geometric dimensioning and tolerancing, =GD&T
+s|design for manufacturing, design for manufacturability, =DFM, =DfM
+s|process validation
+s|failure analysis
+s|finite element analysis, =FEA
+s|computational fluid dynamics, =CFD
+s|injection moulding, injection molding
+s|sheet metal
+s|additive manufacturing, 3d printing
+s|PCB design|pcb layout
+s|schematic capture
+s|circuit design
+s|embedded systems
+s|firmware development
+s|control systems
+s|signal processing
+s|radio frequency engineering, =RF engineering, =RF design
+s|motor controls, motor control
+s|power distribution
+s|wire harnesses, wire harness, cable harness
+s|crimping
+s|hydraulics
+s|pneumatics
+s|brazing
+s|metrology
+s|composites fabrication, composite layup
+s|test engineering
+s|systems engineering
+s|systems integration
+s|systems safety, system safety
+s|requirements management
+s|lockout/tagout, lock out tag out, =LOTO
+s|electrical testing
+s|architectural design
+s|industrial design
+s|interior design
+s|product design
+s|interaction design
+s|design systems, design system
+s|motion graphics
+s|typography
+s|art direction
+s|creative direction
+s|storyboarding
+s|video production
+s|audio editing
+s|data journalism
+s|investigative reporting
+s|copy editing, copyediting
+s|news judgment, news judgement
+s|fact checking
+s|editorial planning, editorial calendar
+s|community management
+s|influencer marketing
+s|brand strategy
+s|marketing strategy
+s|marketing analytics
+s|marketing automation
+s|digital marketing
+s|performance marketing
+s|growth marketing
+s|event marketing
+s|field marketing
+s|demand generation
+s|customer segmentation
+s|lifecycle marketing
+s|media relations
+s|crisis communications
+s|internal communications
+s|customer success
+s|pipeline management
+s|outbound sales|outbound prospecting
+s|inside sales
+s|field sales
+s|solution selling
+s|consultative selling
+s|channel partnerships
+s|retail sales
+s|clienteling
+s~|styling
+s|shrink control, loss prevention
+s|menu development, menu planning
+s|food cost control, food costs
+s|catering
+s|fine dining
+s|labour scheduling, labor scheduling, staff scheduling
+s|restaurant management
+s|facilities management
+s|work order management, work orders
+s|physical security
+s|access control systems
+s|emergency response
+s|incident investigation
+s~|asset management
+s|digital asset management
+s|travel arrangements, travel booking
+s|expense reports
+s|event coordination
+s|instructional design
+s|instructional coaching
+s|literacy instruction
+s|small group instruction
+s|special education services
+s~|student engagement
+s|family engagement
+s|adult learning
+s|standardised testing, standardized testing
+s|agronomy
+s|crop production
+s|soil science
+s|irrigation
+s~|livestock
+s|farmer training
+s~|data collection
+s|survey design
+s|impact evaluation
+s~|experimentation
+s|causal inference
+s|predictive modelling, predictive modeling
+s|time series analysis
+s|data modelling, data modeling
+s|data pipelines, data pipeline
+s|data governance
+s~|data quality
+s|data warehousing, data warehouse
+s|business intelligence
+s|computer vision
+s|sensor fusion
+s|path planning
+s|reinforcement learning
+s|large language models, =LLMs, =LLM
+s|prompt engineering
+s|generative AI, =GenAI
+s|web accessibility|=WCAG
+s|infrastructure as code
+s|cloud infrastructure
+s|API design
+s|API integration, API integrations
+s|event-driven architecture
+s|threat modelling, threat modeling
+s|penetration testing
+s|vulnerability management
+s|identity and access management
+s|real-time systems
+s|multithreading
+s|mobile development, mobile app development
+s|web development
+s~|front-end, frontend|front-end development, frontend development
+s~|back-end, backend|back-end development, backend development
+s~|full-stack, full stack|full-stack development, full stack development
+
+s~|artificial intelligence, =AI
+
+# Places of work and broad fields: only ever possible
+s~|retail
+s~|hospitality
+s~|healthcare, health care
+s~|aerospace
+s~|e-commerce, ecommerce
+s~|SaaS, =SaaS
+s~|insurance
+s~|investment banking
+s~|journalism
+s~|management consulting
+s~|strategy consulting
+s~|financial services
+s~|manufacturing
+s~|construction
+s~|warehouse
+s~|food and beverage, =F&B
+s~|primary care
+s~|managed care
+s~|coaching
+s~|people management
+s~|recruiting operations
+s~|storytelling
+s~|editing
+s~|prototyping tools
+s~|talent management
+s~|operations management
+s~|sanitation
+s~|sales operations
+s~|business operations
+
+# More skills, tools, and papers from many kinds of work
+s|software engineering
+s|software development|software development lifecycle, =SDLC
+s|econometrics
+s|data structures|data structures and algorithms
+s|database design
+s|web applications|web application development
+s|API development
+s|power electronics
+s|analog design, analog circuit design
+s|mixed signal design
+s|electronics design, electronic design
+s|test automation frameworks
+s|kaizen
+s|process optimisation, process optimization
+s|process engineering
+s|quality engineering
+s|quality management system, quality management systems, =QMS
+s|good documentation practice, =GDP guidelines
+s|standard operating procedures, =SOPs, =SOP
+s|good clinical practice, =GCP guidelines
+s|hazard analysis
+s|first article inspection
+s|weld inspection
+s|electrical schematics, wiring diagrams
+s|variable frequency drives, =VFD, =VFDs
+s|power tools
+s|hand tools
+s|machine operation, operating machinery
+s|preventive maintenance schedules
+s|CAM software
+t|Allen-Bradley, allen bradley, =Rockwell
+t|FANUC, fanuc
+t|KUKA, =KUKA
+t|ERP system, erp systems
+t|HMI, =HMI
+t|SCADA, =SCADA
+t|facebook business manager
+t|FedEx Ship Manager
+t|AWS Lambda, aws lambda
+t|OpenShift, openshift
+t|Vitest, =Vitest
+t|Jest, =Jest
+t|Microsoft Dynamics|dynamics 365|microsoft gp, dynamics gp
+t|Rippling, =Rippling
+t|GTreasury, gtreasury
+t|JMP, =JMP
+t|Minitab, =Minitab
+t|GraphPad Prism, graphpad
+t|ImageJ, imagej
+t|Jupyter, jupyter
+t|spreadsheets, spreadsheet
+t|point of sale systems, point of sale system
+q|associate's degree, associate degree, associates degree
+q|medical degree|=MD, =M.D|=DO degree, =D.O, doctor of osteopathic medicine
+q|physician assistant licence, =PA-C, physician assistant license
+q|doctor of pharmacy, =PharmD
+q|trade school certificate, trade school, vocational training, technical school
+q|commercial insurance licence, property and casualty license
+q|certified public health, =CPH
+q|certified coding specialist, =CPC-A
+q|phlebotomy certificate, phlebotomy certification
+q|clean driving record, driving record
+q|food manager certification, food protection manager
+q|teaching qualification
+q|series 79, =Series 79
+q|licence to practise law, license to practice law, licensed to practice law, licensed attorney
+q|qualified solicitor
+q|chartered accountant|=ACA
+q|HIPAA training, hipaa certification
+s|quality improvement
+s|insurance billing
+s|internal medicine
+s|family medicine
+s|paediatrics, pediatrics
+s|oncology
+s|cardiology
+s|emergency medicine
+s|informatics|health informatics
+s|digital health
+s|genomics
+s|DNA sequencing|next generation sequencing, =NGS|=RNA-seq
+s|statistical analysis plans
+s|scientific publications|peer-reviewed publications
+s|trade marketing
+s|consumer insights
+s|brand positioning
+s|trade shows, trade show
+s|product strategy
+s|pricing strategy
+s|attribution modelling, attribution modeling
+s|customer retention
+s|renewals
+s|solutions consulting
+s|territory management
+s|talent acquisition strategy
+s|employer branding
+s|organisational development, organizational development
+s|HR policies
+s|IT general controls, =ITGC
+s|treasury operations
+s|foreign exchange, =FX
+s|operating budgets
+s|financial controls
+s|regulatory affairs submissions
+s|government contracting, government contracts
+s|public policy
+s|policy analysis
+s|grant management
+s|international development
+s|community outreach
+s|volunteer coordination
+s|hazardous materials, hazardous shipments, =HAZMAT
+s|international shipping
+s|shipping documentation
+s|inventory audits
+s|food preparation standards
+s|knife skills
+s|latte art
+s|opening and closing procedures
+s|visual standards
+s|personal training
+s|group fitness
+s|curriculum writing
+s|parent communication
+s|classroom instruction
+s|data-driven instruction
+s|academic advising
+s|library cataloguing, library cataloging
+s|live coverage
+s|breaking news
+s|headline writing
+s|photo editing
+s|3D modelling, 3d modeling
+s|print production
+s|pattern making
+s|garment construction
+s|textiles
+s|event production
