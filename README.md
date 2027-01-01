@@ -94,7 +94,7 @@ No. Finding jobs, checking your CV, reading replies, and tracking all work witho
 
 **Can I add any employer?**
 Search for it by name in Settings, or paste the link to its careers page.
-It works when the employer uses Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, or Teamtailor, which many do.
+It works when the employer uses Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Teamtailor, which many do.
 For any other, paste the text of the job.
 
 **What about LinkedIn and Indeed?**
