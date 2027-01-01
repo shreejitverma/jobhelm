@@ -5,24 +5,6 @@ import { m } from "../messages.ts";
 import { Facts, StageTag, Tag } from "../ui/layout.tsx";
 import { useApplications } from "./data.ts";
 
-const SOURCES: Record<string, string> = {
-  greenhouse: "Greenhouse",
-  lever: "Lever",
-  ashby: "Ashby",
-  workable: "Workable",
-  smartrecruiters: "SmartRecruiters",
-  recruitee: "Recruitee",
-  remotive: "Remotive",
-  arbeitnow: "Arbeitnow",
-  themuse: "The Muse",
-};
-
-/** The board's public name. Some boards ask for this credit beside each job. */
-export function sourceName(job: Job): string {
-  const kind = job.source.split(":", 1)[0] ?? job.source;
-  return SOURCES[kind] ?? kind;
-}
-
 export function JobFacts({ job }: { job: Job }) {
   return (
     <Facts
@@ -40,6 +22,16 @@ export function jobDate(job: Job): string {
   return job.posted_on
     ? m.jobs.postedOn(formatRelativeDay(job.posted_on))
     : m.jobs.firstSeen(formatRelativeDay(job.first_seen));
+}
+
+/** Names the feed a job comes from. The feeds ask for that credit wherever their jobs are shown. */
+export function JobDate({ job }: { job: Job }) {
+  return (
+    <p className="label-mono mt-2">
+      {jobDate(job)}
+      {job.from_feed && <>, {m.jobs.via(job.service)}</>}
+    </p>
+  );
 }
 
 /** What the user has done with a job, if anything. */

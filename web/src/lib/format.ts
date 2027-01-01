@@ -16,6 +16,7 @@ const moment = new Intl.DateTimeFormat(LOCALE, {
   hour: "numeric",
   minute: "2-digit",
 });
+const time = new Intl.DateTimeFormat(LOCALE, { hour: "numeric", minute: "2-digit" });
 const relative = new Intl.RelativeTimeFormat(LOCALE, { numeric: "auto" });
 const list = new Intl.ListFormat(LOCALE, { type: "conjunction" });
 
@@ -73,6 +74,10 @@ export function formatFullDay(value: string): string {
 
 export function formatMoment(value: string): string {
   return moment.format(new Date(value));
+}
+
+export function formatTime(value: string): string {
+  return time.format(new Date(value));
 }
 
 /** "today", "yesterday", "3 days ago", and a plain date after four weeks. */

@@ -21,6 +21,7 @@ import type {
   RefreshStatus,
   SavedCv,
   StageChange,
+  SuggestedModel,
   Suggestion,
 } from "./types.ts";
 
@@ -125,6 +126,8 @@ const segment = encodeURIComponent;
 export const api = {
   jobs: (query: Partial<JobQuery>, signal?: AbortSignal) =>
     json<Page<Job>>("GET", `/jobs${jobQueryString(query)}`, { signal }),
+  /** With its description, which some boards only give one job at a time. */
+  job: (id: number) => json<Job>("GET", `/jobs/${id}`),
   setHidden: (jobId: number, hidden: boolean) =>
     empty("POST", `/jobs/${jobId}/hidden`, { body: { hidden } }),
 
@@ -157,10 +160,12 @@ export const api = {
   /** Null when no CV has been added yet. */
   cv: () => json<SavedCv | null>("GET", "/cv"),
   uploadCv: (file: File) => json<SavedCv>("PUT", "/cv", { file }),
+  pasteCv: (text: string) => json<SavedCv>("PUT", "/cv", { body: { text } }),
   reviewCv: (job: JobChoice) => json<CvReview>("POST", "/cv/review", { body: job }),
 
   ai: () => json<AiStatus>("GET", "/ai"),
   saveAi: (draft: AiUpdate) => json<AiStatus>("PUT", "/ai", { body: draft }),
+  aiModels: () => json<SuggestedModel[]>("GET", "/ai/models"),
   improveCv: (job: JobChoice) => json<CvAdvice>("POST", "/ai/improve-cv", { body: job }),
   coverLetter: (job: JobChoice, notes: string) =>
     json<AiText>("POST", "/ai/cover-letter", { body: { ...job, notes } }),

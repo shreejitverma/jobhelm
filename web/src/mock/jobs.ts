@@ -65,6 +65,7 @@ export const EMPLOYERS: Employer[] = [
     fields: ["Teaching", "Design"],
     watched: true,
   },
+  { key: "remotive", name: "Remotive", fields: [], watched: true },
   {
     key: "greenhouse:northquay",
     name: "Northquay Energy",
@@ -108,6 +109,22 @@ export const EMPLOYERS: Employer[] = [
     watched: false,
   },
 ];
+
+const SERVICES: Record<string, string> = {
+  greenhouse: "Greenhouse",
+  lever: "Lever",
+  ashby: "Ashby",
+  workable: "Workable",
+  smartrecruiters: "SmartRecruiters",
+  recruitee: "Recruitee",
+  remotive: "Remotive",
+};
+
+/** What the server adds about a board: its service, and whether it is a feed of many employers. */
+export function rulesOf(key: string): { service: string; is_feed: boolean } {
+  const kind = key.split(":", 1)[0] ?? key;
+  return { service: SERVICES[kind] ?? kind, is_feed: !key.includes(":") };
+}
 
 const ABOUT = {
   nurse: `You will look after patients on a busy, friendly ward, and work closely with doctors, therapists, and families.
@@ -319,28 +336,57 @@ const ROWS: Row[] = [
   ],
 ];
 
+/** A job from a feed: the employer is not the board, and the feed asks for credit. */
+const FROM_FEED: Omit<Job, "id"> = {
+  first_seen: `${addDays(today(), -7)}T07:30:00Z`,
+  closed_at: null,
+  hidden: false,
+  application_id: null,
+  source: "remotive",
+  external_id: "mock-feed-1",
+  company: "Inkwell and Rowe",
+  title: "Bookkeeper, part time",
+  url: "https://remotive.example/jobs/1",
+  location: "Remote, Europe",
+  workplace: "remote",
+  level: "mid",
+  posted_on: addDays(today(), -7),
+  description: ABOUT.office,
+  service: "Remotive",
+  from_feed: true,
+  description_error: null,
+};
+
 export function makeJobs(): Job[] {
-  return ROWS.map(([slug, title, kind, level, workplace, location, daysAgo, state], index) => {
-    const employer = EMPLOYERS.find((each) => each.key.endsWith(`:${slug}`));
-    if (!employer) throw new Error(`No mock employer called ${slug}`);
-    const id = index + 1;
-    const seen = `${addDays(today(), -(daysAgo ?? 4))}T07:30:00Z`;
-    return {
-      id,
-      first_seen: seen,
-      closed_at: state === "closed" ? `${addDays(today(), -3)}T07:30:00Z` : null,
-      hidden: state === "hidden",
-      application_id: null,
-      source: employer.key,
-      external_id: `mock-${id}`,
-      company: employer.name,
-      title,
-      url: `https://${slug}.example/jobs/${id}`,
-      location,
-      workplace,
-      level,
-      posted_on: daysAgo === null ? null : addDays(today(), -daysAgo),
-      description: daysAgo === null ? "" : ABOUT[kind],
-    };
-  });
+  return [...ROWS.map(toJob), { ...FROM_FEED, id: ROWS.length + 1 }];
+}
+
+function toJob(
+  [slug, title, kind, level, workplace, location, daysAgo, state]: Row,
+  index: number,
+): Job {
+  const employer = EMPLOYERS.find((each) => each.key.endsWith(`:${slug}`));
+  if (!employer) throw new Error(`No mock employer called ${slug}`);
+  const id = index + 1;
+  const seen = `${addDays(today(), -(daysAgo ?? 4))}T07:30:00Z`;
+  return {
+    id,
+    first_seen: seen,
+    closed_at: state === "closed" ? `${addDays(today(), -3)}T07:30:00Z` : null,
+    hidden: state === "hidden",
+    application_id: null,
+    source: employer.key,
+    external_id: `mock-${id}`,
+    company: employer.name,
+    title,
+    url: `https://${slug}.example/jobs/${id}`,
+    location,
+    workplace,
+    level,
+    posted_on: daysAgo === null ? null : addDays(today(), -daysAgo),
+    description: daysAgo === null ? "" : ABOUT[kind],
+    service: rulesOf(employer.key).service,
+    from_feed: false,
+    description_error: null,
+  };
 }

@@ -17,7 +17,7 @@ With `dev:mock`, add one of these before the `#` in the address: `?mock=empty` (
 
 - `src/messages.ts` holds every word on screen.
 - `src/api/client.ts` is the only place that sends requests, and `src/api/store.ts` caches the answers.
-- `src/api/generated/` comes from Rust; `src/api/pending.ts` holds the shapes that do not yet.
+- `src/api/generated/` comes from Rust (`cargo test` writes it), and `src/api/types.ts` names every type in one place.
 - `src/app/` has parts shared by pages, `src/pages/` the pages, and `src/ui/` the basic controls.
 - `src/mock/` is a stand-in server for `dev:mock` and the tests. It never reaches the production build.
 

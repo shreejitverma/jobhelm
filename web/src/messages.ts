@@ -2,7 +2,7 @@
  * Every word the app shows, in one place, so it can be translated later.
  * House style: plain words, short sentences, no jargon, a plain hyphen, and what to do next.
  */
-import type { Level, Severity, Signal, Stage, Workplace } from "./api/types.ts";
+import type { CvSeverity, Level, Signal, Stage, Workplace } from "./api/types.ts";
 import type { PageName } from "./lib/router.ts";
 
 const plurals = new Intl.PluralRules("en");
@@ -47,10 +47,11 @@ const signals: Record<Signal, string> = {
   other: "Not sure what this means",
 };
 
-const severities: Record<Severity, string> = {
+const severities: Record<CvSeverity, string> = {
   high: "Fix first",
   medium: "Worth fixing",
   low: "Small polish",
+  info: "Good to know",
 };
 
 const pages: Record<PageName, string> = {
@@ -134,7 +135,12 @@ export const m = {
         ? `Checking boards: ${figure.format(done)} of ${figure.format(total)}`
         : "Checking boards",
     started: "Checking your job boards. You can keep working.",
-    finished: "Finished checking your job boards.",
+    finished: (added: number) =>
+      added > 0
+        ? `Found ${count(added, "new job", "new jobs")}.`
+        : "Finished. There are no new jobs yet.",
+    tooSoon:
+      "Your boards were checked a short while ago. They ask for a pause, so try again in an hour or so.",
     finishedWithFailures: (n: number) =>
       `Finished, but ${count(n, "board", "boards")} could not be read.`,
     seeWhy: "See why",
@@ -223,7 +229,11 @@ export const m = {
     hiddenBadge: "Hidden",
     postedOn: (when: string) => `Posted ${when}`,
     firstSeen: (when: string) => `First seen ${when}`,
-    via: (source: string) => `From ${source}`,
+    from: (service: string) => `From ${service}`,
+    via: (service: string) => `via ${service}`,
+    credit: (service: string) => `This job comes from ${service}. See it there`,
+    loadingDescription: "Getting the description...",
+    descriptionFailed: "Could not get the description",
     noDescription: "This board does not share the description. Open the posting to read it.",
     descriptionTitle: "About the job",
     noneTitle: "No jobs match",
@@ -296,6 +306,7 @@ export const m = {
     saved: "Changes saved.",
     created: (company: string) => `Added ${company} to your pipeline.`,
     openPosting: "Open posting",
+    viewJob: "See the job",
     checkCv: "Check my CV against this job",
     delete: "Delete application",
     deleteTitle: "Delete this application?",
@@ -372,6 +383,9 @@ export const m = {
     uploadBody: "PDF, Word (.docx), Markdown, or plain text. It stays on this computer.",
     choose: "Choose a file",
     drop: "or drop it here",
+    pasteInstead: "No file? Paste the text",
+    pasteCvLabel: "Text of your CV",
+    pasteCvButton: "Use this text",
     replace: "Replace CV",
     uploading: "Reading your CV...",
     uploaded: (name: string) => `Read ${name}.`,
@@ -394,8 +408,6 @@ export const m = {
     compare: "Compare",
     scoreTitle: "Score",
     scoreOf: (score: number) => `${figure.format(score)} out of 100`,
-    scoreGuide:
-      "This score is JobHelm's own guide. Every employer's system is different, so use it to improve, not to worry.",
     scoreWords: { good: "In good shape", fair: "Getting there", low: "Needs some work" },
     breakdown: "How the score adds up",
     points: (points: number, max: number) => `${figure.format(points)} of ${figure.format(max)}`,
@@ -403,10 +415,13 @@ export const m = {
     findingsCount: (n: number) => count(n, "suggestion", "suggestions"),
     noFindings: "Nothing to fix. Your CV passed every check.",
     howToFix: "What to do",
-    where: (place: string) => `Where: ${place}`,
+    cost: (points: number) => count(points, "point", "points"),
+    places: "Where in your CV",
+    place: (line: number, section: string) =>
+      section ? `Line ${figure.format(line)}, ${section}` : `Line ${figure.format(line)}`,
     matched: "Already in your CV",
     missing: "Not in your CV",
-    missingHint: "Add only the ones that are true for you.",
+    required: "(required)",
     noMatched: "None of the main words yet.",
     noMissing: "Nothing important is missing.",
     checking: "Checking your CV...",
@@ -416,7 +431,9 @@ export const m = {
       "You do not need this. If you connect an AI service, it can suggest wording and draft letters. You check every word.",
     aiConnect: "Set up AI",
     aiPrivacy: (provider: string) =>
-      `This sends your CV and the job description to ${provider}. Nothing is sent until you press the button.`,
+      `This sends your CV, the job description, and what you type here to ${provider}. Nothing is sent until you press the button.`,
+    aiPrivacyLocal: (address: string) =>
+      `This sends your CV, the job description, and what you type here to the AI program on this computer, at ${address}. Nothing is sent until you press the button.`,
     aiNeedJob: "Choose a job above first, so the help fits it.",
     aiTabs: { improve: "Improve my CV", letter: "Cover letter", question: "Answer a question" },
     improveButton: "Suggest improvements",
@@ -426,7 +443,8 @@ export const m = {
     before: "Your CV now",
     after: "Suggested",
     checkFacts: "Check these facts",
-    checkFactsBody: "Your CV does not say this. Use it only if it is true.",
+    leftOut: (n: number) =>
+      `JobHelm left out ${count(n, "suggestion", "suggestions")} that did not match the text of your CV.`,
     copySuggestion: (n: number) => `Copy suggestion ${figure.format(n)}`,
     editTitle: (n: number, total: number) =>
       `Suggestion ${figure.format(n)} of ${figure.format(total)}`,
@@ -501,6 +519,7 @@ export const m = {
     openJobs: (n: number) => count(n, "open job", "open jobs"),
     lastRead: (when: string) => `Read ${when}`,
     neverRead: "Not read yet",
+    nextRead: (time: string) => `Can be read again at ${time}`,
     failed: "Could not read this board",
     remove: (company: string) => `Stop watching ${company}`,
     removeTitle: (company: string) => `Stop watching ${company}?`,
@@ -512,7 +531,7 @@ export const m = {
     url: "Link to a careers page",
     urlPlaceholder: "https://",
     urlHint:
-      "Works with Greenhouse, Lever, Ashby, Workable, SmartRecruiters, and Recruitee pages. LinkedIn and Indeed do not allow this.",
+      "Works with Greenhouse, Lever, Ashby, Workable, SmartRecruiters, and Recruitee pages. For remote jobs, try remotive.com, arbeitnow.com, or jobicy.com. LinkedIn and Indeed do not allow this.",
     company: "Company name",
     add: "Watch this board",
     adding: "Reading this board...",
@@ -633,10 +652,15 @@ export const m = {
     compatible: "Another service, or one on this computer",
     compatibleHint:
       "Works with Ollama, which is free and private, and most services that follow the OpenAI format.",
+    dataNote:
+      "When you ask for help, your CV, the job description, and what you type go to the service you choose here. Its own privacy rules apply. Nothing is sent before you ask.",
     provider: "Which AI?",
+    suggestions: "Suggested models",
+    chooseModel: "Use",
+    chooseModelLabel: (model: string) => `Use ${model}`,
     model: "Model",
     modelHintAnthropic: "For example: claude-opus-5-6",
-    modelHintCompatible: "The name of a model you have, for example: llama3.1",
+    modelHintCompatible: "The name of a model you have, for example: qwen3:8b",
     modelRequired: "Add the model name.",
     baseUrl: "Address of the service",
     baseUrlHint: "For Ollama on this computer: http://localhost:11434/v1",

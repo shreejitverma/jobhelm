@@ -24,11 +24,17 @@ describe("the CV check", () => {
     useServer();
     open("#/cv");
     const score = within(await screen.findByRole("region", { name: m.cv.scoreTitle }));
-    expect(score.getByText(m.cv.scoreOf(80))).toBeInTheDocument();
-    expect(score.getByText("24 of 25")).toBeVisible();
-    expect(score.getByText(m.cv.scoreGuide)).toBeVisible();
+    expect(score.getByText(m.cv.scoreOf(86))).toBeInTheDocument();
+    expect(score.getByText("3 of 15")).toBeVisible();
+    expect(score.getByText(/JobHelm's own guide/)).toBeVisible();
     const urgent = within(screen.getByRole("region", { name: m.severities.high }));
-    expect(urgent.getByText(/Start each line with an action/)).toBeVisible();
+    expect(urgent.getByText(/Add a number or a result/)).toBeVisible();
+    expect(urgent.getByText(m.cv.cost(8))).toBeVisible();
+    const places = within(urgent.getByRole("list", { name: m.cv.places }));
+    expect(places.getAllByRole("listitem")).toHaveLength(2);
+    expect(places.getByText(m.cv.place(19, "WORK HISTORY"))).toBeVisible();
+    const toKnow = within(screen.getByRole("region", { name: m.severities.info }));
+    expect(toKnow.queryByText(m.cv.cost(0))).toBeNull();
     expect(screen.queryByText(m.cv.matched)).toBeNull();
   });
 
@@ -48,7 +54,8 @@ describe("the CV check", () => {
     const server = useServer();
     open("#/cv?job=19&name=Senior%20data%20analyst%20at%20Tallgrass%20Insights");
     await screen.findByRole("list", { name: m.cv.missing });
-    expect(words(m.cv.missing)).toContain("Python");
+    expect(words(m.cv.missing)).toContain(`Python ${m.cv.required}`);
+    expect(screen.getByText(/If you have one of these, show it/)).toBeVisible();
     expect(screen.getByLabelText(m.cv.matchSource)).toHaveDisplayValue(
       "Senior data analyst at Tallgrass Insights",
     );
@@ -69,6 +76,18 @@ describe("the CV check", () => {
     await user.upload(input, new File(["SQL and writing"], "me.txt"));
     expect(await screen.findByText("me.txt")).toBeVisible();
     expect(await screen.findByRole("region", { name: m.cv.scoreTitle })).toBeVisible();
+  });
+});
+
+describe("a CV without a file", () => {
+  it("can be pasted", async () => {
+    const server = useServer("empty");
+    const { user } = open("#/cv");
+    await user.click(await screen.findByText(m.cv.pasteInstead));
+    await user.type(screen.getByLabelText(m.cv.pasteCvLabel), "Robin, SQL");
+    await user.click(screen.getByRole("button", { name: m.cv.pasteCvButton }));
+    expect(await screen.findByRole("region", { name: m.cv.scoreTitle })).toBeVisible();
+    expect(changes(server)[0]).toMatchObject({ path: "/cv", body: { text: "Robin, SQL" } });
   });
 });
 
@@ -94,11 +113,34 @@ describe("AI help", () => {
     expect(within(first).getByText("Responsible for weekly reports to managers")).toBeVisible();
     expect(within(first).getByText(m.cv.checkFacts)).toBeVisible();
     expect([...first.querySelectorAll("mark")].map((each) => each.textContent)).toEqual([
-      "4 managers",
+      "4",
       "costs",
     ]);
+    expect(within(first).getByText(/"costs" is not in your CV/)).toBeVisible();
     const second = screen.getByText(m.cv.editTitle(2, 3)).closest("li");
     expect(second?.querySelector("mark")).toBeNull();
+    expect(screen.getByText(m.cv.leftOut(1))).toBeVisible();
+  });
+
+  it("marks what a letter claims and the CV does not", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv?job=2");
+    await user.click(await screen.findByRole("radio", { name: m.cv.aiTabs.letter }));
+    await user.click(screen.getByRole("button", { name: m.cv.letterButton }));
+    expect(await screen.findByText(/"ten" is not in your CV/)).toBeVisible();
+    // Only the whole word, and not the end of "written".
+    const marks = [...document.querySelectorAll("mark")];
+    expect(marks.map((each) => each.textContent)).toEqual(["ten"]);
+  });
+
+  it("says when the text stays on this computer", async () => {
+    const server = useServer();
+    connectAi(server);
+    const address = "http://localhost:11434/v1";
+    server.ai = { ...server.ai, provider: "open_ai_compatible", base_url: address };
+    open("#/cv?job=2");
+    expect(await screen.findByText(m.cv.aiPrivacyLocal(address))).toBeVisible();
   });
 
   it("needs a question before it drafts an answer", async () => {

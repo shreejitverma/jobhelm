@@ -43,6 +43,10 @@ fn record_board(&mut self, source: &str, postings: &[Posting], complete: bool, n
 fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, workplaces, posted_within_days, include_closed, include_hidden, limit, offset
 fn job(&self, id: i64) -> Result<Option<Job>>;
 fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
+fn close_unlisted(&mut self, source: &str, since: Timestamp, now: Timestamp) -> Result<u32>; // for feeds: closes what no read has listed since
+fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
+fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
+fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job>;      // fetched on its own; an empty one from a later read does not replace it
 // Applications. Every stage change is recorded in history.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
 fn update_application(&mut self, id: i64, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
@@ -177,21 +181,29 @@ The policy allows no inline scripts or styles, so the web build must not produce
 Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.
 A saved AI key is dropped when the provider or its address changes, so it never goes to a place it was not entered for.
 
-The other crates sit behind the `Services` trait in `crates/app/src/services.rs`; `live.rs` is the only file that calls them.
+Every data folder has keychain entries of its own, named after its full path, so a test folder can never touch the real ones.
+A folder that is moved needs its passwords again.
+
+Job boards, mail, and AI sit behind the `Services` trait in `crates/app/src/services.rs`, and `live.rs` is the only file that calls them.
+A board is read again only after `Board::min_interval`, or 15 minutes after a read that failed, whatever asks for it.
+The start of a read is saved first, so a second click or a second copy of JobHelm leaves the board alone.
+Removing a board and adding it again does not get around that: its jobs close, and open again.
+A feed job closes when no read has listed it for 30 days.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
 | Route | Body or query | Returns |
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version }` |
-| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error | `Page<Job>` |
+| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error | `Page<ListedJob>`: a `Job` with `service`, `from_feed`, and `description_error` |
+| `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |
 | `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |
-| `GET /boards` | | `BoardStatus[]` (key, company, last read, open jobs, error) |
+| `GET /boards` | | `BoardStatus[]` (key, company, service, last read, next read, open jobs, error) |
 | `POST /boards` | `{ url, company? }`; `url` can also be a board key | `BoardStatus`, after a first read |
 | `DELETE /boards/{key}` | | 204 |
 | `GET /catalog` | | `CatalogEntry[]` |
 | `POST /refresh` | | 202 and `RefreshStatus`; progress through `GET /refresh` |
-| `GET /refresh` | | `RefreshStatus` (running, done, total, failures) |
+| `GET /refresh` | | `RefreshStatus` (running, done, total, added, skipped, failures) |
 | `GET /applications` | | `Application[]` |
 | `POST /applications`, `PUT /applications/{id}` | `ApplicationDraft` | `Application` |
 | `DELETE /applications/{id}` | | 204 |
@@ -203,10 +215,11 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `POST /mail/sync` | | `MailStatus` |
 | `GET /suggestions` | | `Suggestion[]` |
 | `POST /suggestions/{id}` | `{ action: "approve", application_id, stage }` or `{ action: "dismiss" }` | 204 |
-| `GET /cv`, `PUT /cv` | `multipart/form-data` with one file, at most 10 MB | `{ file_name, text }`; `null` when there is no CV yet |
+| `GET /cv`, `PUT /cv` | `multipart/form-data` with one file, at most 10 MB, or `{ text }` | `{ file_name, text }`; `null` when there is no CV yet |
 | `POST /cv/review` | `{ job_id?, job_description? }` | `CvReview` |
 | `GET /ai`, `PUT /ai` | provider (`null` disconnects), model, base_url, key (left out keeps the saved one) | `AiStatus` (never the key) |
-| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text }` for the others |
+| `GET /ai/models` | | `SuggestedModel[]` |
+| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text, warnings }` for the others |
 | `GET /export` | | CSV of applications |
 
 ### web

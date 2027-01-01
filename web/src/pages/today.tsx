@@ -9,7 +9,7 @@ import {
   useTracker,
 } from "../app/data.ts";
 import { describe, senderOf } from "../app/inbox-text.ts";
-import { describeLookingFor, JobFacts, jobDate, queryFor } from "../app/jobs.tsx";
+import { describeLookingFor, JobDate, JobFacts, queryFor } from "../app/jobs.tsx";
 import { usePanels } from "../app/panels.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
 import {
@@ -353,7 +353,7 @@ function NewJob({ job }: { job: Job }) {
         </a>
         <p className="text-sm">{job.company}</p>
         <JobFacts job={job} />
-        <p className="label-mono mt-2">{jobDate(job)}</p>
+        <JobDate job={job} />
       </div>
       <Button
         size="small"
