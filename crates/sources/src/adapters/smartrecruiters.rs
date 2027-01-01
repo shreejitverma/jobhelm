@@ -1,0 +1,172 @@
+//! <https://developers.smartrecruiters.com/docs/posting-api>: pages by `offset`.
+//!
+//! The list has no descriptions; each needs its own request, which would be
+//! thousands for a large employer. They are fetched one at a time when wanted.
+//! The service answers with an empty list for a name it does not know.
+
+use jobhelm_core::Workplace;
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{Draft, MAX_PAGES, Source, day, join};
+use crate::{BoardRead, SourceError, text};
+
+const HOST: &str = "api.smartrecruiters.com";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer {
+    total_found: usize,
+    content: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+    id: String,
+    name: String,
+    company: Company,
+    location: Option<Location>,
+    released_date: Option<String>,
+    visibility: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Company {
+    identifier: String,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_field_names, reason = "named as the service names them")]
+struct Location {
+    city: Option<String>,
+    region: Option<String>,
+    full_location: Option<String>,
+    remote: Option<bool>,
+    hybrid: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Details {
+    job_ad: JobAd,
+}
+
+#[derive(Deserialize)]
+struct JobAd {
+    sections: Sections,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sections {
+    company_description: Option<Section>,
+    job_description: Option<Section>,
+    qualifications: Option<Section>,
+    additional_information: Option<Section>,
+}
+
+#[derive(Deserialize)]
+struct Section {
+    title: Option<String>,
+    text: Option<String>,
+}
+
+pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, SourceError> {
+    let mut found = source.collector();
+    let mut offset = 0;
+    for _ in 0..MAX_PAGES {
+        let query = [("limit", "100"), ("offset", &offset.to_string())];
+        let page: Answer = match source
+            .get(HOST, &["v1", "companies", slug, "postings"], &query)
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => return found.stopped(error, HOST),
+        };
+        let received = page.content.len();
+        offset += received;
+        found.add(page.content, |job: Job| {
+            let listed = job
+                .visibility
+                .as_deref()
+                .is_none_or(|visibility| visibility == "PUBLIC");
+            listed.then(|| draft(source, job))
+        });
+        if received == 0 || offset >= page.total_found {
+            // A posting that moved between pages is missed without a trace
+            // unless the totals are compared.
+            let all = found.count() >= page.total_found;
+            return found.finish(all, HOST);
+        }
+    }
+    found.finish(false, HOST)
+}
+
+fn draft(source: &Source<'_>, job: Job) -> Draft {
+    let place = job.location.as_ref();
+    let full = place
+        .and_then(|place| place.full_location.clone())
+        .filter(|full| !full.trim().is_empty());
+    Draft {
+        url: format!(
+            "https://jobs.smartrecruiters.com/{}/{}",
+            job.company.identifier, job.id
+        ),
+        external_id: job.id,
+        company: source.company(job.company.name.as_deref()),
+        title: job.name,
+        location: full.unwrap_or_else(|| {
+            join(
+                place.map_or([None, None], |place| {
+                    [place.city.as_deref(), place.region.as_deref()]
+                }),
+                ", ",
+            )
+        }),
+        workplace: match place.map(|place| (place.remote, place.hybrid)) {
+            Some((_, Some(true))) => Some(Workplace::Hybrid),
+            Some((Some(true), _)) => Some(Workplace::Remote),
+            _ => None,
+        },
+        posted_on: day(job.released_date.as_deref()),
+        description: String::new(),
+    }
+}
+
+pub(super) async fn description(
+    source: &Source<'_>,
+    slug: &str,
+    id: &str,
+) -> Result<String, SourceError> {
+    let details: Details = source
+        .get(HOST, &["v1", "companies", slug, "postings", id], &[])
+        .await?;
+    let Sections {
+        company_description,
+        job_description,
+        qualifications,
+        additional_information,
+    } = details.job_ad.sections;
+    let mut html = String::new();
+    for section in [
+        job_description,
+        qualifications,
+        additional_information,
+        company_description,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let Some(body) = section.text.filter(|body| !body.trim().is_empty()) else {
+            continue;
+        };
+        html.push_str("<h3>");
+        html.push_str(&section.title.unwrap_or_default());
+        html.push_str("</h3><p>");
+        html.push_str(&body);
+    }
+    Ok(text::from_html(&html))
+}

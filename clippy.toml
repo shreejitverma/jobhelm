@@ -1,0 +1,5 @@
+# Tests may unwrap: a panic there is the failure report.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+# Names that are not code, so docs may write them plainly.
+doc-valid-idents = ["GreenMail", "JobHelm", "LinkedIn", "SQLite", "SmartRecruiters", ".."]

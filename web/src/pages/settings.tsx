@@ -1,0 +1,387 @@
+import { type FormEvent, type ReactNode, useState } from "react";
+import { api, messageOf } from "../api/client.ts";
+import { setResource } from "../api/store.ts";
+import type { AiStatus, AiUpdate, SuggestedModel } from "../api/types.ts";
+import { AddBoard, CatalogPicker, WatchedBoards } from "../app/boards.tsx";
+import { useAi, useAiModels } from "../app/data.ts";
+import { ANYTHING, LookingForFields } from "../app/looking-for.tsx";
+import { ConnectMail, MailAccounts } from "../app/mail.tsx";
+import { RefreshButton } from "../app/refresh.tsx";
+import { today } from "../lib/format.ts";
+import { setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
+import { href, navigate, useRoute } from "../lib/router.ts";
+import { m } from "../messages.ts";
+import { Button, LinkButton } from "../ui/button.tsx";
+import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
+import { Card, Loaded, Note, PageHeader } from "../ui/layout.tsx";
+import { useNotify } from "../ui/toast.tsx";
+
+type SectionName = keyof typeof m.settings.sections;
+const SECTIONS = Object.keys(m.settings.sections) as SectionName[];
+const CONTENT: Record<SectionName, () => ReactNode> = {
+  looking: Looking,
+  boards: Boards,
+  mail: Mail,
+  ai: Ai,
+  look: Look,
+  data: Data,
+};
+
+export function SettingsPage() {
+  const { params } = useRoute();
+  const section = SECTIONS.find((name) => name === params.get("section")) ?? "looking";
+  const Content = CONTENT[section];
+  return (
+    <>
+      <PageHeader title={m.pages.settings} intro={m.settings.intro} />
+      <div className="grid grid-cols-1 items-start gap-8 nav:grid-cols-[12rem_minmax(0,1fr)] nav:gap-12">
+        <nav aria-label={m.settings.nav}>
+          <ul className="flex flex-wrap gap-2 nav:flex-col nav:gap-1">
+            {SECTIONS.map((name) => (
+              <li key={name}>
+                <a
+                  href={href("settings", { section: name })}
+                  aria-current={name === section ? "true" : undefined}
+                  className="flex min-h-11 items-center rounded-card border px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground aria-[current=true]:border-accent/50 aria-[current=true]:bg-accent/10 aria-[current=true]:text-accent nav:min-h-10 nav:border-transparent nav:aria-[current=true]:border-transparent"
+                >
+                  {m.settings.sections[name]}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <section aria-label={m.settings.sections[section]} className="max-w-3xl min-w-0 space-y-6">
+          <Content />
+        </section>
+      </div>
+    </>
+  );
+}
+
+function Heading({ name, hint }: { name: SectionName; hint?: string }) {
+  return (
+    <div>
+      <h2 className="text-xl font-bold tracking-tight">{m.settings.sections[name]}</h2>
+      {hint && <p className="mt-1 text-sm text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function Block({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <Card>
+      <h3 className="font-bold">{title}</h3>
+      {hint && <p className="mt-1 text-sm text-muted-foreground">{hint}</p>}
+      <div className="mt-5">{children}</div>
+    </Card>
+  );
+}
+
+function Looking() {
+  const { lookingFor } = usePreferences();
+  const notify = useNotify();
+  const [value, setValue] = useState(lookingFor ?? ANYTHING);
+  return (
+    <>
+      <Heading name="looking" hint={m.looking.hint} />
+      <Card>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setPreference("lookingFor", value);
+            notify.say(m.looking.saved);
+          }}
+        >
+          <LookingForFields value={value} onChange={setValue} />
+          <Button look="primary" type="submit" className="mt-6">
+            {m.common.save}
+          </Button>
+        </form>
+      </Card>
+    </>
+  );
+}
+
+function Boards() {
+  return (
+    <>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <Heading name="boards" hint={m.boards.hint} />
+        <RefreshButton />
+      </div>
+      <div>
+        <h3 className="mb-3 font-bold">{m.boards.watching}</h3>
+        <WatchedBoards />
+      </div>
+      <Block title={m.boards.addTitle}>
+        <AddBoard />
+      </Block>
+      <Block title={m.boards.catalogTitle} hint={m.boards.catalogHint}>
+        <CatalogPicker />
+      </Block>
+    </>
+  );
+}
+
+function Mail() {
+  return (
+    <>
+      <Heading name="mail" hint={m.mail.hint} />
+      <div>
+        <h3 className="mb-3 font-bold">{m.mail.accounts}</h3>
+        <MailAccounts />
+      </div>
+      <Block title={m.mail.addTitle}>
+        <ConnectMail />
+      </Block>
+    </>
+  );
+}
+
+const THEMES: { value: Theme; label: string }[] = [
+  { value: "dark", label: m.look.dark },
+  { value: "light", label: m.look.light },
+  { value: "system", label: m.look.system },
+];
+
+function Look() {
+  const { theme } = usePreferences();
+  return (
+    <>
+      <Heading name="look" />
+      <Card>
+        <RadioChips
+          label={m.look.theme}
+          options={THEMES}
+          value={theme}
+          onChange={(next) => setPreference("theme", next)}
+        />
+      </Card>
+    </>
+  );
+}
+
+function Ai() {
+  const ai = useAi();
+  return (
+    <>
+      <Heading name="ai" hint={m.ai.hint} />
+      <Loaded resource={ai} rows={2}>
+        {(status) => <AiForm status={status} />}
+      </Loaded>
+    </>
+  );
+}
+
+type AiChoice = "off" | "anthropic" | "open_ai_compatible";
+const AI_CHOICES: { value: AiChoice; label: string }[] = [
+  { value: "off", label: m.ai.off },
+  { value: "anthropic", label: m.ai.anthropic },
+  { value: "open_ai_compatible", label: m.ai.compatible },
+];
+const AI_HINTS: Record<AiChoice, string> = {
+  off: m.ai.offHint,
+  anthropic: m.ai.anthropicHint,
+  open_ai_compatible: m.ai.compatibleHint,
+};
+const DEFAULT_MODEL = "claude-opus-5-6";
+
+type AiProblems = { model?: string; base_url?: string; key?: string; request?: string };
+
+function AiForm({ status }: { status: AiStatus }) {
+  const notify = useNotify();
+  const [choice, setChoice] = useState<AiChoice>(status.provider ?? "off");
+  const [model, setModel] = useState(status.model ?? "");
+  const [baseUrl, setBaseUrl] = useState(status.base_url ?? "");
+  const [key, setKey] = useState("");
+  const [problems, setProblems] = useState<AiProblems>({});
+  const [busy, setBusy] = useState(false);
+
+  // The server drops a saved key when the service or its address changes.
+  const keySaved =
+    status.has_key &&
+    status.provider === choice &&
+    (choice === "anthropic" || baseUrl.trim() === (status.base_url ?? ""));
+
+  const choose = (next: AiChoice) => {
+    setChoice(next);
+    setProblems({});
+    // The fields mean something different for each service, so old values do not carry over.
+    const saved = status.provider === next;
+    setModel(saved ? (status.model ?? "") : next === "anthropic" ? DEFAULT_MODEL : "");
+    setBaseUrl(saved ? (status.base_url ?? "") : "");
+    setKey("");
+  };
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    const found: AiProblems = {};
+    if (choice !== "off" && !model.trim()) found.model = m.ai.modelRequired;
+    if (choice === "open_ai_compatible" && !/^https?:\/\/\S+$/i.test(baseUrl.trim())) {
+      found.base_url = m.ai.baseUrlRequired;
+    }
+    if (choice === "anthropic" && !key && !keySaved) found.key = m.ai.keyRequired;
+    setProblems(found);
+    if (Object.keys(found).length > 0) return;
+
+    const draft: AiUpdate =
+      choice === "off"
+        ? { provider: null }
+        : {
+            provider: choice,
+            model: model.trim(),
+            ...(choice === "open_ai_compatible" ? { base_url: baseUrl.trim() } : {}),
+            ...(key ? { key } : {}),
+          };
+    setBusy(true);
+    try {
+      setResource("ai", await api.saveAi(draft));
+      setKey(clearIfSent(key));
+      notify.say(choice === "off" ? m.ai.turnedOff : m.ai.saved);
+    } catch (failure) {
+      setProblems({ request: messageOf(failure) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <form noValidate onSubmit={save} className="space-y-5">
+        <div>
+          <RadioChips label={m.ai.provider} options={AI_CHOICES} value={choice} onChange={choose} />
+          <p className="mt-3 text-sm text-muted-foreground">{AI_HINTS[choice]}</p>
+          {choice !== "off" && (
+            <p className="mt-2 text-sm text-muted-foreground">{m.ai.dataNote}</p>
+          )}
+        </div>
+        {problems.request && (
+          <Note tone="bad" alert>
+            {problems.request}
+          </Note>
+        )}
+        {choice === "open_ai_compatible" && (
+          <TextField
+            label={m.ai.baseUrl}
+            type="url"
+            value={baseUrl}
+            error={problems.base_url}
+            hint={m.ai.baseUrlHint}
+            onChange={(event) => setBaseUrl(event.target.value)}
+          />
+        )}
+        {choice !== "off" && (
+          <>
+            <ModelChoices
+              anthropic={choice === "anthropic"}
+              onChoose={(suggested) => {
+                setModel(suggested.model);
+                if (suggested.base_url) setBaseUrl(suggested.base_url);
+              }}
+            />
+            <TextField
+              label={m.ai.model}
+              autoComplete="off"
+              spellCheck={false}
+              value={model}
+              error={problems.model}
+              hint={choice === "anthropic" ? m.ai.modelHintAnthropic : m.ai.modelHintCompatible}
+              onChange={(event) => setModel(event.target.value)}
+            />
+            <TextField
+              label={m.ai.key}
+              type="password"
+              autoComplete="off"
+              optional={choice === "open_ai_compatible"}
+              value={key}
+              error={problems.key}
+              hint={
+                keySaved
+                  ? m.ai.keySaved
+                  : choice === "anthropic"
+                    ? m.ai.keyHint
+                    : `${m.ai.keyHintLocal} ${m.ai.keyHint}`
+              }
+              onChange={(event) => setKey(event.target.value)}
+            />
+          </>
+        )}
+        <Button look="primary" type="submit" busy={busy}>
+          {m.common.save}
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+/** Models that are known to work, with what to know about each. Any other name works too. */
+function ModelChoices({
+  anthropic,
+  onChoose,
+}: {
+  anthropic: boolean;
+  onChoose: (suggested: SuggestedModel) => void;
+}) {
+  const models = useAiModels();
+  const fitting = (models.data ?? []).filter((each) => (each.base_url === "") === anthropic);
+  if (fitting.length === 0) return null;
+  return (
+    <div>
+      <p className="mb-1.5 text-sm font-medium">{m.ai.suggestions}</p>
+      <ul className="divide-y rounded-card border">
+        {fitting.map((each) => (
+          <li key={each.model} className="flex items-center gap-4 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-mono text-sm break-words">{each.model}</p>
+              <p className="text-[0.8125rem] leading-snug text-muted-foreground">{each.note}</p>
+            </div>
+            <Button
+              size="small"
+              aria-label={m.ai.chooseModelLabel(each.model)}
+              onClick={() => onChoose(each)}
+            >
+              {m.ai.chooseModel}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Data() {
+  const notify = useNotify();
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      const url = URL.createObjectURL(await api.exportCsv());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = m.data.fileName(today());
+      link.click();
+      // The browser needs the address until the download has started.
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      notify.say(m.data.exported);
+    } catch (error) {
+      notify.problem(messageOf(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Heading name="data" hint={m.data.hint} />
+      <Block title={m.data.exportTitle} hint={m.data.exportBody}>
+        <Button icon="download" busy={busy} onClick={() => void download()}>
+          {busy ? m.data.exporting : m.data.exportButton}
+        </Button>
+      </Block>
+      <Block title={m.data.setupTitle} hint={m.data.setupBody}>
+        <LinkButton href={href("setup")} onClick={() => navigate("setup")}>
+          {m.data.setupButton}
+        </LinkButton>
+      </Block>
+    </>
+  );
+}

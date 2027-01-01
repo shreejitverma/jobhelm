@@ -1,0 +1,75 @@
+//! What can go wrong while reading a board, in words a person can act on.
+
+use std::time::Duration;
+
+/// Why a board could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SourceError {
+    /// The board name holds characters the service never uses.
+    #[error("\"{slug}\" is not a valid board name")]
+    InvalidSlug {
+        /// The name as given.
+        slug: String,
+    },
+    /// The service has no such board.
+    #[error("no job board was found for \"{board}\"; check the link")]
+    NotFound {
+        /// The board's key.
+        board: String,
+    },
+    /// The service wants credentials, or has blocked the request.
+    #[error("{host} refused to share this board; it may no longer be public")]
+    Refused {
+        /// The service's host name.
+        host: String,
+    },
+    /// The service asked for fewer requests and kept asking.
+    #[error("{host} is limiting requests; try again later")]
+    RateLimited {
+        /// The service's host name.
+        host: String,
+        /// How long it asked to wait, when it said.
+        retry_after: Option<Duration>,
+    },
+    /// The service answered with another error status.
+    #[error("{host} answered with error {status}")]
+    Status {
+        /// The service's host name.
+        host: String,
+        /// The HTTP status code.
+        status: u16,
+    },
+    /// The service could not be reached, or stopped answering.
+    #[error("could not reach {host}: {reason}")]
+    Network {
+        /// The service's host name.
+        host: String,
+        /// What happened.
+        reason: String,
+    },
+    /// A redirect left `https` or pointed inside a private network.
+    #[error("{host} redirected to an address JobHelm does not open")]
+    UnsafeRedirect {
+        /// The host that was asked.
+        host: String,
+    },
+    /// The answer was larger than any real board.
+    #[error("the answer from {host} was too large")]
+    TooLarge {
+        /// The service's host name.
+        host: String,
+    },
+    /// The answer was not in the documented format.
+    #[error("{host} sent an answer JobHelm could not read")]
+    Format {
+        /// The service's host name.
+        host: String,
+    },
+    /// The HTTPS client could not start.
+    #[error("could not start the web client: {reason}")]
+    Setup {
+        /// What happened.
+        reason: String,
+    },
+}

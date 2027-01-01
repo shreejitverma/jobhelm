@@ -1,2 +1,118 @@
-# jobhelm
-Your whole job search in one free app: find roles, check your CV, sync employer replies, and track every application. Private, local, built in Rust and TypeScript.
+<p align="center"><img src="web/public/favicon.svg" width="72" alt=""></p>
+
+<h1 align="center">JobHelm</h1>
+
+<p align="center"><strong>Your whole job search in one free app.</strong><br>
+Find roles, check your CV, catch every employer reply, and always know what to do next.</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#your-privacy">Your privacy</a> ·
+  <a href="#questions">Questions</a>
+</p>
+
+![The Today page, showing emails waiting for a decision, actions that are due, and new jobs](docs/images/today.png)
+
+Looking for work is a lot to keep in your head: tabs, versions of your CV, emails, and who you still need to chase.
+JobHelm keeps it all in one place, on your own computer.
+
+It works for any job and any level, from a first placement to a senior move.
+It is free, with no account, no ads, and no subscription.
+
+## What it does
+
+- **Finds jobs.** Follow the employers you care about. JobHelm reads their public job pages and shows what is new.
+- **Checks your CV.** Get a score with clear reasons and fixes, and see which words from a job description your CV already covers.
+- **Tracks every application.** Move each one from saved to offer, with notes and a next step, so nothing is forgotten.
+- **Catches employer replies.** Connect your email, and JobHelm spots interviews, tests, offers, and rejections. It suggests an update, and you approve it.
+- **Shows how it is going.** See your response rate, where applications stall, and which ones have gone quiet.
+- **Helps with writing, if you want.** Connect an AI service, or a free model on your own computer, to improve your CV or draft a cover letter. It marks anything your CV does not back up, so you can check it.
+
+| Pipeline | CV check |
+|---|---|
+| ![Applications on a board from saved to offer](docs/images/pipeline.png) | ![A CV score with its reasons and fixes](docs/images/cv.png) |
+
+## Install
+
+> **The first release is being finished.**
+> The downloads below will work once it is out. Until then, you can build it yourself.
+
+**Mac and Linux.** Open Terminal, paste this line, and press Enter:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shreejitverma/jobhelm/main/install.sh | sh
+```
+
+**Windows.** Download `jobhelm-windows-x64.zip` from the [latest release](https://github.com/shreejitverma/jobhelm/releases/latest), unzip it, and open `jobhelm.exe`.
+Windows may warn that it does not know the app, because it is new and not yet signed.
+Choose **More info**, then **Run anyway**.
+
+Then type `jobhelm`, or open the app.
+It opens in your browser, and a short setup guides you.
+
+<details>
+<summary>Build it yourself</summary>
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 22 or newer.
+
+```sh
+git clone https://github.com/shreejitverma/jobhelm.git
+cd jobhelm
+npm --prefix web ci && npm --prefix web run build
+cargo install --path crates/app
+```
+
+</details>
+
+## Your privacy
+
+- Everything you enter stays on your computer. Your job search is in one file, and your browser remembers the kind of work you want.
+- JobHelm has no server, and it sends no usage data to anyone.
+- It contacts only the job pages you follow or give it a link to, your own email provider, and an AI service if you connect one.
+- Email access is read-only. JobHelm never sends, deletes, or marks anything as read, and it downloads the text only of messages that look like job mail.
+- Passwords are kept in your computer's own password store.
+- **It never applies for you, and never changes an application from an email without asking.**
+
+## Questions
+
+**Does it apply to jobs automatically?**
+No, and that is on purpose.
+Each application tends to do worse when people send many at once, and automatic applying can break the rules of job sites.
+JobHelm helps you prepare each one well, and you send it.
+A browser extension that fills in forms for you to check is planned.
+
+**Do I need AI?**
+No. Finding jobs, checking your CV, reading replies, and tracking all work without it.
+
+**Can I add any employer?**
+Paste the link to its careers page in Settings.
+It works when the employer uses Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Recruitee, which many do.
+You can also add any application by hand.
+
+**What about LinkedIn and Indeed?**
+They do not allow apps to collect their jobs, so JobHelm does not.
+You can still track jobs you find there.
+
+**Which email works?**
+Gmail, iCloud, Yahoo, Fastmail, and most others that offer app passwords.
+Outlook.com and Hotmail do not, so they are not supported yet.
+
+**How good is the CV score?**
+It is JobHelm's own guide, based on [checks you can read](docs/CV_CHECKS.md).
+Treat it as advice, not a prediction.
+You may have read that software rejects 75% of CVs before anyone sees them; we found no reliable source for that.
+
+## Help make it better
+
+If something is confusing or wrong, please [open an issue](https://github.com/shreejitverma/jobhelm/issues).
+You do not need to be technical: saying where you got stuck helps.
+Please leave out personal details.
+
+Want to write code? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+If JobHelm helps you, a star helps other job seekers find it.
+
+## License
+
+[MIT](LICENSE). Free to use, change, and share.
+Made by [Shreejit Verma](https://www.shreejitverma.com).

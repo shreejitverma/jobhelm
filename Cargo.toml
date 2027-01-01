@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/shreejitverma/jobhelm"
+publish = false
+
+[workspace.dependencies]
+jobhelm-core = { path = "crates/core" }
+jobhelm-sources = { path = "crates/sources" }
+jobhelm-mail = { path = "crates/mail" }
+jobhelm-cv = { path = "crates/cv" }
+jobhelm-ai = { path = "crates/ai" }
+jiff = { version = "1.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+tempfile = "3"
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
+clap = { version = "4", features = ["derive", "env"] }
+csv = "1"
+directories = "6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+keyring = "4.2"
+mime_guess = "2"
+open = "5"
+rust-embed = "8"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

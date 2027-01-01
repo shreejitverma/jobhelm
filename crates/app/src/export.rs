@@ -1,0 +1,70 @@
+//! Applications as a spreadsheet.
+
+use jobhelm_core::{Application, Stage};
+
+const HEADER: [&str; 11] = [
+    "Company",
+    "Role",
+    "Stage",
+    "Applied on",
+    "Next action",
+    "Next action on",
+    "Link",
+    "Notes",
+    "Added",
+    "Changed",
+    "Id",
+];
+
+/// The applications as CSV.
+pub(crate) fn csv(applications: &[Application]) -> Result<Vec<u8>, csv::Error> {
+    let mut writer = csv::Writer::from_writer(Vec::new());
+    writer.write_record(HEADER)?;
+    for application in applications {
+        let draft = &application.draft;
+        let day = |day: Option<jiff::civil::Date>| day.map(|day| day.to_string());
+        let row = [
+            draft.company.clone(),
+            draft.role.clone(),
+            stage_name(draft.stage).to_owned(),
+            day(draft.applied_on).unwrap_or_default(),
+            draft.next_action.clone(),
+            day(draft.next_action_on).unwrap_or_default(),
+            draft.url.clone(),
+            draft.notes.clone(),
+            application.created_at.to_string(),
+            application.updated_at.to_string(),
+            application.id.to_string(),
+        ];
+        writer.write_record(row.map(harmless))?;
+    }
+    writer
+        .into_inner()
+        .map_err(|error| error.into_error().into())
+}
+
+/// Spreadsheets run a cell that starts like a formula. A quote in front makes
+/// it text.
+fn harmless(cell: String) -> String {
+    if cell.starts_with([
+        '=', '+', '-', '@', '\t', '\r', '\n', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+    ]) {
+        format!("'{cell}")
+    } else {
+        cell
+    }
+}
+
+/// A stage as people say it.
+pub(crate) const fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Saved => "Saved",
+        Stage::Applied => "Applied",
+        Stage::Assessment => "Assessment",
+        Stage::Interview => "Interview",
+        Stage::Offer => "Offer",
+        Stage::Accepted => "Accepted",
+        Stage::Rejected => "Rejected",
+        Stage::Withdrawn => "Withdrawn",
+    }
+}

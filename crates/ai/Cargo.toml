@@ -1,0 +1,25 @@
+[package]
+name = "jobhelm-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Optional AI help through a provider the user chooses"
+
+[dependencies]
+jobhelm-cv.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["time"] }
+ts-rs.workspace = true
+url = "2.5"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

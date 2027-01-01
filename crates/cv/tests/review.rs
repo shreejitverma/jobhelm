@@ -1,0 +1,589 @@
+//! Reviews of whole CVs: good ones score well, and every check finds what it is for.
+//! Every person, employer, and phone number in the fixtures is invented.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a panic in a test is the failure report"
+)]
+
+use jobhelm_cv::{
+    CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS, checks, from_text,
+    read,
+};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// The year "present" stands for in these tests.
+const THIS_YEAR: i16 = 2026;
+
+fn review(cv: &CvText, job: Option<&str>) -> CvReview {
+    jobhelm_cv::review(cv, job, THIS_YEAR)
+}
+
+fn fixtures(folder: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(folder)
+}
+
+fn load(path: &Path) -> CvText {
+    let bytes = std::fs::read(path).unwrap();
+    read(&bytes, path.file_name().unwrap().to_str().unwrap()).unwrap()
+}
+
+fn good(name: &str) -> CvText {
+    load(&fixtures("good").join(format!("{name}.md")))
+}
+
+fn codes(review: &CvReview) -> BTreeSet<&str> {
+    review
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect()
+}
+
+const GOOD: [(&str, u32); 5] = [
+    ("nurse", 100),
+    ("teacher", 100),
+    ("electrician", 96),
+    ("graduate", 100),
+    ("engineer", 100),
+];
+
+#[test]
+fn good_cvs_score_well_in_every_profession() {
+    for (name, score) in GOOD {
+        let review = review(&good(name), None);
+        assert_eq!(review.score, score, "{name}: {:#?}", review.findings);
+    }
+}
+
+/// Written in other styles than the five above, to catch checks that only fit those.
+#[test]
+fn ordinary_cvs_raise_no_false_alarms() {
+    let mut count = 0;
+    for entry in std::fs::read_dir(fixtures("ordinary")).unwrap() {
+        let path = entry.unwrap().path();
+        let review = review(&load(&path), None);
+        let costly: Vec<&str> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.points > 0)
+            .map(|finding| finding.code.as_str())
+            .filter(|code| !["short", "skills_heading_missing"].contains(code))
+            .collect();
+        assert!(costly.is_empty(), "{path:?}: {costly:?}");
+        assert!(review.score >= 90, "{path:?}: {}", review.score);
+        count += 1;
+    }
+    assert_eq!(count, 6);
+}
+
+#[test]
+fn files_read_the_same_as_their_text() {
+    for (file, name) in [
+        ("nurse-browser.pdf", "nurse"),
+        ("graduate-tex.pdf", "graduate"),
+        ("teacher.docx", "teacher"),
+    ] {
+        let from_file = load(&fixtures("files").join(file));
+        let review_of_file = review(&from_file, None);
+        assert!(
+            review_of_file.score >= 96,
+            "{file}: {:#?}",
+            review_of_file.findings
+        );
+
+        // Line breaks, bullets, and curly quotes may differ. The words and their order may not.
+        let words = |text: &str| -> Vec<String> {
+            text.replace('\u{2019}', "'")
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| word.chars().count() > 1)
+                .map(str::to_lowercase)
+                .collect()
+        };
+        assert_eq!(words(&from_file.text), words(&good(name).text), "{file}");
+        let bullets = |text: &str| text.lines().filter(|line| line.starts_with("- ")).count();
+        assert_eq!(
+            bullets(&from_file.text),
+            bullets(&good(name).text),
+            "{file}"
+        );
+    }
+}
+
+/// A side column, as many CV designs have, drawn by a browser.
+#[test]
+fn columns_are_read_one_after_the_other() {
+    let cv = load(&fixtures("files").join("cook-two-columns.pdf"));
+    let at = |text: &str| cv.text.find(text).unwrap_or_else(|| panic!("{text}"));
+    assert!(at("Ana Ruiz") < at("Menu planning") && at("Menu planning") < at("English, fluent"));
+    assert!(at("English, fluent") < at("Experience") && at("Experience") < at("Led a kitchen"));
+    let review = review(&cv, None);
+    let costly: Vec<&str> = review
+        .findings
+        .iter()
+        .filter(|finding| finding.points > 0)
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(costly, ["columns", "short"]);
+}
+
+#[test]
+fn a_bad_cv_scores_badly_and_says_why() {
+    let bad = load(&fixtures("bad").join("many-problems.txt"));
+    let review = review(&bad, None);
+    assert!(review.score < 50, "{}", review.score);
+    for code in [
+        "email_unreadable",
+        "heading_spelling",
+        "weak_openings",
+        "birth_date",
+        "dates_mixed",
+    ] {
+        assert!(
+            codes(&review).contains(code),
+            "{code}: {:?}",
+            codes(&review)
+        );
+    }
+    let weak = review
+        .findings
+        .iter()
+        .find(|finding| finding.code == "weak_openings")
+        .unwrap();
+    assert_eq!(weak.places.len(), 5);
+    assert_eq!(weak.places[0].section, "Work Experiance");
+    let line = bad
+        .text
+        .lines()
+        .nth(weak.places[0].line as usize - 1)
+        .unwrap();
+    assert!(line.starts_with(weak.places[0].excerpt.trim_end_matches("...")));
+}
+
+#[test]
+fn almost_no_text_does_not_earn_points_for_having_no_mistakes() {
+    let review = review(&from_text("hello there").unwrap(), None);
+    assert!(review.score <= 35, "{}", review.score);
+}
+
+/// The nurse's CV with one change.
+fn changed(from: &str, to: &str) -> CvText {
+    let mut cv = good("nurse");
+    assert!(cv.text.contains(from), "{from}");
+    cv.text = cv.text.replace(from, to);
+    cv
+}
+
+fn with_layout(layout: CvLayout) -> CvText {
+    CvText {
+        layout,
+        format: CvFormat::Pdf,
+        ..good("nurse")
+    }
+}
+
+fn with_job_points(points: &str) -> CvText {
+    from_text(&format!(
+        "Ana Ruiz\nana@example.com\n020 7946 0321\n\nExperience\nCook, Blue Door Cafe, 2019 - 2021\n{points}\n\nEducation\nSouthbank College, 2018\n\nSkills\nCooking, baking, cleaning, ordering, stock, rotas, allergens, and working with others in a small space\n{}",
+        "I like calm kitchens and clear plans. ".repeat(8)
+    ))
+    .unwrap()
+}
+
+/// A CV that has the problem, for every check. The review must name it.
+fn examples() -> Vec<(&'static str, CvText)> {
+    let contact = "Leeds, UK | 07700 900142 | amara.oduya@example.com";
+    let words = |count: usize| "calm and steady work every day ".repeat(count / 6);
+    vec![
+        ("email_missing", changed("amara.oduya@example.com", "")),
+        ("email_unreadable", changed("amara.oduya@example.com", "amara.oduya @ example.com")),
+        ("phone_missing", changed("07700 900142", "")),
+        (
+            "contact_in_header",
+            CvText {
+                layout: CvLayout { header_footer: contact.to_owned(), ..CvLayout::default() },
+                ..changed(contact, "Leeds")
+            },
+        ),
+        ("picture_of_text", with_layout(CvLayout { picture_pages: 1, ..CvLayout::default() })),
+        ("unreadable_characters", with_layout(CvLayout { unreadable_characters: 40, ..CvLayout::default() })),
+        ("columns", with_layout(CvLayout { columns: true, ..CvLayout::default() })),
+        ("text_boxes", with_layout(CvLayout { text_boxes: 1, ..CvLayout::default() })),
+        ("tables", with_layout(CvLayout { tables: 1, table_characters: 900, ..CvLayout::default() })),
+        ("spaced_letters", changed("Education\n", "E D U C A T I O N\n")),
+        ("file_format", good("nurse")),
+        ("headings_missing", from_text(&format!("Ana Ruiz\nana@example.com\n{}", words(300))).unwrap()),
+        (
+            "experience_heading_missing",
+            from_text("Ana Ruiz\nana@example.com\n\nSkills\nCooking\n\nMy Journey So Far\nCook, Blue Door Cafe, March 2019 - June 2021").unwrap(),
+        ),
+        ("education_heading_missing", {
+            let mut cv = changed("Education\n", "\n");
+            cv.text = cv.text.replace("Registration and Training\n", "\n");
+            cv
+        }),
+        ("skills_heading_missing", changed("Skills\n", "\n")),
+        ("heading_spelling", changed("Education\n", "Educaton\n")),
+        (
+            "language_not_checked",
+            from_text("Ana Ruiz\nana@example.com\n\nExperiencia\nCocinera en el restaurante de la plaza, con un equipo de cinco para el servicio de la noche y los pedidos del hotel").unwrap(),
+        ),
+        ("dates_missing", {
+            let mut cv = good("nurse");
+            cv.text = cv.text.replace("2021", "").replace("2018", "").replace("2015", "");
+            cv
+        }),
+        ("date_unclear", changed("March 2021 - Present", "03/04/2021 - Present")),
+        ("dates_backwards", changed("September 2018 - February 2021", "September 2021 - February 2018")),
+        ("dates_mixed", changed("September 2018 - February 2021", "09/2018 - 02/2021")),
+        ("date_short_year", changed("September 2018 - February 2021", "Sept '18 - Feb '21")),
+        ("too_little_text", from_text("Ana Ruiz\nCook").unwrap()),
+        (
+            "few_results",
+            with_job_points("- Cooked lunch\n- Ordered food from suppliers\n- Cleaned the kitchen each day\n- Talked with guests about allergies\n- Wrote the staff rota"),
+        ),
+        ("long_paragraphs", with_job_points(&words(120))),
+        (
+            "weak_openings",
+            with_job_points("- Responsible for serving 80 guests\n- Duties included ordering for 3 kitchens\n- Cut waste by half"),
+        ),
+        ("spelling", with_job_points("- Recieved an award for clean kitchens")),
+        ("long_points", with_job_points(&format!("- {}", words(66)))),
+        (
+            "repeated_openings",
+            with_job_points("- Cooked 80 lunches a day\n- Cooked for 3 weddings\n- Cooked 20 cakes a week\n- Cooked with 4 others"),
+        ),
+        ("repeated_word", with_job_points("- Cut waste in the the kitchen by half")),
+        ("very_short", from_text("Ana Ruiz\nCook").unwrap()),
+        (
+            "short",
+            from_text(&format!("Ana Ruiz\nana@example.com\n\nExperience\nCook, Blue Door Cafe, 2014 - 2021\n{}", words(84))).unwrap(),
+        ),
+        ("long", with_job_points(&"- Cooked lunch for 80 guests and planned the week\n".repeat(110))),
+        ("very_long", with_job_points(&"- Cooked lunch for 80 guests and planned the week\n".repeat(220))),
+        ("id_number", changed("References\n", "National Insurance number: QQ 12 34 56 C\n\nReferences\n")),
+        ("birth_date", changed("Leeds, UK", "Date of birth: 4 May 1991")),
+        ("marital_status", changed("Leeds, UK", "Marital status: single")),
+        ("personal_traits", changed("Leeds, UK", "Gender: female")),
+        ("photo", with_layout(CvLayout { portrait: true, ..CvLayout::default() })),
+    ]
+}
+
+#[test]
+fn every_check_finds_its_problem_and_costs_what_it_says() {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (code, cv) in examples() {
+        let review = review(&cv, None);
+        let finding = review
+            .findings
+            .iter()
+            .find(|finding| finding.code == code)
+            .unwrap_or_else(|| panic!("{code} not found: {:?}", codes(&review)));
+        let check = checks().iter().find(|check| check.code == code).unwrap();
+        assert_eq!(
+            (finding.group, finding.severity),
+            (check.group, check.severity),
+            "{code}"
+        );
+        assert!(finding.points <= check.points, "{code}");
+        seen.insert(code);
+    }
+    let job = [
+        ("job_terms_missing", "You must have a CSCS card."),
+        ("job_text_unclear", "Come and join us!"),
+    ];
+    for (code, text) in job {
+        assert!(
+            codes(&review(&good("nurse"), Some(text))).contains(code),
+            "{code}"
+        );
+        seen.insert(code);
+    }
+    let all: BTreeSet<&str> = checks().iter().map(|check| check.code).collect();
+    assert_eq!(seen, all, "every check needs an example");
+}
+
+#[test]
+fn a_single_change_to_a_good_cv_costs_only_its_own_points() {
+    for (code, cv) in examples() {
+        // These are built from scratch, or change more than one thing.
+        if cv.text.starts_with("Ana Ruiz")
+            || ["contact_in_header", "education_heading_missing"].contains(&code)
+        {
+            continue;
+        }
+        let review = review(&cv, None);
+        let costly: Vec<&str> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.points > 0 && finding.code != code)
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert!(costly.is_empty(), "{code} also gave {costly:?}");
+    }
+}
+
+#[test]
+fn the_score_is_the_sum_of_its_parts() {
+    assert_eq!(
+        CvGroup::ALL.iter().map(|group| group.points()).sum::<u32>(),
+        100
+    );
+    for (code, cv) in examples() {
+        let review = review(&cv, None);
+        assert_eq!(
+            review.groups.iter().map(|group| group.earned).sum::<u32>(),
+            review.score,
+            "{code}"
+        );
+        let lost: u32 = review.findings.iter().map(|finding| finding.points).sum();
+        assert_eq!(100 - lost, review.score, "{code}");
+        for finding in &review.findings {
+            assert!(
+                finding.places.len() <= 5 && !finding.fix.is_empty(),
+                "{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn messages_are_plain_and_say_what_the_score_is() {
+    for (_, cv) in examples() {
+        let review = review(&cv, Some("You must have a CSCS card."));
+        assert!(review.note.contains("JobHelm's own guide"));
+        for finding in &review.findings {
+            let text = format!("{} {}", finding.message, finding.fix);
+            assert!(!text.contains(['\u{2014}', '\u{2013}', '!']), "{text}");
+            assert!(
+                finding.message.ends_with('.') && finding.fix.ends_with('.'),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn work_words_are_not_private_details() {
+    let cv = with_job_points(
+        "- Checked the date of birth of 40 patients a day\n- Helped married couples with children aged 5\n- Age 60 and over: ran 2 lunch clubs",
+    );
+    let codes_found = review(&cv, None);
+    for code in [
+        "birth_date",
+        "marital_status",
+        "personal_traits",
+        "id_number",
+    ] {
+        assert!(!codes(&codes_found).contains(code), "{code}");
+    }
+}
+
+fn compared(name: &str) -> CvReview {
+    let job = std::fs::read_to_string(fixtures("jobs").join(format!("{name}.txt"))).unwrap();
+    let plain = review(&good(name), None);
+    let with_job = review(&good(name), Some(&job));
+    assert_eq!(
+        plain.score, with_job.score,
+        "a job text must not change the score"
+    );
+    with_job
+}
+
+#[test]
+fn each_profession_is_compared_with_its_job() {
+    for (name, matched, missing) in [
+        (
+            "nurse",
+            vec![
+                "NMC registration",
+                "intravenous therapy",
+                "Immediate Life Support",
+                "Wound care",
+            ],
+            vec!["Venepuncture", "non-invasive ventilation"],
+        ),
+        (
+            "teacher",
+            vec!["Qualified Teacher Status", "Key Stage 2", "SEND"],
+            vec!["enhanced DBS"],
+        ),
+        (
+            "electrician",
+            vec!["18th Edition", "2391", "ECS", "driving licence", "EICR"],
+            vec!["PAT testing", "IPAF"],
+        ),
+        (
+            "graduate",
+            vec!["Bachelor's degree", "PCR", "Excel", "R"],
+            vec!["Cell culture", "GLP"],
+        ),
+        (
+            "engineer",
+            vec!["Go", "PostgreSQL", "Kafka", "CI/CD"],
+            vec!["Docker", "GraphQL"],
+        ),
+    ] {
+        let found = compared(name);
+        for term in matched {
+            assert!(
+                found.matched.iter().any(|other| other == term),
+                "{name}: {term} in {:?}",
+                found.matched
+            );
+        }
+        for term in missing {
+            assert!(
+                found.missing.iter().any(|other| other == term),
+                "{name}: {term} in {:?}",
+                found.missing
+            );
+        }
+        // Benefits and alternatives are not asked of the person.
+        for term in [
+            "counselling",
+            "childcare",
+            "Java",
+            "Rust",
+            "MySQL",
+            "CSCS",
+            "chemistry",
+            "401k",
+        ] {
+            assert!(
+                !found.missing.iter().any(|other| other == term),
+                "{name}: {term}"
+            );
+        }
+    }
+    let nurse = compared("nurse");
+    let importance = |term: &str| {
+        let keywords = &nurse.job.as_ref().unwrap().keywords;
+        keywords
+            .iter()
+            .find(|keyword| keyword.term == term)
+            .unwrap()
+            .importance
+    };
+    assert_eq!(importance("Wound care"), CvImportance::Required);
+    assert_eq!(importance("Venepuncture"), CvImportance::Preferred);
+}
+
+#[test]
+fn the_guide_lists_every_check_with_its_weight() {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/CV_CHECKS.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    for group in CvGroup::ALL {
+        let row = format!("| {} | {} |", group.label(), group.points());
+        assert!(guide.contains(&row), "docs/CV_CHECKS.md needs: {row}");
+    }
+    for check in checks() {
+        let severity = format!("{:?}", check.severity).to_lowercase();
+        let row = format!(
+            "| `{}` | {severity} | {} | {} |",
+            check.code, check.points, check.about
+        );
+        assert!(guide.contains(&row), "docs/CV_CHECKS.md needs: {row}");
+    }
+}
+
+#[test]
+fn private_text_stays_out_of_debug_output() {
+    let cv = good("nurse");
+    let review = review(&cv, None);
+    let shown = format!("{cv:?} {review:?}");
+    assert!(
+        !shown.contains("Amara") && !shown.contains("07700"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_saved_cv_loads_again() {
+    let cv = good("nurse");
+    let saved = serde_json::to_string(&cv).unwrap();
+    assert_eq!(serde_json::from_str::<CvText>(&saved).unwrap(), cv);
+    let old = r#"{"file_name":"a.txt","format":"text","text":"Ana"}"#;
+    assert_eq!(
+        serde_json::from_str::<CvText>(old).unwrap().layout,
+        CvLayout::default()
+    );
+}
+
+/// The command line reads these names from the JSON.
+#[test]
+fn the_json_has_the_names_the_app_prints() {
+    let bad = load(&fixtures("bad").join("many-problems.txt"));
+    let json = serde_json::to_value(review(
+        &bad,
+        Some("You must have a CSCS card and know Excel."),
+    ))
+    .unwrap();
+    assert!(json["score"].is_u64());
+    assert_eq!(json["matched"], serde_json::json!([]));
+    assert_eq!(json["missing"], serde_json::json!(["CSCS card", "Excel"]));
+    let findings = json["findings"].as_array().unwrap();
+    for finding in findings {
+        for name in ["message", "fix", "where"] {
+            assert!(finding[name].is_string(), "{name}");
+        }
+    }
+    let weak = findings
+        .iter()
+        .find(|finding| finding["code"] == "weak_openings")
+        .unwrap();
+    assert_eq!(
+        weak["where"],
+        "Line 7 in Work Experiance: - Responsible for the shop floor, and 4 more places"
+    );
+    let without = serde_json::to_value(review(&bad, None)).unwrap();
+    assert_eq!(
+        (&without["matched"], &without["job"]),
+        (&serde_json::json!([]), &serde_json::Value::Null)
+    );
+}
+
+/// The longest text accepted, in shapes that could make a check slow.
+#[test]
+fn the_longest_texts_are_checked_quickly() {
+    let started = std::time::Instant::now();
+    for unit in [
+        "a ",
+        "\n",
+        "- Led a team of 4\n",
+        "1",
+        "@",
+        "2019 - ",
+        "a@",
+        "(",
+        "word",
+    ] {
+        let text = unit.repeat(MAX_TEXT_CHARS / unit.len());
+        if let Ok(cv) = from_text(&text) {
+            let _ = review(&cv, Some(&text));
+        }
+    }
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn present_is_the_year_the_caller_gives() {
+    let words = "Cared for patients on a busy ward and trained new staff. ".repeat(9);
+    let cv = from_text(&format!(
+        "Ana Ruiz\nana@example.org\n\nExperience\nNurse, Maplewood Care\n2024 - present\n{words}"
+    ))
+    .unwrap();
+    let length = |year| {
+        jobhelm_cv::review(&cv, None, year)
+            .findings
+            .into_iter()
+            .filter(|finding| finding.group == CvGroup::Length)
+            .map(|finding| finding.code)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(length(2024), [""; 0]);
+    assert_eq!(length(2030), ["short"]);
+}
