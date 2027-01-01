@@ -24,6 +24,10 @@ workplaces: Array<Workplace>,
  */
 posted_within_days: number | null, 
 /**
+ * Only postings that say what they pay.
+ */
+states_pay: boolean, 
+/**
  * Also postings that are no longer listed.
  */
 include_closed: boolean, 

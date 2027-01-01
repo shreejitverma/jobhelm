@@ -236,7 +236,7 @@ impl Message {
 }
 
 /// Lowercase words, split at anything that is not a letter or a digit.
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .replace(['\'', '\u{2019}'], "")
         .split(|c: char| !c.is_alphanumeric())
@@ -258,7 +258,7 @@ fn sender_words(name: &str) -> Vec<String> {
 }
 
 /// The words that name a company, without endings such as "Ltd".
-fn company_words(name: &str) -> Vec<String> {
+pub(crate) fn company_words(name: &str) -> Vec<String> {
     let mut company = words(name);
     while company.len() > 1
         && company
@@ -268,6 +268,11 @@ fn company_words(name: &str) -> Vec<String> {
         company.pop();
     }
     company
+}
+
+/// The same text for every way of writing one company: "ACME, Inc." is "acme".
+pub(crate) fn company_key(name: &str) -> String {
+    company_words(name).join(" ")
 }
 
 /// True when `needle` appears in `haystack` as consecutive whole words.

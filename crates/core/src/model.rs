@@ -122,9 +122,46 @@ pub struct Job {
     pub closed_at: Option<Timestamp>,
     /// Hidden by the user.
     pub hidden: bool,
+    /// What it pays, in the posting's own words. `None` when it does not say.
+    pub pay: Option<String>,
+    /// When the description was fetched on its own, for boards whose list
+    /// leaves it out.
+    #[ts(type = "string | null")]
+    pub described_at: Option<Timestamp>,
     /// The application made for it, if any.
     #[ts(type = "number | null")]
     pub application_id: Option<i64>,
+}
+
+/// How the user came across a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub enum FoundThrough {
+    /// The employer's own site.
+    EmployerSite,
+    /// A site that lists jobs of many employers.
+    JobBoard,
+    /// Someone who works there, or knows someone who does.
+    Referral,
+    /// A recruiter or agency.
+    Recruiter,
+    /// A fair, a talk, or another event.
+    Event,
+    /// Anything else.
+    Other,
+}
+
+impl FoundThrough {
+    /// Every way, in the order to offer them.
+    pub const ALL: [Self; 6] = [
+        Self::EmployerSite,
+        Self::JobBoard,
+        Self::Referral,
+        Self::Recruiter,
+        Self::Event,
+        Self::Other,
+    ];
 }
 
 /// Fields of an application the user can set.
@@ -152,6 +189,13 @@ pub struct ApplicationDraft {
     pub next_action_on: Option<Date>,
     /// Free text.
     pub notes: String,
+    /// How the user came across it, when they said.
+    pub found_through: Option<FoundThrough>,
+    /// The user worked for this employer before.
+    pub worked_there_before: bool,
+    /// The CV that was sent, when it is one of the saved ones.
+    #[ts(type = "number | null")]
+    pub cv_id: Option<i64>,
 }
 
 /// A tracked application.
@@ -164,6 +208,8 @@ pub struct Application {
     /// What the user recorded.
     #[serde(flatten)]
     pub draft: ApplicationDraft,
+    /// The name of the CV that was sent. It stays when that CV is removed.
+    pub cv_name: Option<String>,
     /// When it was added.
     #[ts(type = "string")]
     pub created_at: Timestamp,

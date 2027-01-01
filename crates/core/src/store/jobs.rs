@@ -11,7 +11,7 @@ use super::{
     Result, Store, StoreError,
     sql::{At, Code, Day, local_day},
 };
-use crate::{Job, Level, Posting, Workplace};
+use crate::{Job, Level, Posting, Workplace, pay::stated_pay};
 
 /// What one read of a board changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -39,6 +39,13 @@ pub struct JobQuery {
     /// Only postings at most this many days old. A posting without a date
     /// counts from the day JobHelm first saw it.
     pub posted_within_days: Option<u32>,
+    /// Only postings that say what they pay.
+    pub states_pay: bool,
+    /// Only postings with one of these locations, exactly as published. `None`
+    /// means any. The program works this out from the place the user typed.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub locations: Option<Vec<String>>,
     /// Also postings that are no longer listed.
     pub include_closed: bool,
     /// Also postings the user hid.
@@ -61,6 +68,8 @@ impl Default for JobQuery {
             levels: Vec::new(),
             workplaces: Vec::new(),
             posted_within_days: None,
+            states_pay: false,
+            locations: None,
             include_closed: false,
             include_hidden: false,
             limit: 50,
@@ -80,7 +89,8 @@ pub struct Page<T> {
 }
 
 const COLUMNS: &str = "j.id, j.source, j.external_id, j.company, j.title, j.url, j.location, \
-     j.workplace, j.level, j.posted_on, j.description, j.first_seen, j.closed_at, j.hidden, a.id";
+     j.workplace, j.level, j.posted_on, j.description, j.first_seen, j.closed_at, j.hidden, a.id, \
+     j.pay, j.described_at";
 const TABLES: &str = "jobs j LEFT JOIN applications a ON a.job_id = j.id";
 
 impl Store {
@@ -178,9 +188,63 @@ impl Store {
         Ok(())
     }
 
+    /// Stores one posting the user added, and returns it with whether it is new.
+    /// One that is already there is brought up to date and opened again.
+    pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {
+        let transaction = self.write()?;
+        let before = stored(&transaction, posting)?;
+        match &before {
+            None => insert(&transaction, posting, now)?,
+            Some(job) => update(&transaction, job, posting)?,
+        }
+        let job = stored(&transaction, posting)?.ok_or(StoreError::NotFound("job"))?;
+        transaction.commit()?;
+        Ok((job, before.is_none()))
+    }
+
+    /// Removes a posting the user added. One with an application stays, since
+    /// its text is part of what the user applied to.
+    pub fn delete_job(&mut self, job_id: i64, source: &str) -> Result<()> {
+        let transaction = self.write()?;
+        let found: Option<Option<i64>> = transaction
+            .query_row(
+                "SELECT a.id FROM jobs j LEFT JOIN applications a ON a.job_id = j.id
+                 WHERE j.id = ?1 AND j.source = ?2",
+                params![job_id, source],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match found {
+            None => return Err(StoreError::NotFound("job")),
+            Some(Some(_)) => {
+                return Err(StoreError::Conflict(
+                    "You have an application for this job. Delete that first.".into(),
+                ));
+            }
+            Some(None) => {}
+        }
+        transaction.execute("DELETE FROM jobs WHERE id = ?1", [job_id])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Every location that a listed posting has, each once.
+    pub fn locations(&self) -> Result<Vec<String>> {
+        Ok(self
+            .connection
+            .prepare("SELECT DISTINCT location FROM jobs")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Keeps a description that was fetched on its own, because the board's list
     /// leaves it out. Later reads of that list do not remove it.
-    pub fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job> {
+    pub fn set_description(
+        &mut self,
+        job_id: i64,
+        description: &str,
+        now: Timestamp,
+    ) -> Result<Job> {
         let transaction = self.write()?;
         let find = || -> Result<Job> {
             transaction
@@ -195,8 +259,15 @@ impl Store {
         let mut posting = find()?.posting;
         description.clone_into(&mut posting.description);
         transaction.execute(
-            "UPDATE jobs SET description = ?2, search_text = ?3 WHERE id = ?1",
-            params![job_id, posting.description, search_text(&posting)],
+            "UPDATE jobs SET description = ?2, search_text = ?3, pay = ?4, described_at = ?5
+             WHERE id = ?1",
+            params![
+                job_id,
+                posting.description,
+                search_text(&posting),
+                stated_pay(&posting.description),
+                At(now),
+            ],
         )?;
         let job = find()?;
         transaction.commit()?;
@@ -290,6 +361,14 @@ fn filter(query: &JobQuery) -> Result<(String, Vec<Value>)> {
             values.push(since.to_string().into());
         }
     }
+    if query.states_pay {
+        clauses.push("j.pay IS NOT NULL".into());
+    }
+    if let Some(locations) = &query.locations {
+        // One JSON value, because SQLite limits how many values a query can have.
+        clauses.push("j.location IN (SELECT value FROM json_each(?))".into());
+        values.push(serde_json::json!(locations).to_string().into());
+    }
     if !query.include_closed {
         clauses.push("j.closed_at IS NULL".into());
     }
@@ -329,8 +408,9 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
     transaction
         .prepare_cached(
             "INSERT INTO jobs (source, external_id, company, title, url, location, workplace,
-                 level, posted_on, description, search_text, listed_on, first_seen, last_listed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+                 level, posted_on, description, search_text, listed_on, first_seen, last_listed,
+                 pay)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
         )?
         .execute(params![
             posting.source,
@@ -346,6 +426,7 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
             search_text(posting),
             listed_on(posting, now),
             At(now),
+            stated_pay(&posting.description),
         ])?;
     Ok(())
 }
@@ -355,7 +436,7 @@ fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result
         .prepare_cached(
             "UPDATE jobs SET company = ?2, title = ?3, url = ?4, location = ?5, workplace = ?6,
                  level = ?7, posted_on = ?8, description = ?9, search_text = ?10, listed_on = ?11,
-                 closed_at = NULL
+                 pay = ?12, closed_at = NULL
              WHERE id = ?1",
         )?
         .execute(params![
@@ -370,6 +451,7 @@ fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result
             posting.description,
             search_text(posting),
             listed_on(posting, job.first_seen),
+            stated_pay(&posting.description),
         ])?;
     Ok(())
 }
@@ -416,5 +498,24 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         closed_at: row.get::<_, Option<At>>(12)?.map(|at| at.0),
         hidden: row.get(13)?,
         application_id: row.get(14)?,
+        pay: row.get(15)?,
+        described_at: row.get::<_, Option<At>>(16)?.map(|at| at.0),
     })
+}
+
+/// Reads the pay of postings stored before JobHelm looked for it.
+pub(super) fn read_pay(transaction: &Transaction<'_>) -> Result<()> {
+    let mut all = transaction.prepare("SELECT id, description FROM jobs")?;
+    let mut save = transaction.prepare("UPDATE jobs SET pay = ?2 WHERE id = ?1")?;
+    let mut rows = all.query([])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        if let Some(pay) = stated_pay(row.get_ref(1)?.as_str().unwrap_or_default()) {
+            found.push((row.get::<_, i64>(0)?, pay));
+        }
+    }
+    for (id, pay) in found {
+        save.execute(params![id, pay])?;
+    }
+    Ok(())
 }

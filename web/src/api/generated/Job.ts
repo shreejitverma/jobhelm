@@ -23,6 +23,15 @@ closed_at: string | null,
  */
 hidden: boolean, 
 /**
+ * What it pays, in the posting's own words. `None` when it does not say.
+ */
+pay: string | null, 
+/**
+ * When the description was fetched on its own, for boards whose list
+ * leaves it out.
+ */
+described_at: string | null, 
+/**
  * The application made for it, if any.
  */
 application_id: number | null, 

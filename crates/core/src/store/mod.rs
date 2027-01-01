@@ -1,19 +1,31 @@
 //! Everything JobHelm remembers, in one SQLite file.
 
 mod applications;
+mod cvs;
+mod imports;
 mod jobs;
 mod overview;
+mod people;
 mod replies;
+mod restore;
 mod sql;
 
 use std::{fs, path::Path, time::Duration};
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 
+pub use cvs::CvInfo;
+pub use imports::{ImportDone, ImportRecord, ImportUndone};
 pub use jobs::{BoardOutcome, JobQuery, Page};
-pub use overview::{Overview, Rates, StageCount, StaleApplication, WeekCount};
+pub use overview::{
+    Overview, Rates, SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication,
+    WeekCount,
+};
+pub use people::{FollowUp, Person, PersonDraft, PersonLink};
 pub use replies::Decision;
+pub use restore::{BackupSummary, Restored};
 
 /// What can go wrong in the store. Each message can be shown to the user.
 #[derive(Debug, thiserror::Error)]
@@ -54,7 +66,20 @@ pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 
 /// Each step takes the database from one version to the next. Never edit a step
 /// that has been released; add another.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("last_listed.sql")];
+const MIGRATIONS: &[Step] = &[
+    Step::Sql(include_str!("schema.sql")),
+    Step::Sql(include_str!("last_listed.sql")),
+    Step::Sql(include_str!("people.sql")),
+    Step::Code(jobs::read_pay),
+];
+
+/// One change to the database.
+#[derive(Clone, Copy)]
+enum Step {
+    Sql(&'static str),
+    /// For what SQL cannot do.
+    Code(fn(&Transaction<'_>) -> Result<()>),
+}
 
 /// How long to wait while another JobHelm is writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -185,14 +210,30 @@ fn decode<T: DeserializeOwned>(key: &str, value: &str) -> Result<T> {
     })
 }
 
+/// Refuses a change that was based on an older version of what is stored. The
+/// user may have changed it in another window since, and that must not be lost.
+fn check_based_on(stored: Timestamp, based_on: Timestamp) -> Result<()> {
+    if stored.as_microsecond() == based_on.as_microsecond() {
+        return Ok(());
+    }
+    Err(StoreError::Conflict(
+        "This was changed in another window since you opened it. Look at the newest version, \
+         then make your change again."
+            .into(),
+    ))
+}
+
 /// Runs the steps this database has not had yet, all or nothing.
-fn migrate(connection: &mut Connection, steps: &[&str]) -> Result<()> {
+fn migrate(connection: &mut Connection, steps: &[Step]) -> Result<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let done = usize::try_from(version).map_err(|_| StoreError::TooNew)?;
     let pending = steps.get(done..).ok_or(StoreError::TooNew)?;
     for step in pending {
-        transaction.execute_batch(step)?;
+        match step {
+            Step::Sql(sql) => transaction.execute_batch(sql)?,
+            Step::Code(code) => code(&transaction)?,
+        }
     }
     if !pending.is_empty() {
         let latest = i64::try_from(steps.len()).map_err(|_| StoreError::TooNew)?;
@@ -222,7 +263,9 @@ mod tests {
         let first = version(&connection);
 
         let mut steps = MIGRATIONS.to_vec();
-        steps.push("ALTER TABLE settings ADD COLUMN note TEXT NOT NULL DEFAULT 'none';");
+        steps.push(Step::Sql(
+            "ALTER TABLE settings ADD COLUMN note TEXT NOT NULL DEFAULT 'none';",
+        ));
         migrate(&mut connection, &steps).unwrap();
 
         assert_eq!(version(&connection), first + 1);
@@ -265,8 +308,8 @@ mod tests {
         let before = version(&connection);
 
         let mut steps = MIGRATIONS.to_vec();
-        steps.push("DROP TABLE settings;");
-        steps.push("THIS IS NOT SQL;");
+        steps.push(Step::Sql("DROP TABLE settings;"));
+        steps.push(Step::Sql("THIS IS NOT SQL;"));
         assert!(migrate(&mut connection, &steps).is_err());
 
         assert_eq!(version(&connection), before);

@@ -5,10 +5,13 @@
 
 mod matching;
 mod model;
+mod pay;
 mod store;
 
 pub use model::*;
 pub use store::{
-    BoardOutcome, Decision, JobQuery, Overview, Page, Rates, StageCount, StaleApplication, Store,
-    StoreError, WeekCount,
+    BackupSummary, BoardOutcome, CvInfo, Decision, FollowUp, ImportDone, ImportRecord,
+    ImportUndone, JobQuery, Overview, Page, Person, PersonDraft, PersonLink, Rates, Restored,
+    SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication, Store, StoreError,
+    WeekCount,
 };
