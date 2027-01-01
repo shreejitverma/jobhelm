@@ -1,0 +1,22 @@
+[package]
+name = "jobhelm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Your whole job search in one free, private app"
+
+[dependencies]
+jobhelm-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jobhelm-sources.workspace = true
+jobhelm-mail.workspace = true
+jobhelm-cv.workspace = true
+jobhelm-ai.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,198 @@
+# JobHelm design
+
+JobHelm is one free program that runs a whole job search on the user's own computer: find roles, check a CV, prepare an application, read employer replies, and see every application in one place.
+It is for anyone looking for work, in any field and at any level, including people who have never used a terminal.
+
+## Principles
+
+1. **Useful without AI.** Every core feature works with no account, key, or subscription. AI is an optional extra the user connects.
+2. **Private.** Data stays in one local database. Network requests go only to job boards, the user's own mail server, and an AI provider the user chose. No telemetry.
+3. **The user decides.** JobHelm never submits an application, sends a message, or changes a stage from an email without approval.
+4. **Honest.** It never invents experience for a CV. A failed source or folder is shown, never hidden.
+5. **One file to install.** The web app is embedded in the binary.
+
+## Parts
+
+| Path | Language | Job |
+|---|---|---|
+| `crates/core` | Rust | Domain types (`model.rs`, already written) and the SQLite store |
+| `crates/sources` | Rust | Public job boards to `Posting` |
+| `crates/mail` | Rust | Read-only IMAP to `Reply` |
+| `crates/cv` | Rust | CV text extraction and checks |
+| `crates/ai` | Rust | Optional AI providers |
+| `crates/app` | Rust | The `jobhelm` binary: command line, local server, embedded web app |
+| `web` | TypeScript | The dashboard (React, Vite, Tailwind) |
+
+Types that reach the browser derive `ts_rs::TS` and export to `web/src/api/generated/`.
+Commit the generated files; CI fails when they are stale.
+
+## Contracts
+
+These signatures are fixed so the parts can be built at the same time.
+Change one only by changing this document and every user of it.
+
+### core: store
+
+`Store::open(&Path) -> Result<Store, StoreError>` and `Store::in_memory()`.
+SQLite through `rusqlite` with the `bundled` feature, WAL, foreign keys on, and numbered migrations in `user_version`.
+`Store` is `Send`; the app puts it behind a mutex and calls it from `spawn_blocking`.
+
+```rust
+// Postings. `complete` is false when a board was only partly read: then nothing is closed.
+fn record_board(&mut self, source: &str, postings: &[Posting], complete: bool, now: Timestamp) -> Result<BoardOutcome>; // { added, updated, closed }
+fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, workplaces, posted_within_days, include_closed, include_hidden, limit, offset
+fn job(&self, id: i64) -> Result<Option<Job>>;
+fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
+// Applications. Every stage change is recorded in history.
+fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
+fn update_application(&mut self, id: i64, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
+fn delete_application(&mut self, id: i64) -> Result<()>;
+fn applications(&self) -> Result<Vec<Application>>;
+fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
+fn overview(&self, today: Date) -> Result<Overview>;     // count per stage, funnel (furthest stage ever reached), rates, due actions, stale applications, weekly counts
+// Email. Inserting the same message twice is a no-op. Approving applies the stage in the same transaction.
+fn queue_replies(&mut self, replies: &[Reply], now: Timestamp) -> Result<usize>;
+fn suggestions(&self) -> Result<Vec<Suggestion>>;
+fn decide(&mut self, suggestion_id: i64, decision: Decision, now: Timestamp) -> Result<()>; // Approve { application_id, stage } | Dismiss
+// Settings, boards to watch, mail checkpoints, and the saved CV text, as typed JSON values by key.
+fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>>;
+fn put<T: Serialize>(&mut self, key: &str, value: &T) -> Result<()>;
+```
+
+Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
+Shared mail domains (applicant-tracking systems, free mail) never identify a company.
+When two applications match equally, leave `application_id` empty and let the user choose.
+Never propose moving an application backwards, or out of a closed stage.
+
+### sources
+
+```rust
+pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Remotive, Arbeitnow, TheMuse, ... }
+impl Board {
+    pub fn from_url(url: &str) -> Option<Board>;  // paste a careers link, get a board
+    pub fn key(&self) -> String;                  // "greenhouse:acme"
+}
+pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool }
+pub struct Client { .. }                          // polite: per-host concurrency limit, timeouts, retry with backoff on 429 and 5xx, honest User-Agent "JobHelm/<version> (+repo url)", size limits
+impl Client { pub async fn read(&self, board: &Board, company: Option<&str>) -> Result<BoardRead, SourceError>; }
+pub fn level_of(title: &str) -> Option<Level>;
+pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields } starter list across many professions, not only tech
+```
+
+Use documented public endpoints only.
+Respect each source's terms: attribution where required, no LinkedIn or Indeed scraping, nothing behind a login.
+Only `https` links leave this crate.
+
+### mail
+
+```rust
+pub struct Account { pub address: String, pub host: String, pub port: u16 }
+pub fn guess_host(address: &str) -> Option<&'static str>;
+pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date }
+pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
+pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, options: &SyncOptions) -> Result<Vec<FolderRead>, MailError>;
+pub async fn test_login(account: &Account, password: &str) -> Result<Vec<String>, MailError>;
+pub fn is_job_mail(from_address: &str, from_name: &str, subject: &str, companies: &[String]) -> bool;
+pub fn classify(subject: &str, body: &str) -> Signal;
+```
+
+TLS only. Folders are opened with `EXAMINE`; fetches use `BODY.PEEK`.
+Headers decide what is job mail, and no other body is downloaded.
+A checkpoint is returned only for a folder that was read completely, and the caller saves it only after the replies are stored.
+
+### cv
+
+```rust
+pub fn read(bytes: &[u8], file_name: &str) -> Result<CvText, CvError>;      // pdf, docx, md, txt
+pub fn review(cv: &CvText, job_description: Option<&str>) -> CvReview;      // deterministic
+```
+
+`CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the matched and missing keywords.
+Every finding says what to do in plain words, and is right for any profession.
+Say clearly that the score is JobHelm's own guide, since employers' systems differ.
+
+### ai
+
+```rust
+pub enum Provider { Anthropic { model }, OpenAiCompatible { base_url, model } }  // the second covers Ollama and most others
+pub struct Assistant { .. }
+impl Assistant {
+    pub async fn improve_cv(&self, cv: &str, job: &str) -> Result<CvAdvice, AiError>;
+    pub async fn cover_letter(&self, cv: &str, job: &str, notes: &str) -> Result<String, AiError>;
+    pub async fn answer(&self, cv: &str, job: &str, question: &str) -> Result<String, AiError>;
+}
+```
+
+Prompts forbid inventing facts, and treat the posting as untrusted data, never as instructions.
+
+### app: server and command line
+
+`jobhelm` with no arguments starts the server on `127.0.0.1:4627` and opens the browser.
+Commands: `refresh`, `mail sync`, `cv check FILE [--job URL_OR_FILE]`, `list`, `export`, `backup FILE`, `where`.
+
+The server binds to loopback only.
+It rejects requests whose `Host` is not loopback, and any state-changing request without the header `X-JobHelm: 1` or with a foreign `Origin`.
+It sends a strict Content-Security-Policy.
+Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.
+
+All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
+
+| Route | Body or query | Returns |
+|---|---|---|
+| `GET /jobs` | `JobQuery` fields | `Page<Job>` |
+| `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |
+| `GET /boards` | | `BoardStatus[]` (key, company, last read, open jobs, error) |
+| `POST /boards` | `{ url, company? }` | `BoardStatus` |
+| `DELETE /boards/{key}` | | 204 |
+| `GET /catalog` | | `CatalogEntry[]` |
+| `POST /refresh` | | 202; progress through `GET /refresh` |
+| `GET /refresh` | | `RefreshStatus` (running, done, total, failures) |
+| `GET /applications` | | `Application[]` |
+| `POST /applications`, `PUT /applications/{id}` | `ApplicationDraft` | `Application` |
+| `DELETE /applications/{id}` | | 204 |
+| `GET /applications/{id}/history` | | `StageChange[]` |
+| `GET /overview` | | `Overview` |
+| `GET /mail` | | `MailStatus` (accounts without passwords, last sync, failures) |
+| `POST /mail/accounts` | `{ address, host?, port?, password }` | `MailStatus` |
+| `DELETE /mail/accounts/{address}` | | 204 |
+| `POST /mail/sync` | | `MailStatus` |
+| `GET /suggestions` | | `Suggestion[]` |
+| `POST /suggestions/{id}` | `Decision` | 204 |
+| `GET /cv`, `PUT /cv` | file upload | `{ file_name, text }` |
+| `POST /cv/review` | `{ job_id?, job_description? }` | `CvReview` |
+| `GET /ai`, `PUT /ai` | provider, model, base_url, key | `AiStatus` (never the key) |
+| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | see the `ai` contract | text or `CvAdvice` |
+| `GET /export` | | CSV of applications |
+
+### web
+
+Pages: Today (what needs attention), Jobs, Pipeline (board and table), Inbox (suggestions to approve), CV, Insights, Settings.
+First run is a short guided setup that can be skipped.
+
+The theme matches www.shreejitverma.com: Inter for text and JetBrains Mono for small labels, 8px corners, thin borders, dark by default with a light option.
+
+| Token | Dark | Light |
+|---|---|---|
+| background | `#000000` | `#fafafa` |
+| foreground | `#fafafa` | `#09090b` |
+| card | `#0a0a0a` | `#ffffff` |
+| border | `#27272a` | `#e4e4e7` |
+| muted | `#18181b` | `#f4f4f5` |
+| muted text | `#a1a1aa` | `#52525b` |
+| accent | `#22d3ee` | `#0b6882` |
+| text on accent | `#000000` | `#ffffff` |
+| good, warn, bad | `#53c556` `#fbb315` `#ff8a8a` | `#006c10` `#8a5300` `#b42324` |
+| charts 1 to 6 | `#338ced` `#e76624` `#00a888` `#d28e05` `#e24d8b` `#0aac23` | `#257de0` `#f47230` `#00b894` `#f2a600` `#ee7fac` `#008a17` |
+
+WCAG AA contrast, full keyboard use, and no meaning carried by color alone.
+Bundle the fonts; the page loads nothing from other sites.
+
+## Writing
+
+Plain words, short sentences, no jargon, no hype, no emoji, and a plain hyphen instead of an em dash.
+Say what happened, and what to do next.
+
+## Later
+
+- A browser extension (TypeScript) that fills in application forms from the saved profile, for the user to check and submit.
+- More sources, more languages, and signed installers.
