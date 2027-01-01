@@ -13,14 +13,20 @@ import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { Icon, type IconName, Logo } from "../ui/icons.tsx";
-import { useSuggestions } from "./data.ts";
+import { usePeople, useSuggestions } from "./data.ts";
 
 // On a phone the first four get a place in the bottom bar, and the rest sit behind More.
-const BAR_PAGES: readonly PageName[] = PAGES.slice(0, 4);
-const MORE_PAGES: readonly PageName[] = PAGES.slice(4);
+const IN_BAR = 4;
+
+/** The pages in the menus. People joins them once there is someone to show. */
+function usePages(current: PageName): readonly PageName[] {
+  const people = usePeople().data?.length ?? 0;
+  return PAGES.filter((name) => name !== "people" || people > 0 || current === "people");
+}
 
 export function Shell({ page, children }: { page: PageName; children: ReactNode }) {
   const waiting = useSuggestions().data?.length ?? 0;
+  const pages = usePages(page);
   const main = useRef<HTMLElement>(null);
   const firstPage = useRef(true);
 
@@ -59,7 +65,7 @@ export function Shell({ page, children }: { page: PageName; children: ReactNode 
           </a>
           <nav aria-label={m.app.mainNav} className="hidden flex-1 nav:block">
             <ul className="flex items-center gap-1">
-              {PAGES.map((name) => (
+              {pages.map((name) => (
                 <li key={name}>
                   <a
                     href={href(name)}
@@ -87,7 +93,7 @@ export function Shell({ page, children }: { page: PageName; children: ReactNode 
       >
         <PageBoundary key={page}>{children}</PageBoundary>
       </main>
-      <BottomBar page={page} waiting={waiting} />
+      <BottomBar page={page} pages={pages} waiting={waiting} />
     </>
   );
 }
@@ -102,9 +108,17 @@ function WaitingCount({ count }: { count: number }) {
   );
 }
 
-function BottomBar({ page, waiting }: { page: PageName; waiting: number }) {
+function BottomBar({
+  page,
+  pages,
+  waiting,
+}: {
+  page: PageName;
+  pages: readonly PageName[];
+  waiting: number;
+}) {
   const [more, setMore] = useState(false);
-  const inMore = MORE_PAGES.includes(page);
+  const inMore = !pages.slice(0, IN_BAR).includes(page);
   const item =
     "relative flex h-16 w-full flex-col items-center justify-center gap-1 text-[0.6875rem] font-medium text-muted-foreground aria-[current=page]:text-accent";
   return (
@@ -113,7 +127,7 @@ function BottomBar({ page, waiting }: { page: PageName; waiting: number }) {
       className="fixed inset-x-0 bottom-0 z-30 border-t bg-background pb-[env(safe-area-inset-bottom)] nav:hidden"
     >
       <ul className="grid grid-cols-5">
-        {BAR_PAGES.map((name) => (
+        {pages.slice(0, IN_BAR).map((name) => (
           <li key={name}>
             <a href={href(name)} aria-current={name === page ? "page" : undefined} className={item}>
               <Icon name={name as IconName} className="size-5" />
@@ -142,7 +156,7 @@ function BottomBar({ page, waiting }: { page: PageName; waiting: number }) {
       {more && (
         <Dialog title={m.app.moreTitle} onClose={() => setMore(false)}>
           <ul className="space-y-2">
-            {MORE_PAGES.map((name) => (
+            {pages.slice(IN_BAR).map((name) => (
               <li key={name}>
                 <a
                   href={href(name)}

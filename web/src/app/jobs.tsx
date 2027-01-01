@@ -1,5 +1,6 @@
-import type { Job, JobQuery } from "../api/types.ts";
-import { formatList, formatRelativeDay } from "../lib/format.ts";
+import type { JobSearch } from "../api/client.ts";
+import type { Job } from "../api/types.ts";
+import { daysFromToday, formatList, formatRelativeDay } from "../lib/format.ts";
 import type { LookingFor } from "../lib/preferences.ts";
 import { m } from "../messages.ts";
 import { Facts, StageTag, Tag } from "../ui/layout.tsx";
@@ -10,8 +11,10 @@ export function JobFacts({ job }: { job: Job }) {
     <Facts
       items={[
         job.location,
+        job.location_unclear && m.jobs.locationUnclear,
         job.workplace && m.workplaces[job.workplace],
         job.level && m.levels[job.level],
+        job.pay && <span className="text-foreground">{job.pay}</span>,
       ]}
     />
   );
@@ -22,6 +25,11 @@ export function jobDate(job: Job): string {
   return job.posted_on
     ? m.jobs.postedOn(formatRelativeDay(job.posted_on))
     : m.jobs.firstSeen(formatRelativeDay(job.first_seen));
+}
+
+/** Days since it went up, or since JobHelm first saw it. */
+export function daysUp(job: Job): number {
+  return -daysFromToday(job.posted_on ?? job.first_seen);
 }
 
 /** Names the feed a job comes from. The feeds ask for that credit wherever their jobs are shown. */
@@ -44,10 +52,11 @@ export function JobState({ job }: { job: Job }) {
   return null;
 }
 
-export function queryFor(lookingFor: LookingFor | null): Partial<JobQuery> {
+export function queryFor(lookingFor: LookingFor | null): Partial<JobSearch> {
   return lookingFor
     ? {
         text: lookingFor.text,
+        place: lookingFor.place,
         levels: lookingFor.levels,
         workplaces: lookingFor.workplaces,
       }
@@ -60,6 +69,7 @@ export function describeLookingFor(lookingFor: LookingFor | null): string {
   return formatList(
     [
       lookingFor.text.trim(),
+      lookingFor.place.trim(),
       ...lookingFor.levels.map((level) => m.levels[level]),
       ...lookingFor.workplaces.map((workplace) => m.workplaces[workplace]),
     ].filter(Boolean),

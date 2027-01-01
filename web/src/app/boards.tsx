@@ -1,7 +1,7 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
-import { invalidate } from "../api/store.ts";
-import type { BoardStatus, CatalogEntry } from "../api/types.ts";
+import { invalidate, useResource } from "../api/store.ts";
+import type { BoardStatus, StarterBoard } from "../api/types.ts";
 import { formatAgo, formatTime } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
@@ -39,6 +39,12 @@ export function WatchedBoards() {
                         board.next_read && m.boards.nextRead(formatTime(board.next_read)),
                       ]}
                     />
+                    {board.question && (
+                      <p className="mt-2 flex gap-2 text-sm">
+                        <Icon name="info" className="mt-0.5 size-4 text-accent" />
+                        {board.question}
+                      </p>
+                    )}
                     {board.error && (
                       <p className="mt-2 flex gap-2 text-sm">
                         <Icon name="warning" className="mt-0.5 size-4 text-warn" />
@@ -153,50 +159,102 @@ export function AddBoard() {
   );
 }
 
-/** The starter list. Each button turns watching on or off. */
-export function CatalogPicker() {
+/**
+ * One box for every employer. A name searches about 25,000 of them; without one it shows a starter
+ * list by kind of work. Each button turns following on or off.
+ */
+export function FindEmployers() {
   const catalog = useCatalog();
   const boards = useBoards();
+  const [name, setName] = useState("");
+  const wanted = name.trim();
   return (
-    <Loaded resource={catalog}>
-      {(entries) => (
-        <Loaded resource={boards}>
-          {(watched) => <CatalogList entries={entries} watched={watched} />}
-        </Loaded>
-      )}
+    <div>
+      <TextField
+        label={m.boards.find}
+        type="search"
+        autoComplete="off"
+        value={name}
+        hint={m.boards.findHint}
+        onChange={(event) => setName(event.target.value)}
+      />
+      <div className="mt-6">
+        {wanted.length >= 2 ? (
+          <Found name={wanted} boards={boards.data ?? []} />
+        ) : (
+          <Loaded resource={catalog}>
+            {(entries) => (
+              <Loaded resource={boards}>
+                {(watched) => <StarterList entries={entries} watched={watched} />}
+              </Loaded>
+            )}
+          </Loaded>
+        )}
+      </div>
+      <details className="mt-6 border-t pt-4">
+        <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+          {m.boards.notFound}
+        </summary>
+        <div className="mt-4">
+          <AddBoard />
+        </div>
+      </details>
+    </div>
+  );
+}
+
+const TYPING_PAUSE_MS = 200;
+
+function Found({ name, boards }: { name: string; boards: BoardStatus[] }) {
+  // Wait for a pause in typing, and keep the last results on screen until the next ones are here.
+  const [asked, setAsked] = useState(name);
+  useEffect(() => {
+    const timer = setTimeout(() => setAsked(name), TYPING_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [name]);
+  const found = useResource(`employers?${asked}`, () => api.searchEmployers(asked));
+  const last = useRef<StarterBoard[]>(undefined);
+  if (found.data) last.current = found.data;
+  const keys = new Set(boards.map((board) => board.key));
+  const shown = { ...found, data: found.data ?? (found.error ? undefined : last.current) };
+  return (
+    <Loaded resource={shown} rows={2}>
+      {(entries) =>
+        entries.length === 0 ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {m.boards.noneFound(asked)}
+          </p>
+        ) : (
+          <ul aria-label={m.boards.found} className="grid gap-3 sm:grid-cols-2">
+            {entries.map((entry) => (
+              <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
+            ))}
+          </ul>
+        )
+      }
     </Loaded>
   );
 }
 
-function CatalogList({ entries, watched }: { entries: CatalogEntry[]; watched: BoardStatus[] }) {
+function StarterList({ entries, watched }: { entries: StarterBoard[]; watched: BoardStatus[] }) {
   const keys = new Set(watched.map((board) => board.key));
   // New choices come first. The order is set once, so rows stay put while you press buttons.
   const [ordered] = useState(() =>
     [...entries].sort((a, b) => Number(keys.has(a.board)) - Number(keys.has(b.board))),
   );
-  const [word, setWord] = useState("");
   const [field, setField] = useState("");
   const [all, setAll] = useState(false);
   const fields = [...new Set(entries.flatMap((entry) => entry.fields))].sort();
-  const wanted = word.trim().toLocaleLowerCase();
-  const matches = ordered.filter(
-    (entry) =>
-      (!field || entry.fields.includes(field)) &&
-      `${entry.company} ${entry.fields.join(" ")}`.toLocaleLowerCase().includes(wanted),
-  );
+  const matches = ordered.filter((entry) => !field || entry.fields.includes(field));
   const shown = all ? matches : matches.slice(0, SHOWN_AT_FIRST);
 
   return (
     <div>
-      <div className="mb-4 grid gap-4 sm:grid-cols-[1fr_14rem]">
-        <TextField
-          label={m.boards.catalogSearch}
-          type="search"
-          value={word}
-          onChange={(event) => setWord(event.target.value)}
-        />
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
+        <p className="text-sm font-medium">{m.boards.starter}</p>
         <SelectField
           label={m.boards.catalogField}
+          className="w-56"
           value={field}
           onChange={(event) => setField(event.target.value)}
         >
@@ -208,18 +266,11 @@ function CatalogList({ entries, watched }: { entries: CatalogEntry[]; watched: B
           ))}
         </SelectField>
       </div>
-      <p role="status" className="label-mono mb-3">
-        {m.boards.catalogCount(matches.length)}
-      </p>
-      {matches.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{m.boards.catalogNone}</p>
-      ) : (
-        <ul aria-label={m.boards.catalogTitle} className="grid gap-3 sm:grid-cols-2">
-          {shown.map((entry) => (
-            <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
-          ))}
-        </ul>
-      )}
+      <ul aria-label={m.boards.catalogTitle} className="grid gap-3 sm:grid-cols-2">
+        {shown.map((entry) => (
+          <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
+        ))}
+      </ul>
       {shown.length < matches.length && (
         <Button look="quiet" size="small" className="mt-3" onClick={() => setAll(true)}>
           {m.boards.showAll(matches.length)}
@@ -229,7 +280,7 @@ function CatalogList({ entries, watched }: { entries: CatalogEntry[]; watched: B
   );
 }
 
-function CatalogRow({ entry, watched }: { entry: CatalogEntry; watched: boolean }) {
+function CatalogRow({ entry, watched }: { entry: StarterBoard; watched: boolean }) {
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
   const toggle = async () => {
@@ -252,7 +303,7 @@ function CatalogRow({ entry, watched }: { entry: CatalogEntry; watched: boolean 
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold">{entry.company}</p>
         <p className="text-[0.8125rem] leading-snug text-muted-foreground">
-          {entry.fields.join(", ")}
+          {entry.fields.length > 0 ? entry.fields.join(", ") : m.boards.on(entry.service)}
         </p>
       </div>
       <Button

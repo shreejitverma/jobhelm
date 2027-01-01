@@ -24,8 +24,8 @@ describe("the CV check", () => {
     useServer();
     open("#/cv");
     const score = within(await screen.findByRole("region", { name: m.cv.scoreTitle }));
-    expect(score.getByText(m.cv.scoreOf(86))).toBeInTheDocument();
-    expect(score.getByText("3 of 15")).toBeVisible();
+    expect(score.getByText(m.cv.scoreOf(84))).toBeInTheDocument();
+    expect(score.getByText("21 of 35")).toBeVisible();
     expect(score.getByText(/JobHelm's own guide/)).toBeVisible();
     const urgent = within(screen.getByRole("region", { name: m.severities.high }));
     expect(urgent.getByText(/Add a number or a result/)).toBeVisible();
@@ -47,7 +47,10 @@ describe("the CV check", () => {
     await screen.findByRole("list", { name: m.cv.matched });
     expect(words(m.cv.matched)).toEqual(["SQL"]);
     expect(words(m.cv.missing)).toEqual(["Figma"]);
-    expect(changes(server).at(-1)?.body).toEqual({ job_description: "We need SQL and Figma" });
+    expect(changes(server).at(-1)?.body).toEqual({
+      cv_id: 1,
+      job_description: "We need SQL and Figma",
+    });
   });
 
   it("compares the CV with the job the user came from", async () => {
@@ -57,10 +60,11 @@ describe("the CV check", () => {
     expect(words(m.cv.matched)).toContain(`SQL ${m.cv.required}`);
     expect(words(m.cv.missing)).toContain("Python");
     expect(screen.getByText(/If you have one of these, show it/)).toBeVisible();
+    expect(screen.getByText(/mentions \d+% of the terms/)).toBeVisible();
     expect(screen.getByLabelText(m.cv.matchSource)).toHaveDisplayValue(
       "Senior data analyst at Tallgrass Insights",
     );
-    expect(changes(server)[0]?.body).toEqual({ job_id: 19 });
+    expect(changes(server)[0]?.body).toEqual({ cv_id: 1, job_id: 19 });
   });
 
   it("starts with an upload, and refuses a file it cannot read", async () => {
@@ -88,7 +92,7 @@ describe("a CV without a file", () => {
     await user.type(screen.getByLabelText(m.cv.pasteCvLabel), "Robin, SQL");
     await user.click(screen.getByRole("button", { name: m.cv.pasteCvButton }));
     expect(await screen.findByRole("region", { name: m.cv.scoreTitle })).toBeVisible();
-    expect(changes(server)[0]).toMatchObject({ path: "/cv", body: { text: "Robin, SQL" } });
+    expect(changes(server)[0]).toMatchObject({ path: "/cvs", body: { text: "Robin, SQL" } });
   });
 });
 
@@ -160,5 +164,80 @@ describe("AI help", () => {
         body: { job_id: 2, question: "Why us?" },
       }),
     );
+  });
+});
+
+describe("several CVs", () => {
+  it("has one main CV, and compares with the one that is chosen", async () => {
+    const server = useServer();
+    const { user } = open("#/cv");
+    expect(await screen.findByText(m.cv.main)).toBeVisible();
+    expect(screen.queryByLabelText(m.cv.which)).toBeNull();
+
+    const input = screen.getByLabelText(m.cv.addAnother, { selector: "input" });
+    await user.upload(input, new File(["Care work and SQL"], "care.txt"));
+    const picker = await screen.findByLabelText(m.cv.which);
+    await waitFor(() => expect(picker).toHaveDisplayValue("care"));
+    await waitFor(() =>
+      expect(changes(server).at(-1)).toMatchObject({ path: "/cv/review", body: { cv_id: 1000 } }),
+    );
+    await user.click(screen.getByRole("button", { name: m.cv.makeMain }));
+    await waitFor(() => expect(picker).toHaveDisplayValue(m.cv.mainOption("care")));
+  });
+
+  it("keeps what was typed when a name is taken", async () => {
+    const server = useServer();
+    const first = server.state.cvs[0];
+    if (!first) throw new Error("no CV");
+    server.state.cvs.push({ ...first, id: 2, name: "Care", is_main: false });
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.rename }));
+    const name = screen.getByLabelText(m.cv.name);
+    await user.clear(name);
+    await user.type(name, "Care");
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    expect(await screen.findByText(/already have a CV called "Care"/)).toBeVisible();
+    expect(name).toHaveValue("Care");
+  });
+});
+
+describe("remembering achievements", () => {
+  it("keeps answers as private notes, and never loses what was typed", async () => {
+    const server = useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.rememberOpen }));
+    await user.selectOptions(await screen.findByLabelText(m.cv.workKind), "care");
+    const answer = await screen.findByLabelText(/better for the people you cared for/);
+    await user.type(answer, "Fewer falls");
+    const keep = screen.getAllByRole("button", { name: m.cv.keepNote })[0] as Element;
+    await user.click(keep);
+    expect(await screen.findByText(m.cv.noteKept)).toBeVisible();
+    const text = server.state.cvs[0]?.text;
+
+    // Another window changed the same note.
+    const note = server.state.answers.get(1)?.[0];
+    if (!note) throw new Error("no note");
+    Object.assign(note, { answer: "From elsewhere", updated_at: "2030-01-01T00:00:00Z" });
+    await user.type(answer, " on my ward");
+    await user.click(keep);
+    expect(await screen.findByText(/changed in another window/)).toBeVisible();
+    expect(answer).toHaveValue("Fewer falls on my ward");
+    await user.click(keep);
+    await waitFor(() =>
+      expect(server.state.answers.get(1)?.[0]?.answer).toBe("Fewer falls on my ward"),
+    );
+    expect(server.state.cvs[0]?.text).toBe(text);
+  });
+});
+
+describe("a word the user knows", () => {
+  it("is not asked about again, and can be removed in Settings", async () => {
+    useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.wordRight("rota") }));
+    await waitFor(() => expect(screen.queryByText(/Check this word/)).toBeNull());
+    window.location.hash = "#/settings?section=data";
+    await user.click(await screen.findByRole("button", { name: m.data.forgetWord("rota") }));
+    await waitFor(() => expect(screen.queryByText(m.data.words)).toBeNull());
   });
 });

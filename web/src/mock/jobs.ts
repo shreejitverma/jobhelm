@@ -65,7 +65,7 @@ export const EMPLOYERS: Employer[] = [
     fields: ["Teaching", "Design"],
     watched: true,
   },
-  { key: "remotive", name: "Remotive", fields: [], watched: true },
+  { key: "remotive", name: "Remotive", fields: ["Remote jobs"], watched: true },
   {
     key: "greenhouse:northquay",
     name: "Northquay Energy",
@@ -249,6 +249,13 @@ Flexible hours are possible. Tell us what you need.`,
 } as const;
 
 type Kind = keyof typeof ABOUT;
+
+/** Some employers say what they pay, and some do not. */
+const PAY: Partial<Record<Kind, string>> = {
+  nurse: "£31,000 to £38,000 per year",
+  care: "£12.90 an hour",
+  electrician: "£19 to £23 per hour",
+};
 type Row = [
   employer: string,
   title: string,
@@ -356,6 +363,8 @@ const FROM_FEED: Omit<Job, "id"> = {
   from_feed: true,
   pay: null,
   described_at: null,
+  added_by_user: false,
+  location_unclear: false,
   description_error: null,
 };
 
@@ -389,8 +398,10 @@ function toJob(
     description: daysAgo === null ? "" : ABOUT[kind],
     service: rulesOf(employer.key).service,
     from_feed: false,
-    pay: null,
+    pay: PAY[kind] ?? null,
     described_at: null,
+    added_by_user: false,
+    location_unclear: false,
     description_error: null,
   };
 }

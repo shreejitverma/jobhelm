@@ -3,9 +3,11 @@ import { usePreferences } from "../lib/preferences.ts";
 import { navigate, type PageName, useRoute } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { CvPage } from "../pages/cv.tsx";
+import { ImportPage } from "../pages/import.tsx";
 import { InboxPage } from "../pages/inbox.tsx";
 import { InsightsPage } from "../pages/insights.tsx";
 import { JobsPage } from "../pages/jobs.tsx";
+import { PeoplePage } from "../pages/people.tsx";
 import { PipelinePage } from "../pages/pipeline.tsx";
 import { SettingsPage } from "../pages/settings.tsx";
 import { SetupPage } from "../pages/setup.tsx";
@@ -22,6 +24,8 @@ const PAGE_CONTENT: Record<Exclude<PageName, "setup">, () => React.ReactNode> = 
   pipeline: PipelinePage,
   inbox: InboxPage,
   cv: CvPage,
+  people: PeoplePage,
+  import: ImportPage,
   insights: InsightsPage,
   settings: SettingsPage,
 };

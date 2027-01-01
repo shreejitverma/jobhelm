@@ -23,9 +23,10 @@ export function movesForward(from: Stage, to: Stage): boolean {
 
 /** The parts of an application the user can change, ready to send back. */
 export function draftOf(application: Application): ApplicationDraft {
-  const { job_id, company, role, url, stage, applied_on, next_action, next_action_on, notes } =
-    application;
-  return { job_id, company, role, url, stage, applied_on, next_action, next_action_on, notes };
+  // Whatever the server adds to an application is taken off, so a new field the user can set is
+  // sent back by itself and never lost.
+  const { id, created_at, updated_at, cv_name, ...draft } = application;
+  return draft;
 }
 
 export function emptyDraft(): ApplicationDraft {
@@ -39,6 +40,9 @@ export function emptyDraft(): ApplicationDraft {
     next_action: "",
     next_action_on: null,
     notes: "",
+    found_through: null,
+    worked_there_before: false,
+    cv_id: null,
   };
 }
 
@@ -51,7 +55,14 @@ export function draftFromJob(job: Job, stage: "saved" | "applied"): ApplicationD
     url: job.url,
     stage,
     applied_on: stage === "applied" ? today() : null,
+    found_through: foundThrough(job),
   };
+}
+
+/** JobHelm knows where it read a job. For one the user added, only they know. */
+function foundThrough(job: Job): ApplicationDraft["found_through"] {
+  if (job.added_by_user) return null;
+  return job.from_feed ? "job_board" : "employer_site";
 }
 
 /** Moving on from Saved means it was sent, so the date is filled in when it is missing. */

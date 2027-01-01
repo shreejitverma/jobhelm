@@ -1,6 +1,13 @@
-import { api, jobQueryString } from "../api/client.ts";
-import { useResource } from "../api/store.ts";
-import type { Application, Job, Overview, StaleApplication, Suggestion } from "../api/types.ts";
+import { api, jobQueryString, messageOf } from "../api/client.ts";
+import { invalidate, useResource } from "../api/store.ts";
+import type {
+  Application,
+  FollowUp,
+  Job,
+  Overview,
+  StaleApplication,
+  Suggestion,
+} from "../api/types.ts";
 import {
   useApplications,
   useBoards,
@@ -35,6 +42,7 @@ import {
   Section,
   StageTag,
 } from "../ui/layout.tsx";
+import { useNotify } from "../ui/toast.tsx";
 
 const SHOWN = 4;
 const NEW_JOBS_SHOWN = 6;
@@ -46,7 +54,10 @@ export function TodayPage() {
   const waiting = suggestions.data ?? [];
   const needs =
     overview.data && suggestions.data
-      ? waiting.length + overview.data.due.length + overview.data.stale.length
+      ? waiting.length +
+        overview.data.due.length +
+        overview.data.follow_ups.length +
+        overview.data.stale.length
       : undefined;
 
   return (
@@ -73,6 +84,7 @@ export function TodayPage() {
             {(data) => (
               <>
                 {data.due.length > 0 && <Due applications={data.due} />}
+                {data.follow_ups.length > 0 && <FollowUps asked={data.follow_ups} />}
                 {data.stale.length > 0 && <Stale quiet={data.stale} />}
                 <Counts overview={data} />
               </>
@@ -231,6 +243,51 @@ function Due({ applications }: { applications: Application[] }) {
   );
 }
 
+/** One gentle reminder about a referral. It is the user who decides and writes. */
+function FollowUps({ asked }: { asked: FollowUp[] }) {
+  const notify = useNotify();
+  const { openApplication } = usePanels();
+  const finish = async (each: FollowUp) => {
+    try {
+      await api.finishFollowUp(each.application_id, each.person_id);
+      await invalidate("overview");
+    } catch (error) {
+      notify.problem(messageOf(error));
+    }
+  };
+  return (
+    <Section title={m.today.referralTitle} hint={m.today.referralHint}>
+      <RowList label={m.today.referralTitle}>
+        {asked.map((each) => (
+          <li
+            key={`${each.application_id}-${each.person_id}`}
+            className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4 sm:px-5"
+          >
+            <div className="min-w-0 flex-1 basis-52">
+              <button
+                type="button"
+                onClick={() => openApplication(each.application_id)}
+                className="text-left font-semibold underline-offset-4 hover:text-accent hover:underline"
+              >
+                {m.today.referralAsked(each.name, each.company)}
+              </button>
+              <p className="label-mono mt-2">{formatRelativeDay(each.asked_on)}</p>
+            </div>
+            <Button
+              size="small"
+              icon="check"
+              aria-label={m.today.referralDoneLabel(each.name)}
+              onClick={() => void finish(each)}
+            >
+              {m.today.referralDone}
+            </Button>
+          </li>
+        ))}
+      </RowList>
+    </Section>
+  );
+}
+
 function Stale({ quiet }: { quiet: StaleApplication[] }) {
   const tracker = useTracker();
   return (
@@ -279,6 +336,7 @@ function NewJobs() {
   const what = describeLookingFor(lookingFor);
   const allJobs = href("jobs", {
     text: lookingFor?.text,
+    place: lookingFor?.place,
     levels: lookingFor?.levels.join(","),
     workplaces: lookingFor?.workplaces.join(","),
     posted: 7,

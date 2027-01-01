@@ -1,7 +1,8 @@
 import { type DragEvent, useId, useRef, useState } from "react";
-import { api, messageOf } from "../api/client.ts";
-import { invalidate, setResource } from "../api/store.ts";
-import type { SavedCv } from "../api/types.ts";
+import { api, type CvContent, messageOf } from "../api/client.ts";
+import { invalidate } from "../api/store.ts";
+import type { CvInfo } from "../api/types.ts";
+import { navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
 import { TextArea } from "../ui/form.tsx";
@@ -11,18 +12,18 @@ import { useNotify } from "../ui/toast.tsx";
 const ACCEPTED = [".pdf", ".docx", ".md", ".txt"];
 
 /** Gives a CV to JobHelm on this computer. Nothing leaves the machine. */
-function useUpload() {
+function useUpload(replaces: CvInfo | null) {
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const keep = async (send: () => Promise<SavedCv>) => {
+  const keep = async (content: CvContent) => {
     setBusy(true);
     setError(undefined);
     try {
-      const cv = await send();
-      setResource("cv", cv);
-      await invalidate("review");
-      notify.say(m.cv.uploaded(cv.file_name));
+      const cv = replaces ? await api.replaceCv(replaces, content) : await api.addCv(content);
+      await invalidate("cvs", "cv", "review");
+      if (!replaces) navigate("cv", { cv: cv.id }, true);
+      notify.say(m.cv.uploaded(cv.name));
     } catch (failure) {
       setError(messageOf(failure));
     } finally {
@@ -32,10 +33,10 @@ function useUpload() {
   const upload = async (file: File | undefined) => {
     if (!file) return;
     const name = file.name.toLowerCase();
-    if (ACCEPTED.some((ending) => name.endsWith(ending))) await keep(() => api.uploadCv(file));
+    if (ACCEPTED.some((ending) => name.endsWith(ending))) await keep(file);
     else setError(m.cv.wrongType);
   };
-  return { busy, error, upload, paste: (text: string) => keep(() => api.pasteCv(text)) };
+  return { busy, error, upload, paste: keep };
 }
 
 function FileButton({
@@ -81,7 +82,7 @@ function FileButton({
 }
 
 export function UploadArea() {
-  const { busy, error, upload, paste } = useUpload();
+  const { busy, error, upload, paste } = useUpload(null);
   const [text, setText] = useState("");
   const [over, setOver] = useState(false);
   const hintId = useId();
@@ -148,16 +149,12 @@ export function UploadArea() {
   );
 }
 
-export function ReplaceCv() {
-  const { busy, error, upload } = useUpload();
+/** Adds another CV, or puts a new file in the place of one. */
+export function CvFileButton({ label, replaces }: { label: string; replaces: CvInfo | null }) {
+  const { busy, error, upload } = useUpload(replaces);
   return (
     <div>
-      <FileButton
-        label={m.cv.replace}
-        look="secondary"
-        busy={busy}
-        onFile={(file) => void upload(file)}
-      />
+      <FileButton label={label} look="secondary" busy={busy} onFile={(file) => void upload(file)} />
       {error && (
         <p role="alert" className="mt-2 text-sm text-bad">
           {error}

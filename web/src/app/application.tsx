@@ -1,17 +1,18 @@
 import { type FormEvent, useId, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
-import type { Application, ApplicationDraft, Stage } from "../api/types.ts";
+import type { Application, ApplicationDraft, FoundThrough, Stage } from "../api/types.ts";
 import { formatMoment } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
 import { ALL_STAGES, draftOf, emptyDraft, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog } from "../ui/dialog.tsx";
-import { SelectField, TextArea, TextField } from "../ui/form.tsx";
+import { Checkbox, SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Loaded, Note, StageDot } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
-import { applicationsChanged, useApplications, useHistory } from "./data.ts";
+import { applicationsChanged, useApplications, useCvs, useHistory } from "./data.ts";
+import { PeopleHere } from "./people.tsx";
 
 type Errors = { company?: string; role?: string; url?: string };
 
@@ -148,7 +149,68 @@ function Fields({
         placeholder={m.application.notesPlaceholder}
         onChange={(event) => set({ notes: event.target.value })}
       />
+      <More draft={draft} set={set} />
     </div>
+  );
+}
+
+const WAYS = Object.keys(m.foundThrough) as FoundThrough[];
+
+/** Details that pay off later. Closed until one of them says something the user should see. */
+function More({
+  draft,
+  set,
+}: {
+  draft: ApplicationDraft;
+  set: (change: Partial<ApplicationDraft>) => void;
+}) {
+  const cvs = useCvs().data ?? [];
+  const [open] = useState(
+    () => draft.found_through !== null || draft.worked_there_before || draft.cv_id !== null,
+  );
+  return (
+    <details open={open} className="border-t pt-4">
+      <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+        {m.application.more}
+      </summary>
+      <div className="mt-4 space-y-5">
+        <div className="grid gap-5 sm:grid-cols-2">
+          <SelectField
+            label={m.application.foundThrough}
+            value={draft.found_through ?? ""}
+            onChange={(event) =>
+              set({ found_through: (event.target.value || null) as FoundThrough | null })
+            }
+          >
+            <option value="">{m.application.notRecorded}</option>
+            {WAYS.map((way) => (
+              <option key={way} value={way}>
+                {m.foundThrough[way]}
+              </option>
+            ))}
+          </SelectField>
+          {cvs.length > 0 && (
+            <SelectField
+              label={m.application.cvUsed}
+              value={draft.cv_id ?? ""}
+              onChange={(event) => set({ cv_id: Number(event.target.value) || null })}
+            >
+              <option value="">{m.application.notRecorded}</option>
+              {cvs.map((cv) => (
+                <option key={cv.id} value={cv.id}>
+                  {cv.name}
+                </option>
+              ))}
+            </SelectField>
+          )}
+        </div>
+        <Checkbox
+          label={m.application.workedThere}
+          checked={draft.worked_there_before}
+          onChange={(worked_there_before) => set({ worked_there_before })}
+        />
+      </div>
+    </details>
   );
 }
 
@@ -322,6 +384,14 @@ function EditApplication({
         )}
         <Fields {...form} />
       </form>
+      {application.cv_id === null && application.cv_name && (
+        <p className="mt-4 text-sm text-muted-foreground">
+          {m.application.cvGone(application.cv_name)}
+        </p>
+      )}
+      <div className="mt-8 border-t pt-6">
+        <PeopleHere company={application.company} application={application} />
+      </div>
       <History id={application.id} />
       {asking === "leave" && <DiscardDialog onDiscard={onClose} onStay={() => setAsking(null)} />}
       {asking === "delete" && (

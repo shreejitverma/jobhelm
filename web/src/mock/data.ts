@@ -2,10 +2,13 @@ import type {
   Application,
   BoardStatus,
   CvAdvice,
+  CvAnswer,
   FactKind,
   FactWarning,
+  ImportRecord,
   Job,
   MailAccountStatus,
+  Person,
   SavedCv,
   Signal,
   Stage,
@@ -23,7 +26,15 @@ export type State = {
   boards: BoardStatus[];
   accounts: MailAccountStatus[];
   lastSync: string | null;
-  cv: SavedCv | null;
+  cvs: SavedCv[];
+  people: Person[];
+  /** Reminders the user has dealt with, as `application-person`. */
+  reminded: Set<string>;
+  answers: Map<number, CvAnswer[]>;
+  /** Words the user said are right. */
+  words: string[];
+  lastImport: ImportRecord | null;
+  imported: number[];
 };
 
 /** A moment in the viewer's own time zone. */
@@ -335,6 +346,10 @@ function build(row: Row, id: number, jobs: Job[]): [Application, StageChange[]] 
       next_action: row.next?.[0] ?? "",
       next_action_on: row.next ? addDays(today(), row.next[1]) : null,
       notes: row.notes ?? "",
+      found_through: job ? (job.from_feed ? "job_board" : "employer_site") : "referral",
+      worked_there_before: false,
+      cv_id: null,
+      cv_name: null,
     },
     history,
   ];
@@ -383,6 +398,7 @@ export function fullState(): State {
         each.key === "recruitee:larkspur"
           ? "The site took too long to answer. JobHelm will try again next time."
           : null,
+      question: null,
     })),
     accounts: [
       {
@@ -393,7 +409,35 @@ export function fullState(): State {
       },
     ],
     lastSync,
-    cv: { file_name: "robin-ashdown-cv.pdf", text: SAMPLE_CV },
+    cvs: [
+      {
+        id: 1,
+        name: "Robin Ashdown",
+        file_name: "robin-ashdown-cv.pdf",
+        text: SAMPLE_CV,
+        is_main: true,
+        updated_at: ago(6),
+        applications: 0,
+      },
+    ],
+    people: [
+      {
+        id: 1,
+        name: "Imani Clarke",
+        company: "Copperline Electric",
+        role: "Site manager",
+        known_from: "Worked together at Larkspur",
+        contact: "imani.clarke@mail.example",
+        notes: "",
+        links: [],
+        updated_at: ago(12),
+      },
+    ],
+    reminded: new Set(),
+    answers: new Map(),
+    words: [],
+    lastImport: null,
+    imported: [],
   };
 }
 
@@ -407,6 +451,12 @@ export function emptyState(): State {
     boards: [],
     accounts: [],
     lastSync: null,
-    cv: null,
+    cvs: [],
+    people: [],
+    reminded: new Set(),
+    answers: new Map(),
+    words: [],
+    lastImport: null,
+    imported: [],
   };
 }

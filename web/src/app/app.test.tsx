@@ -108,12 +108,23 @@ describe("Settings", () => {
   it("explains a link that cannot be watched", async () => {
     useServer();
     const { user } = open("#/settings?section=boards");
-    await user.type(
-      await screen.findByLabelText(m.boards.url),
-      "https://www.linkedin.com/company/x",
-    );
+    await user.click(await screen.findByText(m.boards.notFound));
+    await user.type(screen.getByLabelText(m.boards.url), "https://www.linkedin.com/company/x");
     await user.click(screen.getByRole("button", { name: m.boards.add }));
     expect(await screen.findByText(/LinkedIn and Indeed do not allow this\. Look/)).toBeVisible();
+  });
+
+  it("finds any employer by name, and follows it", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=boards");
+    await user.type(await screen.findByLabelText(m.boards.find), "northquay");
+    await user.click(
+      await screen.findByRole("button", { name: m.boards.watchLabel("Northquay Energy") }),
+    );
+    await screen.findByRole("button", { name: m.boards.unwatchLabel("Northquay Energy") });
+    expect(server.state.boards.at(-1)?.key).toBe("greenhouse:northquay");
+    await user.type(screen.getByLabelText(m.boards.find), "zzz");
+    expect(await screen.findByText(m.boards.noneFound("northquayzzz"))).toBeVisible();
   });
 
   it("asks for the key again when the address of the AI service changes", async () => {

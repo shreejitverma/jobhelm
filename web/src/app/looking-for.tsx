@@ -12,8 +12,6 @@ const WORKPLACES = (Object.keys(m.workplaces) as Workplace[]).map((value) => ({
   label: m.workplaces[value],
 }));
 
-export const ANYTHING: LookingFor = { text: "", levels: [], workplaces: [] };
-
 export function LookingForFields({
   value,
   onChange,
@@ -29,6 +27,13 @@ export function LookingForFields({
         placeholder={m.looking.textPlaceholder}
         hint={m.looking.textHint}
         onChange={(event) => onChange({ ...value, text: event.target.value })}
+      />
+      <TextField
+        label={m.looking.place}
+        value={value.place}
+        placeholder={m.looking.placePlaceholder}
+        hint={m.looking.placeHint}
+        onChange={(event) => onChange({ ...value, place: event.target.value })}
       />
       <ChipGroup
         label={m.jobs.level}

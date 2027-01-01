@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Overview, StageCount, WeekCount } from "../api/types.ts";
+import type { Overview, SourceInsight, StageCount, WeekCount } from "../api/types.ts";
 import { useOverview } from "../app/data.ts";
 import { formatDate, formatNumber, formatPercent } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
@@ -27,6 +27,7 @@ export function InsightsPage() {
                 <Funnel funnel={data.funnel} />
                 <Weekly weeks={data.weeks} />
               </div>
+              {data.sources.counts.length > 0 && <Sources sources={data.sources} />}
               <Now stages={data.stages} />
             </div>
           )
@@ -72,6 +73,61 @@ function Rates({ overview }: { overview: Overview }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** Says which ways of finding jobs work, and no more than the numbers allow. */
+function Sources({ sources }: { sources: SourceInsight }) {
+  const { verdict } = sources;
+  const says =
+    verdict.kind === "not_enough"
+      ? m.insights.sourcesNotEnough(verdict.needed)
+      : verdict.kind === "clear"
+        ? m.insights.sourcesClear(m.foundThrough[verdict.best])
+        : m.insights.sourcesSame;
+  return (
+    <Card>
+      <h2 className="text-lg font-bold tracking-tight">{m.insights.sourcesTitle}</h2>
+      <p className="mt-1 mb-5 max-w-prose text-sm">{says}</p>
+      <table className="w-full text-sm">
+        <caption className="sr-only">{m.insights.sourcesTitle}</caption>
+        <thead>
+          <tr className="text-left text-muted-foreground">
+            <th scope="col" className="py-2 pr-4 font-medium">
+              {m.insights.sourcesWay}
+            </th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">
+              {m.insights.sourcesApplications}
+            </th>
+            <th scope="col" className="py-2 text-right font-medium">
+              {m.insights.sourcesInterviews}
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y border-t">
+          {sources.counts.map((count) => (
+            <tr key={count.found_through}>
+              <th scope="row" className="py-2.5 pr-4 text-left font-medium">
+                {m.foundThrough[count.found_through]}
+              </th>
+              <td className="py-2.5 pr-4 text-right font-mono">
+                {formatNumber(count.applications)}
+              </td>
+              <td className="py-2.5 text-right font-mono">
+                {count.interviews === null ? (
+                  <span className="font-sans text-muted-foreground">{m.insights.tooFew}</span>
+                ) : (
+                  formatNumber(count.interviews)
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-4 text-[0.8125rem] leading-relaxed text-muted-foreground">
+        {m.insights.sourcesNote}
+      </p>
+    </Card>
   );
 }
 

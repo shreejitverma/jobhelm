@@ -16,6 +16,8 @@ describe("filters in the address", () => {
     );
     expect(queryOf(filters)).toEqual({
       text: "nurse",
+      place: "",
+      states_pay: false,
       levels: ["entry"],
       workplaces: ["remote"],
       posted_within_days: 7,
@@ -177,5 +179,70 @@ describe("the Jobs page", () => {
     );
     expect((await titles()).length).toBeGreaterThan(20);
     expect(changes(server)).toEqual([]);
+  });
+});
+
+describe("finding jobs by place and pay", () => {
+  it("keeps unclear places in the list and says so", async () => {
+    useServer();
+    const { user } = open("#/jobs");
+    await titles();
+    await user.type(screen.getByRole("searchbox", { name: m.jobs.place }), "leeds");
+    await waitFor(() => expect(window.location.hash).toBe("#/jobs?place=leeds"));
+    await waitFor(async () => expect(await titles()).toContain("Primary school teacher"));
+    await waitFor(async () => expect(await titles()).not.toContain("Brand designer"));
+    expect((await screen.findAllByText(m.jobs.locationUnclear)).length).toBeGreaterThan(0);
+  });
+
+  it("says when it does not know a place, and shows jobs everywhere", async () => {
+    useServer();
+    open("#/jobs?place=Qwertyville");
+    expect(await screen.findByText(m.jobs.placeUnknown("Qwertyville"))).toBeVisible();
+    expect((await titles()).length).toBeGreaterThan(20);
+  });
+
+  it("can show only jobs that say what they pay", async () => {
+    useServer();
+    const { user } = open("#/jobs");
+    await titles();
+    await user.click(screen.getByRole("button", { name: m.jobs.filters }));
+    await user.click(screen.getByRole("checkbox", { name: m.jobs.statesPay }));
+    await waitFor(async () => expect(await titles()).not.toContain("Junior data analyst"));
+    expect(screen.getAllByText("£31,000 to £38,000 per year").length).toBeGreaterThan(0);
+  });
+
+  it("says how long a job has been up once that is a while", async () => {
+    const server = useServer();
+    const job = server.state.jobs.find((each) => each.id === 5);
+    if (!job) throw new Error("no job");
+    job.posted_on = "2020-01-01";
+    open("#/jobs?job=5");
+    expect(await screen.findByText(m.jobs.oldHint)).toBeVisible();
+    window.location.hash = "#/jobs?job=6";
+    await screen.findByRole("heading", { name: "Brand designer" });
+    expect(screen.queryByText(m.jobs.oldHint)).toBeNull();
+  });
+});
+
+describe("adding a job", () => {
+  it("says why a link is not enough, asks for the text, and keeps it", async () => {
+    const server = useServer();
+    const { user } = open("#/jobs");
+    await user.click(await screen.findByRole("button", { name: m.addJob.open }));
+    await user.type(screen.getByLabelText(m.addJob.url), "https://www.linkedin.com/jobs/view/7");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    expect(await screen.findByText(/does not allow apps to read/)).toBeVisible();
+
+    await user.click(screen.getByLabelText(m.addJob.text));
+    await user.paste("Night nurse\n\nYou will look after patients.");
+    expect(screen.getByLabelText(m.addJob.jobTitle)).toHaveValue("Night nurse");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    expect(await screen.findByText(m.addJob.needsAll)).toBeVisible();
+    await user.type(screen.getByLabelText(m.addJob.company), "Initech Care");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+    expect(within(detail).getByRole("heading", { name: "Night nurse" })).toBeVisible();
+    expect(within(detail).getByText(new RegExp(m.jobs.addedByYou))).toBeVisible();
+    expect(server.state.jobs.at(-1)).toMatchObject({ source: "added", company: "Initech Care" });
   });
 });

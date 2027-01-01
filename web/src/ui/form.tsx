@@ -9,6 +9,8 @@ import { m } from "../messages.ts";
 
 type Labelled = {
   label: string;
+  /** Only for screen readers, when the place on the page says it to everyone else. */
+  hideLabel?: boolean;
   hint?: ReactNode;
   error?: string | undefined;
   optional?: boolean;
@@ -20,6 +22,7 @@ type Ids = { id: string; describedBy: string | undefined };
 /** A label, its control, a hint, and an error, tied together for screen readers. */
 function Field({
   label,
+  hideLabel = false,
   hint,
   error,
   optional,
@@ -31,7 +34,7 @@ function Field({
     [hint ? `${id}-hint` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined;
   return (
     <div className={className}>
-      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
+      <label htmlFor={id} className={hideLabel ? "sr-only" : "mb-1.5 block text-sm font-medium"}>
         {label}
         {optional && (
           <span className="font-normal text-muted-foreground"> ({m.common.optional})</span>
@@ -101,6 +104,7 @@ export function TextArea({
 
 export function SelectField({
   label,
+  hideLabel = false,
   hint,
   error,
   optional,
@@ -109,7 +113,7 @@ export function SelectField({
   ...rest
 }: Labelled & Omit<SelectHTMLAttributes<HTMLSelectElement>, "id">) {
   return (
-    <Field {...{ label, hint, error, optional, className }}>
+    <Field {...{ label, hideLabel, hint, error, optional, className }}>
       {({ id, describedBy }) => (
         <select
           {...rest}

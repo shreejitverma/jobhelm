@@ -2,13 +2,17 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { setResource } from "../api/store.ts";
 import type { AiStatus, AiUpdate, SuggestedModel } from "../api/types.ts";
-import { AddBoard, CatalogPicker, WatchedBoards } from "../app/boards.tsx";
+import { AcceptedWords } from "../app/accepted-words.tsx";
+import { RestoreBackup, SaveBackup } from "../app/backup.tsx";
+import { FindEmployers, WatchedBoards } from "../app/boards.tsx";
 import { useAi, useAiModels } from "../app/data.ts";
-import { ANYTHING, LookingForFields } from "../app/looking-for.tsx";
+import { ImportLinks } from "../app/imports.tsx";
+import { Licenses } from "../app/licenses.tsx";
+import { LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail, MailAccounts } from "../app/mail.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
 import { today } from "../lib/format.ts";
-import { setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
+import { ANYTHING, setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
 import { href, navigate, useRoute } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -113,11 +117,8 @@ function Boards() {
         <h3 className="mb-3 font-bold">{m.boards.watching}</h3>
         <WatchedBoards />
       </div>
-      <Block title={m.boards.addTitle}>
-        <AddBoard />
-      </Block>
-      <Block title={m.boards.catalogTitle} hint={m.boards.catalogHint}>
-        <CatalogPicker />
+      <Block title={m.boards.followTitle}>
+        <FindEmployers />
       </Block>
     </>
   );
@@ -372,6 +373,15 @@ function Data() {
   return (
     <>
       <Heading name="data" hint={m.data.hint} />
+      <Block title={m.backup.title} hint={m.backup.body}>
+        <SaveBackup />
+      </Block>
+      <Block title={m.backup.restoreTitle} hint={m.backup.restoreBody}>
+        <RestoreBackup />
+      </Block>
+      <Block title={m.importing.title} hint={m.importing.settingsHint}>
+        <ImportLinks />
+      </Block>
       <Block title={m.data.exportTitle} hint={m.data.exportBody}>
         <Button icon="download" busy={busy} onClick={() => void download()}>
           {busy ? m.data.exporting : m.data.exportButton}
@@ -382,6 +392,8 @@ function Data() {
           {m.data.setupButton}
         </LinkButton>
       </Block>
+      <AcceptedWords />
+      <Licenses />
     </>
   );
 }

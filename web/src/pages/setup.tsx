@@ -1,10 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { CatalogPicker } from "../app/boards.tsx";
-import { useBoards, useCv, useMail } from "../app/data.ts";
-import { ANYTHING, LookingForFields } from "../app/looking-for.tsx";
+import { FindEmployers } from "../app/boards.tsx";
+import { useBoards, useCvs, useMail } from "../app/data.ts";
+import { LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail } from "../app/mail.tsx";
 import { UploadArea } from "../app/upload.tsx";
-import { setPreference, usePreferences } from "../lib/preferences.ts";
+import { ANYTHING, setPreference, usePreferences } from "../lib/preferences.ts";
 import { navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
@@ -17,7 +17,7 @@ const STEPS = ["looking", "boards", "cv", "mail"] as const;
 export function SetupPage() {
   const notify = useNotify();
   const boards = useBoards();
-  const cv = useCv();
+  const cvs = useCvs();
   const mail = useMail();
   const { lookingFor } = usePreferences();
   const [looking, setLooking] = useState(lookingFor ?? ANYTHING);
@@ -47,9 +47,12 @@ export function SetupPage() {
   const forward = () => (last ? finish() : setIndex(index + 1));
 
   const filled: Record<(typeof STEPS)[number], boolean> = {
-    looking: looking.text.trim() !== "" || looking.levels.length + looking.workplaces.length > 0,
+    looking:
+      looking.text.trim() !== "" ||
+      looking.place.trim() !== "" ||
+      looking.levels.length + looking.workplaces.length > 0,
     boards: watching > 0,
-    cv: cv.data != null,
+    cv: (cvs.data?.length ?? 0) > 0,
     mail: (mail.data?.accounts.length ?? 0) > 0,
   };
 
@@ -62,8 +65,8 @@ export function SetupPage() {
 
   const content: Record<(typeof STEPS)[number], ReactNode> = {
     looking: <LookingForFields value={looking} onChange={setLooking} />,
-    boards: <CatalogPicker />,
-    cv: cv.data ? <Done text={m.cv.uploaded(cv.data.file_name)} /> : <UploadArea />,
+    boards: <FindEmployers />,
+    cv: cvs.data?.[0] ? <Done text={m.cv.uploaded(cvs.data[0].name)} /> : <UploadArea />,
     mail: mail.data?.accounts[0] ? (
       <Done text={m.mail.connected(mail.data.accounts[0].address)} />
     ) : (

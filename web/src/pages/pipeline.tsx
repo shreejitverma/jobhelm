@@ -50,6 +50,7 @@ export function PipelinePage() {
                 <LinkButton look="primary" href={href("jobs")}>
                   {m.pipeline.findJobs}
                 </LinkButton>
+                <LinkButton href={href("import")}>{m.pipeline.importInstead}</LinkButton>
               </EmptyState>
             );
           }

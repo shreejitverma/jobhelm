@@ -1,55 +1,73 @@
-import { useId, useState } from "react";
-import { api } from "../api/client.ts";
-import { useResource } from "../api/store.ts";
-import type { CvFinding, CvReview, CvSeverity, JobChoice, SavedCv } from "../api/types.ts";
+import { type FormEvent, useId, useState } from "react";
+import { ApiError, api, messageOf } from "../api/client.ts";
+import { invalidate, useResource } from "../api/store.ts";
+import type {
+  CvAnswer,
+  CvFinding,
+  CvInfo,
+  CvQuestion,
+  CvReview,
+  CvSeverity,
+  JobChoice,
+} from "../api/types.ts";
 import { AiHelp } from "../app/ai-help.tsx";
-import { useApplications, useCv } from "../app/data.ts";
-import { ReplaceCv, UploadArea } from "../app/upload.tsx";
-import { formatNumber } from "../lib/format.ts";
-import { useRoute } from "../lib/router.ts";
+import { useApplications, useCv, useCvs } from "../app/data.ts";
+import { CvFileButton, UploadArea } from "../app/upload.tsx";
+import { formatDate, formatNumber } from "../lib/format.ts";
+import { navigate, useRoute } from "../lib/router.ts";
 import { isClosed } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
-import { SelectField, TextArea } from "../ui/form.tsx";
+import { ConfirmDialog } from "../ui/dialog.tsx";
+import { SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { Card, Loaded, PageHeader, PlainText, Section, Tag } from "../ui/layout.tsx";
+import { useNotify } from "../ui/toast.tsx";
 
 export function CvPage() {
-  const cv = useCv();
+  const cvs = useCvs();
+  const { params } = useRoute();
   return (
-    <>
-      <PageHeader
-        title={m.pages.cv}
-        intro={m.cv.intro}
-        actions={cv.data != null && <ReplaceCv />}
-      />
-      <Loaded resource={cv}>
-        {(file) =>
-          file ? (
-            <Workspace cv={file} />
-          ) : (
-            <div className="max-w-2xl">
-              <UploadArea />
-            </div>
-          )
-        }
-      </Loaded>
-    </>
+    <Loaded resource={cvs}>
+      {(all) => {
+        const asked = Number(params.get("cv"));
+        // The main one comes first.
+        const chosen = all.find((each) => each.id === asked) ?? all[0];
+        return (
+          <>
+            <PageHeader
+              title={m.pages.cv}
+              intro={m.cv.intro}
+              actions={chosen && <CvFileButton label={m.cv.addAnother} replaces={null} />}
+            />
+            {chosen ? (
+              <Workspace key={chosen.id} info={chosen} all={all} />
+            ) : (
+              <div className="max-w-2xl">
+                <UploadArea />
+              </div>
+            )}
+          </>
+        );
+      }}
+    </Loaded>
   );
 }
 
-function Workspace({ cv }: { cv: SavedCv }) {
+function Workspace({ info, all }: { info: CvInfo; all: CvInfo[] }) {
   const { params } = useRoute();
   const asked = { id: Number(params.get("job")) || null, name: params.get("name") ?? "" };
   const [job, setJob] = useState<JobChoice>(asked.id ? { job_id: asked.id } : {});
-  const review = useResource(`review?${JSON.stringify(job)}`, () => api.reviewCv(job));
+  const choice: JobChoice = { ...job, cv_id: info.id };
+  const review = useResource(`review?${JSON.stringify(choice)}`, () => api.reviewCv(choice));
   const hasJob = job.job_id !== undefined || job.job_description !== undefined;
 
   return (
     <div className="grid items-start gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)]">
       <div className="space-y-6">
+        {all.length > 1 && <CvPicker info={info} all={all} />}
         <JobPicker asked={asked} onChoose={setJob} />
-        <ExtractedText cv={cv} />
+        <CvCard info={info} />
       </div>
       <div className="space-y-10">
         <div aria-live="polite">
@@ -64,9 +82,28 @@ function Workspace({ cv }: { cv: SavedCv }) {
             )}
           </Loaded>
         </div>
-        <AiHelp job={hasJob ? job : null} />
+        <Remember cv={info} />
+        <AiHelp job={hasJob ? choice : null} />
       </div>
     </div>
+  );
+}
+
+function CvPicker({ info, all }: { info: CvInfo; all: CvInfo[] }) {
+  return (
+    <Card>
+      <SelectField
+        label={m.cv.which}
+        value={info.id}
+        onChange={(event) => navigate("cv", { cv: event.target.value }, true)}
+      >
+        {all.map((each) => (
+          <option key={each.id} value={each.id}>
+            {each.is_main ? m.cv.mainOption(each.name) : each.name}
+          </option>
+        ))}
+      </SelectField>
+    </Card>
   );
 }
 
@@ -142,32 +179,250 @@ function JobPicker({
   );
 }
 
-function ExtractedText({ cv }: { cv: SavedCv }) {
-  const words = cv.text.split(/\s+/).filter(Boolean).length;
+/** The CV itself: its name, its file, what JobHelm read, and what can be done with it. */
+function CvCard({ info }: { info: CvInfo }) {
+  const notify = useNotify();
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(info.name);
+  const [nameError, setNameError] = useState<string>();
+  const [removing, setRemoving] = useState(false);
+
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    try {
+      await work();
+      await invalidate("cvs", "cv", "applications");
+      notify.say(done);
+      return true;
+    } catch (error) {
+      notify.problem(messageOf(error));
+      return false;
+    }
+  };
+  const rename = async (event: FormEvent) => {
+    event.preventDefault();
+    setNameError(undefined);
+    try {
+      await api.renameCv(info.id, name);
+      await invalidate("cvs", "cv", "applications");
+      setRenaming(false);
+    } catch (error) {
+      setNameError(messageOf(error));
+    }
+  };
+
   return (
     <Card>
-      <h2 className="text-lg font-bold tracking-tight">{m.cv.file}</h2>
-      <p className="mt-1 text-sm break-all">{cv.file_name}</p>
-      <p className="label-mono mt-1">{m.cv.words(words)}</p>
-      <details className="group mt-4 border-t pt-3">
-        <summary className="flex min-h-9 items-center gap-2 text-sm font-medium text-accent">
-          <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
-          {m.cv.showText}
-        </summary>
-        <p className="mt-2 mb-3 text-[0.8125rem] leading-relaxed text-muted-foreground">
-          {m.cv.textHint}
-        </p>
-        <section
-          aria-label={m.cv.textLabel}
-          // A scrolling area has to be reachable with the keyboard.
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: see above
-          tabIndex={0}
-          className="max-h-96 overflow-y-auto rounded-card border bg-background p-4"
-        >
-          <PlainText text={cv.text} className="font-mono text-xs" />
-        </section>
-      </details>
+      <div className="flex items-start justify-between gap-3">
+        <h2 className="min-w-0 text-lg font-bold tracking-tight break-words">{info.name}</h2>
+        {info.is_main && <Tag tone="accent">{m.cv.main}</Tag>}
+      </div>
+      {info.file_name && <p className="mt-1 text-sm break-all">{info.file_name}</p>}
+      <p className="label-mono mt-1">{m.cv.updated(formatDate(info.updated_at))}</p>
+      {renaming && (
+        <form onSubmit={rename} className="mt-4 flex items-end gap-3">
+          <TextField
+            label={m.cv.name}
+            className="min-w-0 flex-1"
+            value={name}
+            error={nameError}
+            autoComplete="off"
+            onChange={(event) => setName(event.target.value)}
+          />
+          <Button type="submit">{m.common.save}</Button>
+        </form>
+      )}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <CvFileButton label={m.cv.replace} replaces={info} />
+        {!renaming && (
+          <Button look="quiet" size="small" onClick={() => setRenaming(true)}>
+            {m.cv.rename}
+          </Button>
+        )}
+        {!info.is_main && (
+          <Button
+            look="quiet"
+            size="small"
+            onClick={() => void run(() => api.setMainCv(info.id), m.cv.mainNow(info.name))}
+          >
+            {m.cv.makeMain}
+          </Button>
+        )}
+        <Button look="quiet" size="small" icon="trash" onClick={() => setRemoving(true)}>
+          {m.common.remove}
+        </Button>
+      </div>
+      <ExtractedText id={info.id} />
+      {removing && (
+        <ConfirmDialog
+          title={m.cv.removeTitle(info.name)}
+          body={info.applications > 0 ? m.cv.removeUsed(info.applications) : m.cv.removeBody}
+          confirm={m.common.remove}
+          onConfirm={async () => {
+            await run(() => api.deleteCv(info.id), m.cv.removed(info.name));
+            setRemoving(false);
+          }}
+          onCancel={() => setRemoving(false)}
+        />
+      )}
     </Card>
+  );
+}
+
+function ExtractedText({ id }: { id: number }) {
+  const [open, setOpen] = useState(false);
+  const cv = useCv(open ? id : null);
+  return (
+    <details
+      className="group mt-4 border-t pt-3"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="flex min-h-9 items-center gap-2 text-sm font-medium text-accent">
+        <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
+        {m.cv.showText}
+      </summary>
+      <p className="mt-2 mb-3 text-[0.8125rem] leading-relaxed text-muted-foreground">
+        {m.cv.textHint}
+      </p>
+      {open && (
+        <Loaded resource={cv} rows={1}>
+          {(saved) => (
+            <section
+              aria-label={m.cv.textLabel}
+              // A scrolling area has to be reachable with the keyboard.
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: see above
+              tabIndex={0}
+              className="max-h-96 overflow-y-auto rounded-card border bg-background p-4"
+            >
+              <PlainText text={saved.text} className="font-mono text-xs" />
+            </section>
+          )}
+        </Loaded>
+      )}
+    </details>
+  );
+}
+
+/** Questions that help people remember what they did. The answers are private notes. */
+function Remember({ cv }: { cv: CvInfo }) {
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState("");
+  const sets = useResource(open ? "cv-questions" : null, api.cvQuestions);
+  const answers = useResource(open ? `cv-answers?${cv.id}` : null, () => api.cvAnswers(cv.id));
+  if (!open) {
+    return (
+      <Card className="flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 flex-1 basis-64">
+          <h2 className="font-bold">{m.cv.rememberTitle}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">{m.cv.rememberHint}</p>
+        </div>
+        <Button onClick={() => setOpen(true)}>{m.cv.rememberOpen}</Button>
+      </Card>
+    );
+  }
+  return (
+    <Section title={m.cv.rememberTitle} hint={m.cv.rememberPrivate}>
+      <Loaded resource={sets} rows={2}>
+        {(all) => {
+          const chosen = all.find((set) => set.kind === kind);
+          return (
+            <div className="space-y-5">
+              <SelectField
+                label={m.cv.workKind}
+                value={kind}
+                hint={chosen?.jobs}
+                onChange={(event) => setKind(event.target.value)}
+              >
+                <option value="">{m.cv.workKindChoose}</option>
+                {all.map((set) => (
+                  <option key={set.kind} value={set.kind}>
+                    {set.label}
+                  </option>
+                ))}
+              </SelectField>
+              {chosen && (
+                <Loaded resource={answers} rows={2}>
+                  {(given) => (
+                    <ol className="space-y-6">
+                      {chosen.questions.map((question) => (
+                        <Question
+                          key={question.ask}
+                          cv={cv}
+                          question={question}
+                          given={given.find((each) => each.question === question.ask)}
+                        />
+                      ))}
+                    </ol>
+                  )}
+                </Loaded>
+              )}
+            </div>
+          );
+        }}
+      </Loaded>
+    </Section>
+  );
+}
+
+function Question({
+  cv,
+  question,
+  given,
+}: {
+  cv: CvInfo;
+  question: CvQuestion;
+  given: CvAnswer | undefined;
+}) {
+  const [text, setText] = useState(given?.answer ?? "");
+  const [based, setBased] = useState(given?.updated_at ?? null);
+  const [kept, setKept] = useState(given?.answer ?? "");
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const change = { question: question.ask, answer: text, based_on: based };
+      const saved = await api.setCvAnswer(cv.id, change);
+      setBased(saved?.updated_at ?? null);
+      setKept(saved?.answer ?? "");
+      setText(saved?.answer ?? "");
+    } catch (failure) {
+      setError(messageOf(failure));
+      if (failure instanceof ApiError && failure.status === 409) {
+        // What was typed stays here. Saving again replaces the other version, if the user wants.
+        const now = (await api.cvAnswers(cv.id)).find((each) => each.question === question.ask);
+        setBased(now?.updated_at ?? null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <li>
+      <form onSubmit={save}>
+        <TextArea
+          label={question.ask}
+          rows={2}
+          value={text}
+          hint={m.cv.starter(question.starter)}
+          error={error}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <Button type="submit" size="small" busy={busy} disabled={text.trim() === kept}>
+            {m.cv.keepNote}
+          </Button>
+          {kept !== "" && text.trim() === kept && (
+            <span role="status" className="label-mono">
+              {m.cv.noteKept}
+            </span>
+          )}
+        </div>
+      </form>
+    </li>
   );
 }
 
@@ -230,7 +485,6 @@ function Keywords({ review }: { review: CvReview }) {
       title: m.cv.matched,
       words: review.matched,
       none: m.cv.noMatched,
-      hint: null,
       icon: "check" as const,
       look: "border-good/40 text-foreground",
       iconLook: "text-good",
@@ -239,7 +493,6 @@ function Keywords({ review }: { review: CvReview }) {
       title: m.cv.missing,
       words: review.missing,
       none: m.cv.noMissing,
-      hint: review.job?.advice ?? null,
       icon: "plus" as const,
       look: "border-dashed border-control text-foreground",
       iconLook: "text-muted-foreground",
@@ -251,34 +504,35 @@ function Keywords({ review }: { review: CvReview }) {
       .map((keyword) => keyword.term),
   );
   return (
-    <div className="grid gap-6 sm:grid-cols-2">
-      {groups.map((group) => (
-        <Section
-          key={group.title}
-          title={group.title}
-          count={formatNumber(group.words.length)}
-          hint={group.words.length > 0 ? group.hint : null}
-        >
-          {group.words.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{group.none}</p>
-          ) : (
-            <ul aria-label={group.title} className="flex flex-wrap gap-2">
-              {group.words.map((word) => (
-                <li
-                  key={word}
-                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-sm ${group.look}`}
-                >
-                  <Icon name={group.icon} className={`size-3.5 ${group.iconLook}`} />
-                  {word}
-                  {required.has(word) && (
-                    <span className="text-xs text-muted-foreground"> {m.cv.required}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-      ))}
+    <div className="space-y-5">
+      {review.job && <p className="text-sm">{m.cv.coverage(review.job.coverage)}</p>}
+      {review.job && (
+        <p className="text-sm leading-relaxed text-muted-foreground">{review.job.advice}</p>
+      )}
+      <div className="grid gap-6 sm:grid-cols-2">
+        {groups.map((group) => (
+          <Section key={group.title} title={group.title} count={formatNumber(group.words.length)}>
+            {group.words.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{group.none}</p>
+            ) : (
+              <ul aria-label={group.title} className="flex flex-wrap gap-2">
+                {group.words.map((word) => (
+                  <li
+                    key={word}
+                    className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-sm ${group.look}`}
+                  >
+                    <Icon name={group.icon} className={`size-3.5 ${group.iconLook}`} />
+                    {word}
+                    {required.has(word) && (
+                      <span className="text-xs text-muted-foreground"> {m.cv.required}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        ))}
+      </div>
     </div>
   );
 }
@@ -305,6 +559,39 @@ function Places({ finding }: { finding: CvFinding }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** A name or a product can look like a slip. The user knows better, and JobHelm remembers. */
+function AcceptWords({ words }: { words: string[] }) {
+  const notify = useNotify();
+  const change = async (word: string, right: boolean) => {
+    try {
+      await (right ? api.acceptWord(word) : api.forgetWord(word));
+      await invalidate("review", "cv-words");
+    } catch (error) {
+      notify.problem(messageOf(error));
+    }
+  };
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {words.map((word) => (
+        <Button
+          key={word}
+          size="small"
+          icon="check"
+          onClick={async () => {
+            await change(word, true);
+            notify.say(m.cv.wordKept(word), {
+              label: m.common.undo,
+              run: () => change(word, false),
+            });
+          }}
+        >
+          {m.cv.wordRight(word)}
+        </Button>
+      ))}
+    </div>
   );
 }
 
@@ -347,6 +634,7 @@ function Findings({ findings }: { findings: CvFinding[] }) {
                       {finding.fix}
                     </p>
                     <Places finding={finding} />
+                    {finding.words.length > 0 && <AcceptWords words={finding.words} />}
                   </li>
                 ))}
               </ul>

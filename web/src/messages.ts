@@ -2,7 +2,15 @@
  * Every word the app shows, in one place, so it can be translated later.
  * House style: plain words, short sentences, no jargon, a plain hyphen, and what to do next.
  */
-import type { CvSeverity, Level, Signal, Stage, Workplace } from "./api/types.ts";
+import type {
+  CvSeverity,
+  FoundThrough,
+  ImportField,
+  Level,
+  Signal,
+  Stage,
+  Workplace,
+} from "./api/types.ts";
 import type { PageName } from "./lib/router.ts";
 
 const plurals = new Intl.PluralRules("en");
@@ -54,12 +62,36 @@ const severities: Record<CvSeverity, string> = {
   info: "Good to know",
 };
 
+const foundThrough: Record<FoundThrough, string> = {
+  employer_site: "The employer's own site",
+  job_board: "A job board",
+  referral: "Someone I know",
+  recruiter: "A recruiter",
+  event: "An event",
+  other: "Another way",
+};
+
+const importFields: Record<ImportField, string> = {
+  company: "Company",
+  role: "Role",
+  stage: "Stage",
+  applied_on: "Date applied",
+  url: "Link",
+  next_action: "Next step",
+  next_action_on: "Date of next step",
+  found_through: "How I found it",
+  notes: "Add to notes",
+  skip: "Leave out",
+};
+
 const pages: Record<PageName, string> = {
   today: "Today",
   jobs: "Jobs",
   pipeline: "Pipeline",
   inbox: "Inbox",
   cv: "CV",
+  people: "People",
+  import: "Bring in applications",
   insights: "Insights",
   settings: "Settings",
   setup: "Setup",
@@ -122,6 +154,7 @@ export const m = {
   workplaces,
   signals,
   severities,
+  foundThrough,
 
   theme: {
     toLight: "Switch to light theme",
@@ -165,6 +198,11 @@ export const m = {
     staleTitle: "Gone quiet",
     staleHint: "No news for two weeks or more. A short, polite follow-up is normal.",
     staleSince: (days: number) => `No news for ${count(days, "day", "days")}`,
+    referralTitle: "You asked for a referral",
+    referralHint: "A short, friendly reminder is fine after a week. You do not have to.",
+    referralAsked: (name: string, company: string) => `${name}, about ${company}`,
+    referralDone: "Done",
+    referralDoneLabel: (name: string) => `Done with the reminder about ${name}`,
     planFollowUp: "Plan a follow-up",
     followUpAction: "Send a short follow-up email",
     followUpToast: (company: string) => `Follow-up for ${company} is planned for tomorrow.`,
@@ -200,6 +238,17 @@ export const m = {
       "14": "Last 2 weeks",
       "30": "Last 30 days",
     },
+    place: "Where",
+    placePlaceholder: "City, region, or country",
+    placeUnknown: (place: string) =>
+      `JobHelm does not know "${place}", so it shows jobs everywhere. Try a city, region, or country.`,
+    locationUnclear: "location unclear",
+    statesPay: "Says what it pays",
+    upFor: (days: number) => `Up for ${count(days, "day", "days")}`,
+    oldHint:
+      "It may no longer be active. Look at the posting, or ask, before you spend time on it.",
+    addedByYou: "Added by you",
+    removedToast: (title: string) => `Removed ${title}.`,
     includeHidden: "Show hidden jobs",
     includeClosed: "Show closed jobs",
     clear: "Clear filters",
@@ -245,6 +294,7 @@ export const m = {
   },
 
   pipeline: {
+    importInstead: "Bring in a spreadsheet",
     intro: "Every application and where it stands.",
     view: "View",
     board: "Board",
@@ -282,6 +332,145 @@ export const m = {
     savedOn: (when: string) => `Saved ${when}`,
   },
 
+  people: {
+    intro: "People who know you and your work. JobHelm never contacts anyone.",
+    add: "Add a person",
+    addTitle: "Add a person",
+    emptyTitle: "Nobody here yet",
+    emptyBody:
+      "Old colleagues, teachers, friends, and people you met. When one of them works where you want to, JobHelm reminds you.",
+    search: "Search people",
+    noMatch: "Nobody matches.",
+    here: "Do you know anyone here?",
+    hereHint:
+      "Someone who knows your work can often get your application looked at. A former colleague or classmate counts.",
+    addHere: "Add someone",
+    addAnother: "Add someone else",
+    linkOther: "Someone you already added",
+    linkChoose: "Choose a person",
+    nameAt: (name: string, company: string) => `${name} (${company})`,
+    asked: "I asked for a referral",
+    askedLabel: (name: string) => `I asked ${name} for a referral`,
+    askedOn: (date: string) => `Asked on ${date}`,
+    askedDate: "When did you ask?",
+    askedRecently: "You asked for a referral this month",
+    askedToast: (name: string) =>
+      `Noted. JobHelm will remind you once, in about a week, about ${name}.`,
+    notAsked: "I did not ask",
+    changeDate: "Change",
+    edit: (name: string) => `Edit ${name}`,
+    private: "This stays on your computer. JobHelm never contacts anyone.",
+    name: "Name",
+    nameRequired: "Add the name.",
+    company: "Where they work",
+    role: "What they do there",
+    knownFrom: "How you know them",
+    knownFromPlaceholder: "For example: worked together at the clinic",
+    contact: "How to reach them",
+    contactPlaceholder: "Email, phone, or profile link",
+    notes: "Notes",
+    saved: (name: string) => `Saved ${name}.`,
+    removed: (name: string) => `Removed ${name}.`,
+    removeTitle: (name: string) => `Remove ${name}?`,
+    removeBody: "This removes the person and the note that you asked them. Applications stay.",
+    discardBody: "Your changes to this person are not saved yet.",
+  },
+
+  addJob: {
+    open: "Add a job",
+    title: "Add a job you found",
+    intro: "JobHelm keeps the text, so you still have it when the posting is gone.",
+    url: "Link to the job",
+    noLink: "I only have the text",
+    text: "Text of the job",
+    textHint: "Copy everything from the title to the end of the description.",
+    jobTitle: "Job title",
+    company: "Employer",
+    location: "Where",
+    add: "Add job",
+    adding: "Adding...",
+    needsSomething: "Paste the link first, or choose that you only have the text.",
+    needsAll: "Add the text, the job title, and the employer.",
+    added: (title: string) => `Added ${title}.`,
+    known: (title: string) => `${title} was here already.`,
+    addedFollow: (message: string, company: string) =>
+      `${message} Do you want to see new jobs at ${company} too?`,
+    follow: "Follow",
+    discardBody: "This job is not saved yet.",
+  },
+
+  importing: {
+    title: "Bring in a spreadsheet",
+    intro: "Add the applications you already track somewhere else.",
+    how: "Save your spreadsheet as CSV first. In Excel, Numbers, and Google Sheets you find that under File. You see everything before it is added, and you can undo it.",
+    settingsHint: "From Excel, Google Sheets, or another job tracker.",
+    start: "Choose a file",
+    choose: "Choose a CSV file",
+    chooseOther: "Choose another file",
+    notCsv:
+      "JobHelm reads CSV files. Open this file in your spreadsheet program, save it as CSV, and choose that one.",
+    columns: "What each column holds",
+    columnsHint: "JobHelm guessed from the names. Change what is not right.",
+    columnHolds: (name: string) => `The column ${name} holds`,
+    emptyColumn: "empty",
+    fields: importFields,
+    stages: "What your words mean",
+    stagesHint: "Match each of your words to a stage in JobHelm.",
+    wordMeans: (word: string) => `${word} means`,
+    times: (n: number) => count(n, "time", "times"),
+    chooseStage: "Choose a stage",
+    stageNeeded: "JobHelm cannot tell. Please choose.",
+    dateOrder: "In a date such as 03/04/2026, what comes first?",
+    dayFirst: "The day (3 April)",
+    monthFirst: "The month (March 4)",
+    skippedTitle: (n: number) => `${count(n, "row", "rows")} will be left out`,
+    skippedHint: "Each one says why. Correct the file or the columns if that is not what you want.",
+    addedTitle: (n: number) => `${count(n, "application", "applications")} will be added`,
+    addedHint: "This is how they will look.",
+    emptyRow: "No company and no role",
+    line: (n: number) => `Line ${figure.format(n)}`,
+    showAll: (n: number) => `Show all ${figure.format(n)}`,
+    ready: (added: number, skipped: number) =>
+      skipped > 0
+        ? `Ready. ${figure.format(added)} to add, ${figure.format(skipped)} left out.`
+        : `Ready. ${figure.format(added)} to add.`,
+    add: (n: number) => `Add ${count(n, "application", "applications")}`,
+    done: (n: number) => `Added ${count(n, "application", "applications")}`,
+    duplicates: (n: number) => `${count(n, "was", "were")} there already.`,
+    see: "See them",
+    undo: (n: string) => `Undo all ${n}`,
+    undoLast: "Undo",
+    last: (file: string, n: number, when: string) =>
+      `Last time: ${count(n, "application", "applications")} from ${file}, ${when}`,
+    undone: (removed: number, kept: number) =>
+      kept > 0
+        ? `Took back ${figure.format(removed)}. ${count(kept, "application", "applications")} stayed, because you changed them since.`
+        : `Took back ${count(removed, "application", "applications")}.`,
+  },
+
+  backup: {
+    title: "Save a backup",
+    body: "One file with everything in JobHelm, except passwords and keys. Keep it somewhere else, such as a USB stick.",
+    save: "Save a backup",
+    restoreTitle: "Go back to a backup",
+    restoreBody: "JobHelm checks the file first, and keeps a copy of what you have now.",
+    chooseFile: "Choose a backup",
+    applications: (n: number) => count(n, "application", "applications"),
+    jobs: (n: number) => count(n, "job", "jobs"),
+    people: (n: number) => count(n, "person", "people"),
+    holds: (applications: string, jobs: string, people: string) =>
+      `It holds ${applications}, ${jobs}, and ${people}.`,
+    lastChange: (when: string) => `The last change in it is from ${when}.`,
+    confirmTitle: "Go back to this backup?",
+    confirmBody:
+      "It takes the place of everything in JobHelm now. What you have now is kept as a dated copy.",
+    restore: "Go back to it",
+    doneTitle: "Your backup is back",
+    previous: "What you had before is in this file:",
+    passwords: "You may need to enter your email password and AI key again.",
+    carryOn: "Carry on",
+  },
+
   application: {
     title: "Application",
     addTitle: "Add an application",
@@ -307,6 +496,12 @@ export const m = {
     created: (company: string) => `Added ${company} to your pipeline.`,
     openPosting: "Open posting",
     viewJob: "See the job",
+    more: "How you found it, and which CV you sent",
+    foundThrough: "How did you find it?",
+    cvUsed: "Which CV did you send?",
+    workedThere: "I have worked there before",
+    notRecorded: "Not noted",
+    cvGone: (name: string) => `You sent the CV "${name}", which you have removed since.`,
     checkCv: "Check my CV against this job",
     delete: "Delete application",
     deleteTitle: "Delete this application?",
@@ -386,7 +581,36 @@ export const m = {
     pasteInstead: "No file? Paste the text",
     pasteCvLabel: "Text of your CV",
     pasteCvButton: "Use this text",
-    replace: "Replace CV",
+    addAnother: "Add another CV",
+    which: "Which CV?",
+    main: "Main CV",
+    mainOption: (name: string) => `${name} (main)`,
+    makeMain: "Make it the main one",
+    mainNow: (name: string) => `${name} is now your main CV.`,
+    name: "Name",
+    rename: "Rename",
+    updated: (date: string) => `From ${date}`,
+    removeTitle: (name: string) => `Remove ${name}?`,
+    removeBody:
+      "This removes the CV and your notes about it from JobHelm. The file on your computer stays.",
+    removeUsed: (n: number) =>
+      `You sent it with ${count(n, "application", "applications")}. They keep its name, but the CV and your notes about it are removed from JobHelm.`,
+    removed: (name: string) => `Removed ${name}.`,
+    coverage: (percent: number) =>
+      `Your CV mentions ${figure.format(percent)}% of the terms in this job.`,
+    wordRight: (word: string) => `"${word}" is right`,
+    wordKept: (word: string) => `JobHelm will not ask about "${word}" again.`,
+    rememberTitle: "Help me remember what I achieved",
+    rememberHint: "Questions that bring back what you did, with a way to start the sentence.",
+    rememberOpen: "Show the questions",
+    rememberPrivate:
+      "Your answers are private notes that stay with this CV. Nothing is added to the CV itself.",
+    workKind: "What kind of work is it?",
+    workKindChoose: "Choose a kind of work",
+    starter: (text: string) => `You could start with: ${text}`,
+    keepNote: "Keep this note",
+    noteKept: "Kept",
+    replace: "Replace the file",
     uploading: "Reading your CV...",
     uploaded: (name: string) => `Read ${name}.`,
     wrongType: "Use a PDF, Word (.docx), Markdown, or text file.",
@@ -485,6 +709,19 @@ export const m = {
     showChart: "Show as a chart",
     weeklySummary: (sent: number, weeks: number, busiest: number) =>
       `In the last ${count(weeks, "week", "weeks")} you sent ${count(sent, "application", "applications")}. Your busiest week had ${figure.format(busiest)}.`,
+    sourcesTitle: "Ways that lead to interviews",
+    sourcesWay: "How you found it",
+    sourcesApplications: "With an outcome",
+    sourcesInterviews: "Interviews",
+    tooFew: "too few to say",
+    sourcesNotEnough: (needed: number) =>
+      `It is too early to say. JobHelm compares two ways once each has ${figure.format(needed)} applications with an outcome.`,
+    sourcesSame:
+      "There is no clear difference yet. What you see here could be chance, so keep using what suits you.",
+    sourcesClear: (way: string) =>
+      `So far this one leads to interviews more often, by more than chance would explain: ${way}.`,
+    sourcesNote:
+      "An application has an outcome when it reached an interview, was closed, or is three weeks old. These are your own numbers, and the jobs behind them differ.",
     nowTitle: "Where they are now",
     emptyTitle: "Nothing to show yet",
     emptyBody: "Once you have sent an application or two, your progress shows here.",
@@ -509,6 +746,9 @@ export const m = {
     text: "What kind of work?",
     textPlaceholder: "For example: nurse, electrician, analyst",
     textHint: "One job title or skill works best.",
+    place: "Where do you want to work?",
+    placePlaceholder: "For example: Leeds, Ontario, or remote",
+    placeHint: "A city, a region, or a country.",
     saved: "Saved. Today now shows jobs like this.",
   },
 
@@ -539,6 +779,15 @@ export const m = {
       `Now watching ${company}, but it could not be read yet. See the note beside it.`,
     urlRequired: "Paste the link first.",
     added: (company: string) => `Now watching ${company}.`,
+    followTitle: "Follow an employer",
+    find: "Find an employer",
+    findHint: "Type a name. JobHelm knows about 25,000 employers that publish their jobs openly.",
+    found: "Employers found",
+    noneFound: (name: string) =>
+      `No employer called "${name}". Check the spelling, or paste the link to its job page below.`,
+    notFound: "Not in the list? Paste a link",
+    starter: "Or start with one of these",
+    on: (service: string) => `On ${service}`,
     catalogTitle: "Pick from the list",
     catalogHint: "A starter list across many kinds of work.",
     catalogSearch: "Search by employer or kind of work",
@@ -689,6 +938,10 @@ export const m = {
     exporting: "Preparing...",
     exported: "Your file is ready in Downloads.",
     fileName: (date: string) => `jobhelm-applications-${date}.csv`,
+    words: "Words you said are right",
+    wordsHint: "The CV check does not ask about these. Press one to remove it.",
+    forgetWord: (word: string) => `Remove ${word}`,
+    licenses: "Licenses and credits",
     setupTitle: "Guided setup",
     setupBody: "Go through the first steps again. Nothing you have is removed.",
     setupButton: "Start setup",
