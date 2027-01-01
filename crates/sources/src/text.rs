@@ -120,7 +120,7 @@ impl Sink {
         if self.format {
             let mut out = self.out.borrow_mut();
             // `<li><p>` is one list item, not a bullet and then a paragraph.
-            if start && out.ends_with("\n- ") {
+            if start && out.trim_end_matches(' ').ends_with("\n-") {
                 return TokenSinkResult::Continue;
             }
             match name {
@@ -169,10 +169,10 @@ mod tests {
     #[test]
     fn html_becomes_readable_lines() {
         let html = "<h2>About us</h2>\n<p>We care for\n people &amp; pets&nbsp;daily.</p>\
-            <ul><li>Warm <b>heart</b></li><li><p>Clean licence</p></li></ul>Apply<br>soon &#8211; now";
+            <ul><li>Warm <b>heart</b></li><li><p>Clean licence</p></li>\n<li>\n  <p>Own car</p>\n</li></ul>Apply<br>soon &#8211; now";
         assert_eq!(
             from_html(html),
-            "About us\n\nWe care for people & pets daily.\n\n- Warm heart\n- Clean licence\n\nApply\nsoon \u{2013} now"
+            "About us\n\nWe care for people & pets daily.\n\n- Warm heart\n- Clean licence\n\n- Own car\n\nApply\nsoon \u{2013} now"
         );
     }
 
