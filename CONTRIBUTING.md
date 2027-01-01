@@ -16,6 +16,7 @@ Read [docs/DESIGN.md](docs/DESIGN.md) first: it explains the parts and the promi
 ```sh
 npm --prefix web ci
 npm --prefix web run dev:mock    # the web app with invented data, no Rust needed
+npm --prefix web run build       # the web app that the next line puts inside the program
 cargo run -p jobhelm             # the real app
 ```
 

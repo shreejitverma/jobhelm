@@ -1,11 +1,12 @@
 //! Applications and the history of their stages.
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{
     Result, Store, StoreError,
     sql::{At, Code, Day},
+    write::Write,
 };
 use crate::{Application, ApplicationDraft, ApplicationUpdate, Stage, StageChange};
 
@@ -100,20 +101,30 @@ impl Store {
     }
 }
 
-/// Adds an application and the first entry of its history.
+/// What is known about an application that comes from a file.
+#[derive(Clone, Copy)]
+pub(super) struct FromFile {
+    pub import_id: i64,
+    /// The stage it went through before the one it is in, when the file says so.
+    pub before: Option<Stage>,
+    /// It is closed, and the file does not say how far it got.
+    pub path_unknown: bool,
+}
+
+/// Adds an application and the start of its history.
 pub(super) fn insert(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     draft: &ApplicationDraft,
-    import_id: Option<i64>,
+    from_file: Option<FromFile>,
     now: Timestamp,
 ) -> Result<i64> {
     transaction
         .prepare_cached(
             "INSERT INTO applications (job_id, company, role, url, stage, applied_on, next_action,
                  next_action_on, notes, created_at, updated_at, found_through,
-                 worked_there_before, cv_id, cv_name, import_id)
+                 worked_there_before, cv_id, cv_name, import_id, path_unknown)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13,
-                 (SELECT name FROM cvs WHERE id = ?13), ?14)",
+                 (SELECT name FROM cvs WHERE id = ?13), ?14, ?15)",
         )?
         .execute(params![
             draft.job_id,
@@ -129,14 +140,19 @@ pub(super) fn insert(
             draft.found_through.map(Code),
             draft.worked_there_before,
             draft.cv_id,
-            import_id,
+            from_file.map(|file| file.import_id),
+            from_file.is_some_and(|file| file.path_unknown),
         ])?;
     let id = transaction.last_insert_rowid();
-    record_change(transaction, id, None, draft.stage, now, false)?;
+    let before = from_file.and_then(|file| file.before);
+    if let Some(before) = before {
+        record_change(transaction, id, None, before, now, false)?;
+    }
+    record_change(transaction, id, before, draft.stage, now, false)?;
     Ok(id)
 }
 
-fn check_cv(transaction: &Transaction<'_>, cv_id: Option<i64>) -> Result<()> {
+fn check_cv(transaction: &Write<'_>, cv_id: Option<i64>) -> Result<()> {
     let Some(cv_id) = cv_id else {
         return Ok(());
     };
@@ -190,11 +206,7 @@ pub(super) fn checked(draft: &ApplicationDraft) -> Result<ApplicationDraft> {
 }
 
 /// A posting must exist, and can have one application only.
-fn check_job(
-    transaction: &Transaction<'_>,
-    job_id: Option<i64>,
-    application: Option<i64>,
-) -> Result<()> {
+fn check_job(transaction: &Write<'_>, job_id: Option<i64>, application: Option<i64>) -> Result<()> {
     let Some(job_id) = job_id else {
         return Ok(());
     };
@@ -235,7 +247,7 @@ pub(super) fn find(connection: &Connection, id: i64) -> Result<Application> {
 }
 
 pub(super) fn save(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     id: i64,
     draft: &ApplicationDraft,
     now: Timestamp,
@@ -271,7 +283,7 @@ pub(super) fn save(
 }
 
 pub(super) fn record_change(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     application_id: i64,
     from: Option<Stage>,
     to: Stage,
@@ -289,7 +301,7 @@ pub(super) fn record_change(
 /// Removes the change that led from `back_to` to `undone`, as long as it is the
 /// newest one.
 fn take_back_change(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     application_id: i64,
     undone: Stage,
     back_to: Stage,

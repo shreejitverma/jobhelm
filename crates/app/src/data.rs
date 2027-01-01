@@ -1,6 +1,9 @@
 //! Backups: making one, looking into one, and going back to one.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt, stream};
@@ -78,6 +81,7 @@ pub async fn restore<E>(
     app: &App,
     upload: impl Stream<Item = Result<Bytes, E>> + Unpin,
 ) -> Result<RestoreDone, Problem> {
+    let _restoring = app.start_restoring();
     let (scratch, file) = receive(app, upload).await?;
     let done = restore_file(app, file).await;
     drop(scratch);
@@ -87,8 +91,10 @@ pub async fn restore<E>(
 /// Goes back to a backup. Checking mail waits, so that nothing it read before
 /// is written after.
 pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Problem> {
+    let _restoring = app.start_restoring();
     let _turn = app.mail_turn().lock().await;
     let folder = app.folder().to_owned();
+    let _in_use = use_scratch(&folder).map_err(|error| no_room(&error))?;
     let done = app
         .with_store(move |store| store.restore(&file, &folder, Timestamp::now()))
         .await?;
@@ -103,7 +109,7 @@ pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Probl
 async fn receive<E>(
     app: &App,
     mut upload: impl Stream<Item = Result<Bytes, E>> + Unpin,
-) -> Result<(TempDir, PathBuf), Problem> {
+) -> Result<(Scratch, PathBuf), Problem> {
     let scratch = scratch(app).await?;
     let path = scratch.path().join("upload.db");
     let mut file = File::create(&path).await.map_err(|error| no_room(&error))?;
@@ -128,12 +134,66 @@ async fn receive<E>(
 }
 
 /// A folder for passing files through. It goes away with its contents.
-async fn scratch(app: &App) -> Result<TempDir, Problem> {
+struct Scratch {
+    folder: TempDir,
+    _in_use: std::fs::File,
+}
+
+impl Scratch {
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+}
+
+async fn scratch(app: &App) -> Result<Scratch, Problem> {
     let folder = app.folder().to_owned();
     let made = blocking(move || {
-        tempfile::Builder::new()
-            .prefix(".jobhelm-")
-            .tempdir_in(folder)
+        Ok(Scratch {
+            _in_use: use_scratch(&folder)?,
+            folder: tempfile::Builder::new()
+                .prefix(SCRATCH)
+                .tempdir_in(folder)?,
+        })
     });
     made.await?.map_err(|error| no_room(&error))
+}
+
+/// What the names of passing files and folders start with, also in the store.
+const SCRATCH: &str = ".jobhelm-";
+
+/// Says that there are passing files in a data folder, for as long as the
+/// answer lives. Every copy of JobHelm sees that.
+fn use_scratch(folder: &Path) -> io::Result<std::fs::File> {
+    let lock = open_lock(folder)?;
+    lock.lock_shared()?;
+    Ok(lock)
+}
+
+fn open_lock(folder: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    options.open(folder.join("jobhelm.lock"))
+}
+
+/// Removes passing files that a crash left behind. They are whole copies of the
+/// user's data. Nothing is removed while any copy of JobHelm uses such files.
+pub(crate) fn clean_up(folder: &Path) {
+    // All of this is tidying: when it fails, the next start tries again.
+    let Ok(lock) = open_lock(folder) else {
+        return;
+    };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(SCRATCH) {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+    }
 }

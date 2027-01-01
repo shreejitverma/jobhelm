@@ -1,13 +1,14 @@
 //! People the user knows, and who could help with which application.
 
 use jiff::{Timestamp, ToSpan, civil::Date};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
     Result, Store, StoreError, applications, check_based_on,
-    sql::{At, Code, Day},
+    sql::{At, Code, Day, local_day},
+    write::Write,
 };
 use crate::{Stage, matching::company_key};
 
@@ -15,6 +16,8 @@ use crate::{Stage, matching::company_key};
 const REMIND_AFTER_DAYS: i32 = 7;
 /// Days after which it is too late to be useful, and the reminder goes away.
 const REMIND_UNTIL_DAYS: i32 = 21;
+/// Stages in which a referral can still help.
+const REMIND_IN: [Stage; 2] = [Stage::Saved, Stage::Applied];
 
 /// What the user records about a person.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -61,6 +64,10 @@ pub struct PersonLink {
     /// When the user asked them for a referral, if they did.
     #[ts(type = "string | null")]
     pub asked_on: Option<Date>,
+    /// The day of the reminder about that. `None` when there will be none, as
+    /// for an application that has moved on, or a request from long ago.
+    #[ts(type = "string | null")]
+    pub reminder_on: Option<Date>,
 }
 
 /// A referral the user asked for about a week ago. It is shown once, and goes
@@ -167,9 +174,14 @@ impl Store {
     }
 
     /// Links a person to an application. One who is linked stays as they are.
-    pub fn link_person(&mut self, person_id: i64, application_id: i64) -> Result<Person> {
+    pub fn link_person(
+        &mut self,
+        person_id: i64,
+        application_id: i64,
+        now: Timestamp,
+    ) -> Result<Person> {
         let transaction = self.write()?;
-        link(&transaction, person_id, application_id)?;
+        link(&transaction, person_id, application_id, now)?;
         let person = find(&transaction, person_id)?;
         transaction.commit()?;
         Ok(person)
@@ -183,28 +195,39 @@ impl Store {
         person_id: i64,
         application_id: i64,
         asked_on: Option<Date>,
+        now: Timestamp,
     ) -> Result<Person> {
         let transaction = self.write()?;
-        link(&transaction, person_id, application_id)?;
-        transaction.execute(
-            "UPDATE application_people SET
-                 follow_up_done = follow_up_done AND asked_on IS ?3,
-                 asked_on = ?3
-             WHERE application_id = ?1 AND person_id = ?2",
+        link(&transaction, person_id, application_id, now)?;
+        let changed = transaction.execute(
+            "UPDATE application_people SET follow_up_done = 0, asked_on = ?3
+             WHERE application_id = ?1 AND person_id = ?2 AND asked_on IS NOT ?3",
             params![application_id, person_id, asked_on.map(Day)],
         )?;
+        if changed > 0 {
+            touch(&transaction, person_id, application_id, now)?;
+        }
         let person = find(&transaction, person_id)?;
         transaction.commit()?;
         Ok(person)
     }
 
     /// Takes a person off an application. Fine when they were not on it.
-    pub fn unlink_person(&mut self, person_id: i64, application_id: i64) -> Result<()> {
-        self.connection.execute(
+    pub fn unlink_person(
+        &mut self,
+        person_id: i64,
+        application_id: i64,
+        now: Timestamp,
+    ) -> Result<()> {
+        let transaction = self.write()?;
+        let removed = transaction.execute(
             "DELETE FROM application_people WHERE application_id = ?1 AND person_id = ?2",
             params![application_id, person_id],
         )?;
-        Ok(())
+        if removed > 0 {
+            touch(&transaction, person_id, application_id, now)?;
+        }
+        transaction.commit()
     }
 
     /// The user has seen the reminder. It does not come back.
@@ -239,8 +262,8 @@ impl Store {
                 params![
                     Day(day(REMIND_UNTIL_DAYS)),
                     Day(day(REMIND_AFTER_DAYS)),
-                    Code(Stage::Saved),
-                    Code(Stage::Applied),
+                    Code(REMIND_IN[0]),
+                    Code(REMIND_IN[1]),
                 ],
                 |row| {
                     Ok(FollowUp {
@@ -257,14 +280,39 @@ impl Store {
     }
 }
 
-fn link(transaction: &Transaction<'_>, person_id: i64, application_id: i64) -> Result<()> {
+fn link(
+    transaction: &Write<'_>,
+    person_id: i64,
+    application_id: i64,
+    now: Timestamp,
+) -> Result<()> {
     find(transaction, person_id)?;
     applications::find(transaction, application_id)?;
-    transaction.execute(
+    let added = transaction.execute(
         "INSERT INTO application_people (application_id, person_id) VALUES (?1, ?2)
          ON CONFLICT (application_id, person_id) DO NOTHING",
         params![application_id, person_id],
     )?;
+    if added > 0 {
+        touch(transaction, person_id, application_id, now)?;
+    }
+    Ok(())
+}
+
+/// What ties a person and an application is part of both, so a page that does
+/// not show it yet must not remove either.
+fn touch(
+    transaction: &Write<'_>,
+    person_id: i64,
+    application_id: i64,
+    now: Timestamp,
+) -> Result<()> {
+    for (table, id) in [("people", person_id), ("applications", application_id)] {
+        transaction.execute(
+            &format!("UPDATE {table} SET updated_at = max(?2, updated_at + 1) WHERE id = ?1"),
+            params![id, At(now)],
+        )?;
+    }
     Ok(())
 }
 
@@ -318,15 +366,24 @@ fn select(
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut links = connection.prepare_cached(
-        "SELECT application_id, asked_on FROM application_people
-         WHERE person_id = ?1 ORDER BY application_id",
+        "SELECT l.application_id, l.asked_on, l.follow_up_done, a.stage
+         FROM application_people l JOIN applications a ON a.id = l.application_id
+         WHERE l.person_id = ?1 ORDER BY l.application_id",
     )?;
+    let today = local_day(Timestamp::now());
     for person in &mut people {
         person.links = links
             .query_map([person.id], |row| {
+                let asked_on = row.get::<_, Option<Day>>(1)?.map(|day| day.0);
+                let (is_done, stage) = (row.get::<_, bool>(2)?, row.get::<_, Code<_>>(3)?.0);
+                let last_day = today.saturating_sub(REMIND_UNTIL_DAYS.days());
+                let reminder_on = asked_on
+                    .filter(|on| !is_done && *on >= last_day && REMIND_IN.contains(&stage))
+                    .map(|on| on.saturating_add(REMIND_AFTER_DAYS.days()));
                 Ok(PersonLink {
                     application_id: row.get(0)?,
-                    asked_on: row.get::<_, Option<Day>>(1)?.map(|day| day.0),
+                    asked_on,
+                    reminder_on,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

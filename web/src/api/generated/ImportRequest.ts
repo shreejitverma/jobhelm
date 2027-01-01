@@ -26,4 +26,13 @@ stages?: { [key in string]: Stage },
 /**
  * Which number comes first in a date, when the file does not show it.
  */
-date_order?: DateOrder | null, };
+date_order?: DateOrder | null, 
+/**
+ * Whether the first row has the names of the columns. Left out, JobHelm
+ * looks for names it knows.
+ */
+has_names?: boolean | null, 
+/**
+ * Lines to add although they look like an application that is there.
+ */
+add_anyway?: Array<number>, };

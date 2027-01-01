@@ -26,9 +26,25 @@ stage: Stage | null,
  */
 applied_on: string | null, 
 /**
+ * What to do next, and when.
+ */
+next_action: string, 
+/**
+ * When to do it.
+ */
+next_action_on: string | null, 
+/**
+ * Its notes, with everything that has no field of its own.
+ */
+notes: string, 
+/**
  * Why it is left out, if it is.
  */
 skipped: string | null, 
+/**
+ * It is left out because it looks like a copy, and can be added anyway.
+ */
+is_copy: boolean, 
 /**
  * What to know about it, such as a date that could not be read.
  */

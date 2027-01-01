@@ -1,6 +1,6 @@
 //! Applications brought in from a spreadsheet, all at once and undone at once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use jiff::{Timestamp, civil::Date};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{Result, Store, StoreError, applications, sql::At};
-use crate::{ApplicationDraft, matching::company_key, matching::words};
+use crate::{ApplicationDraft, Stage, matching::company_key};
 
 /// The same company and role this many days apart is taken to be a new try.
 const SAME_TRY_DAYS: i32 = 30;
@@ -52,19 +52,43 @@ pub struct ImportUndone {
     pub kept: u32,
 }
 
+/// An application from a file, and what the file says about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    /// The application.
+    pub draft: ApplicationDraft,
+    /// A stage that it plainly went through before, such as the interview in
+    /// "rejected after interview".
+    pub before: Option<Stage>,
+    /// Add it even when it looks like one that is there. The user said so.
+    pub anyway: bool,
+}
+
+/// What an application from a file seems to be a second copy of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Duplicate {
+    /// An application that is stored.
+    Stored,
+    /// An earlier one in the same list, by its place in it.
+    Earlier(usize),
+}
+
 impl Store {
-    /// For each draft, whether it is an application that is there already or
-    /// that came earlier in the same list.
-    pub fn duplicates(&self, drafts: &[ApplicationDraft]) -> Result<Vec<bool>> {
+    /// For each application from a file, what it seems to be a copy of.
+    pub fn duplicates(&self, items: &[Imported]) -> Result<Vec<Option<Duplicate>>> {
         let mut known = Known::read(&self.connection)?;
-        Ok(drafts.iter().map(|draft| !known.add(draft)).collect())
+        let places = items.iter().enumerate();
+        Ok(places
+            .map(|(place, item)| known.add(&item.draft, Duplicate::Earlier(place)))
+            .collect())
     }
 
-    /// Adds applications from a file, all or nothing. Duplicates are left out.
+    /// Adds applications from a file, all or nothing. Copies are left out,
+    /// unless the user wants them anyway.
     pub fn import(
         &mut self,
         file_name: &str,
-        drafts: &[ApplicationDraft],
+        items: &[Imported],
         now: Timestamp,
     ) -> Result<ImportDone> {
         let transaction = self.write()?;
@@ -75,14 +99,21 @@ impl Store {
         )?;
         let id = transaction.last_insert_rowid();
         let (mut added, mut duplicates) = (0, 0);
-        for draft in drafts {
-            let draft = applications::checked(draft)?;
-            if known.add(&draft) {
-                applications::insert(&transaction, &draft, Some(id), now)?;
-                added += 1;
-            } else {
+        for (place, item) in items.iter().enumerate() {
+            let draft = applications::checked(&item.draft)?;
+            let copy = known.add(&draft, Duplicate::Earlier(place));
+            if copy.is_some() && !item.anyway {
                 duplicates += 1;
+                continue;
             }
+            let closed_early = matches!(draft.stage, Stage::Rejected | Stage::Withdrawn);
+            let from_file = applications::FromFile {
+                import_id: id,
+                before: item.before,
+                path_unknown: closed_early && item.before.is_none(),
+            };
+            applications::insert(&transaction, &draft, Some(from_file), now)?;
+            added += 1;
         }
         if added == 0 {
             // Dropping the transaction forgets the import.
@@ -151,42 +182,74 @@ impl Store {
     }
 }
 
-/// The applications that are there, in a form that is quick to compare.
-struct Known {
-    links: HashSet<String>,
-    /// When each role at each company was applied for.
-    tries: HashMap<(String, String), Vec<Option<Date>>>,
+/// The applications that are there, by company and role.
+struct Known(HashMap<(String, String), Vec<Try>>);
+
+/// One time that someone applied for a role.
+struct Try {
+    link: String,
+    applied_on: Option<Date>,
+    origin: Duplicate,
 }
 
 impl Known {
     fn read(connection: &Connection) -> Result<Self> {
-        let mut known = Self {
-            links: HashSet::new(),
-            tries: HashMap::new(),
-        };
+        let mut known = Self(HashMap::new());
         for application in applications::all(connection)? {
-            known.add(&application.draft);
+            known.add(&application.draft, Duplicate::Stored);
         }
         Ok(known)
     }
 
-    /// Adds an application. False when it was there already.
-    fn add(&mut self, draft: &ApplicationDraft) -> bool {
-        let link = draft.url.trim().trim_end_matches('/').to_lowercase();
-        if !link.is_empty() && !self.links.insert(link) {
+    /// Adds an application, and says what it seems to be a copy of.
+    ///
+    /// The company and the role must be the same. Two different links are then
+    /// two applications, and so are two dates far apart.
+    fn add(&mut self, draft: &ApplicationDraft, origin: Duplicate) -> Option<Duplicate> {
+        let new = Try {
+            link: draft.url.trim().trim_end_matches('/').to_owned(),
+            applied_on: draft.applied_on,
+            origin,
+        };
+        let key = (
+            or_as_written(company_key(&draft.company), &draft.company),
+            or_as_written(role_key(&draft.role), &draft.role),
+        );
+        let tries = self.0.entry(key).or_default();
+        let same = tries.iter().find(|before| before.is_same(&new));
+        let origin = same.map(|before| before.origin);
+        tries.push(new);
+        origin
+    }
+}
+
+impl Try {
+    fn is_same(&self, other: &Self) -> bool {
+        if !self.link.is_empty() && !other.link.is_empty() && self.link != other.link {
             return false;
         }
-        let key = (company_key(&draft.company), words(&draft.role).join(" "));
-        let tries = self.tries.entry(key).or_default();
-        let same_try = |before: &Option<Date>| match (before, draft.applied_on) {
-            (Some(before), Some(now)) => (now - *before).get_days().abs() <= SAME_TRY_DAYS,
+        match (self.applied_on, other.applied_on) {
+            (Some(one), Some(other)) => (one - other).get_days().abs() <= SAME_TRY_DAYS,
             // Without both dates there is no sign that it is another try.
             _ => true,
-        };
-        if tries.iter().any(same_try) {
-            return false;
         }
-        tries.push(draft.applied_on);
-        true
+    }
+}
+
+/// The words of a role. "C", "C++", and "C#" are different jobs.
+fn role_key(role: &str) -> String {
+    role.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | '#'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A name made of signs only has no words, and is compared as it is.
+fn or_as_written(key: String, name: &str) -> String {
+    if key.is_empty() {
+        name.trim().to_lowercase()
+    } else {
+        key
     }
 }

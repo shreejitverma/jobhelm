@@ -6,7 +6,7 @@ import type { ImportField } from "./ImportField";
  */
 export type ImportColumn = { 
 /**
- * Its name in the first row.
+ * Its name in the first row, or its number.
  */
 name: string, 
 /**

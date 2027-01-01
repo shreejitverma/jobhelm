@@ -390,6 +390,9 @@ export const m = {
   },
 
   addJob: {
+    replaceTitle: "Replace the text?",
+    replace: "Replace it",
+    keepOld: "Keep the old text",
     open: "Add a job",
     title: "Add a job you found",
     intro: "JobHelm keeps the text, so you still have it when the posting is gone.",
@@ -419,6 +422,15 @@ export const m = {
     start: "Choose a file",
     choose: "Choose a CSV file",
     chooseOther: "Choose another file",
+    unreadable:
+      "This file could not be read. If it is kept online, download it first. Then choose it again.",
+    hasNames: "Does the first row have the names of the columns?",
+    firstRow: (cells: string) => `The first row: ${cells}`,
+    addAnyway: "Add anyway",
+    leaveOut: "Leave it out",
+    anywayLabel: (line: number, added: boolean) =>
+      added ? `Leave out line ${figure.format(line)}` : `Add line ${figure.format(line)} anyway`,
+    next: (what: string) => `Next: ${what}`,
     notCsv:
       "JobHelm reads CSV files. Open this file in your spreadsheet program, save it as CSV, and choose that one.",
     columns: "What each column holds",
@@ -438,7 +450,7 @@ export const m = {
     skippedTitle: (n: number) => `${count(n, "row", "rows")} will be left out`,
     skippedHint: "Each one says why. Correct the file or the columns if that is not what you want.",
     addedTitle: (n: number) => `${count(n, "application", "applications")} will be added`,
-    addedHint: "This is how they will look.",
+    addedHint: "This is how they will look. What has no place of its own goes into the notes.",
     emptyRow: "No company and no role",
     line: (n: number) => `Line ${figure.format(n)}`,
     showAll: (n: number) => `Show all ${figure.format(n)}`,

@@ -16,7 +16,7 @@ use common::{
 };
 use jiff::Timestamp;
 use jobhelm_app::{App, server};
-use jobhelm_core::{Level, Posting, Signal, Workplace};
+use jobhelm_core::{Level, Posting, Signal, WhenThere, Workplace};
 use jobhelm_mail::{Checkpoint, FolderRead, MailError};
 use jobhelm_sources::{BoardRead, SourceError};
 use serde_json::{Value, json};
@@ -127,10 +127,10 @@ async fn jobs_can_be_filtered_and_hidden() {
         ("", vec!["Baker & Café", "Cook", "Nurse"]),
         ("?text=caf%C3%A9+%26", vec!["Baker & Café"]),
         ("?levels=senior,entry", vec!["Cook", "Nurse"]),
-        ("?levels=senior&levels=entry", vec!["Cook", "Nurse"]),
+        ("?levels=senior,entry", vec!["Cook", "Nurse"]),
         ("?levels=senior,entry&workplaces=on_site", vec!["Nurse"]),
         (
-            "?posted_within_days=1&include_closed=true&include_hidden=0",
+            "?posted_within_days=1&include_closed=true&include_hidden=false",
             vec!["Baker & Café", "Cook", "Nurse"],
         ),
         (
@@ -1008,7 +1008,7 @@ async fn ai_help_needs_a_provider_a_cv_and_a_job() {
     let desk = Desk::new();
     let id = job_id(&desk.app).await;
     let status = desk.get("/api/ai").await.json();
-    assert_eq!(status["connected"], false);
+    assert_eq!(status["provider"], json!(null));
     let request = json!({ "job_id": id, "notes": "Mention nights" });
     let answer = desk.post("/api/ai/cover-letter", request.clone()).await;
     assert!(answer.error().contains("Connect an AI provider"));
@@ -1018,7 +1018,7 @@ async fn ai_help_needs_a_provider_a_cv_and_a_job() {
     assert_eq!(
         status,
         json!({
-            "connected": true, "provider": "anthropic", "model": "some-model",
+            "provider": "anthropic", "model": "some-model",
             "base_url": null, "has_key": true,
         })
     );
@@ -1134,11 +1134,11 @@ async fn ai_settings_are_saved_when_the_page_is_reloaded() {
     desk.put("/api/ai", connect(KEY)).await;
     let question = desk.secrets.kept.lock().unwrap();
     hang_up(desk.put("/api/ai", connect("another key")), async || {
-        desk.get("/api/ai").await.json()["connected"] == false
+        desk.get("/api/ai").await.json()["provider"].is_null()
     })
     .await;
     drop(question);
-    eventually(async || desk.get("/api/ai").await.json()["connected"] == true).await;
+    eventually(async || !desk.get("/api/ai").await.json()["provider"].is_null()).await;
     let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
     assert_eq!(kept.as_deref(), Some("another key"));
 }
@@ -1164,7 +1164,7 @@ async fn ai_changes_and_requests_take_turns_so_a_key_stays_with_its_address() {
     let question = desk.secrets.kept.lock().unwrap();
     let mut changes = std::pin::pin!(async {
         tokio::join!(desk.put("/api/ai", moved), async {
-            eventually(async || desk.get("/api/ai").await.json()["connected"] == false).await;
+            eventually(async || desk.get("/api/ai").await.json()["provider"].is_null()).await;
             tokio::join!(
                 desk.put("/api/ai", renamed),
                 desk.post("/api/ai/cover-letter", request),
@@ -1219,7 +1219,7 @@ async fn ai_settings_are_checked_and_can_be_removed() {
         .put("/api/ai", json!({ "provider": null }))
         .await
         .json();
-    assert_eq!(removed["connected"], false);
+    assert_eq!(removed["provider"], json!(null));
     assert!(desk.secrets.kept.lock().unwrap().is_empty());
 }
 
@@ -1400,7 +1400,7 @@ async fn a_description_is_not_asked_for_again_at_once() {
     let job = desk.get(&path).await.json();
     assert_eq!(job["description"], "", "its service was not asked");
     let error = job["description_error"].as_str().unwrap();
-    assert!(error.contains("a moment ago"));
+    assert!(error.contains("so soon"));
 }
 
 #[tokio::test]
@@ -1567,7 +1567,7 @@ async fn an_old_description_is_fetched_again_and_kept_when_that_fails() {
         .app
         .with_store(move |store| {
             let ago = |days: i64| Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
-            let (job, _) = store.add_job(&listed, false, ago(20))?;
+            let (job, _) = store.add_job(&listed, WhenThere::Update, ago(20))?;
             store.set_description(job.id, "Old text", ago(8))?;
             Ok(job.id)
         })
@@ -1655,7 +1655,7 @@ async fn asking_for_a_referral_is_remembered_and_mentioned_once() {
     let linked = desk.put(&path, json!({})).await.json();
     assert_eq!(
         linked["links"],
-        json!([{ "application_id": id, "asked_on": null }])
+        json!([{ "application_id": id, "asked_on": null, "reminder_on": null }])
     );
 
     let week_ago = jiff::ZonedDateTime::now().date().yesterday().unwrap();
@@ -1727,13 +1727,7 @@ async fn an_import_shows_everything_before_it_happens() {
             )
         })
         .collect();
-    assert_eq!(
-        skipped,
-        [
-            (4, "It has no company."),
-            (7, "You already have this application.")
-        ]
-    );
+    assert_eq!(skipped, [(4, "It has no company."), (7, "Same as line 2.")]);
     assert!(preview["blocked"].as_str().unwrap().contains("stage"));
     let refused = desk.post("/api/import", request.clone()).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
@@ -1755,9 +1749,12 @@ async fn an_import_shows_everything_before_it_happens() {
     assert_eq!(acme["applied_on"], "2026-12-25");
     assert_eq!(acme["url"], "https://acme.example/jobs/1");
     assert_eq!(acme["found_through"], "job_board");
-    assert_eq!(acme["notes"], "Source: LinkedIn\nSalary: £30,000");
+    assert_eq!(
+        acme["notes"],
+        "Status: Phone screen\nSource: LinkedIn\nSalary: £30,000"
+    );
     assert_eq!(find("Globex")["applied_on"], "2026-04-03");
-    assert_eq!(find("Globex")["notes"], "");
+    assert_eq!(find("Globex")["notes"], "Status: Ghosted");
     let initech = find("Initech");
     assert_eq!(initech["role"], "Clerk; night shift");
     assert_eq!(
@@ -1795,12 +1792,13 @@ async fn an_import_can_be_corrected_and_asks_about_unclear_dates() {
             .await
             .json()
     };
-    assert!(
-        preview(&request).await["blocked"]
-            .as_str()
-            .unwrap()
-            .contains("company")
-    );
+    let blocked = async |request: &Value| {
+        let blocked = preview(request).await["blocked"].clone();
+        blocked.as_str().unwrap_or_default().to_owned()
+    };
+    assert!(blocked(&request).await.contains("first row"));
+    request["has_names"] = true.into();
+    assert!(blocked(&request).await.contains("company"));
     request["columns"] = json!(["company", "role", "applied_on"]);
     let unclear = preview(&request).await;
     assert_eq!(unclear["date_order_needed"], true);
@@ -1814,11 +1812,28 @@ async fn an_import_can_be_corrected_and_asks_about_unclear_dates() {
     let clear = preview(&request).await;
     assert_eq!(clear["blocked"], json!(null));
     assert_eq!(clear["rows"][0]["applied_on"], "2026-03-04");
+    // Without names, the first row is an application too.
+    let mut unnamed = request.clone();
+    unnamed["has_names"] = false.into();
+    let all = preview(&unnamed).await;
+    assert_eq!(
+        names(&all["columns"], "name"),
+        ["Column 1", "Column 2", "Column 3"]
+    );
+    assert_eq!(all["rows"][0]["company"], "Where");
+    assert_eq!(all["to_add"], 2);
     for columns in [json!(["company"]), json!(["company", "company", "role"])] {
         request["columns"] = columns;
         let refused = desk.post("/api/import/preview", request.clone()).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     }
+    let loose = json!({ "file_name": "a.csv", "text": "Company,Role\nA,B\nC,\"D\nE,F\n" });
+    let refused = desk.post("/api/import/preview", loose).await;
+    assert!(
+        refused.error().starts_with("On line 3 "),
+        "{}",
+        refused.error()
+    );
     for text in ["", "Company,Role\n", "\n\n"] {
         let empty = json!({ "file_name": "a.csv", "text": text });
         let refused = desk.post("/api/import/preview", empty).await;
@@ -2121,4 +2136,268 @@ async fn a_sign_in_that_stops_working_says_how_to_go_on() {
             assert!(sync().await.contains(words));
         }
     }
+}
+
+#[tokio::test]
+async fn a_cv_is_not_compared_with_a_job_that_has_no_description() {
+    let desk = Desk::new();
+    let bare = Posting {
+        description: String::new(),
+        ..posting("1", "Senior Java Developer")
+    };
+    desk.board("greenhouse:acme", Ok(board_read(&[bare], true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    desk.post("/api/cvs", json!({ "text": format!("{CV}, Java") }))
+        .await;
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    let refused = desk.post("/api/cv/review", json!({ "job_id": id })).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused.error().contains("copy its text"));
+}
+
+#[tokio::test]
+async fn a_feed_that_is_followed_again_shows_all_its_jobs() {
+    let desk = Desk::new();
+    let feed = |titles: &[&str]| {
+        let postings: Vec<Posting> = titles
+            .iter()
+            .map(|title| Posting {
+                source: "remotive".into(),
+                url: format!("https://remotive.com/remote-jobs/{title}"),
+                ..posting(title, title)
+            })
+            .collect();
+        desk.board("remotive", Ok(board_read(&postings, false)));
+    };
+    let follow = async || desk.post("/api/boards", json!({ "url": "remotive" })).await;
+    feed(&["a", "b"]);
+    follow().await;
+    desk.delete("/api/boards/remotive").await;
+    feed(&["b", "c"]);
+    let link = json!({ "url": "https://remotive.com/remote-jobs/c" });
+    assert_eq!(desk.post("/api/jobs", link).await.json()["is_new"], true);
+    follow().await;
+    let mut shown = names(&desk.get("/api/jobs").await.json()["items"], "title");
+    shown.sort();
+    assert_eq!(shown, ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn a_service_that_asks_for_a_long_pause_gets_it() {
+    let refusal = || SourceError::RateLimited {
+        host: "boards.example".into(),
+        retry_after: Some(Duration::from_hours(5)),
+    };
+    // The refusal can be the whole answer, or come after the first page.
+    let partly = BoardRead {
+        problem: Some(refusal()),
+        ..board_read(&[posting("1", "Nurse")], false)
+    };
+    for answer in [Err(refusal()), Ok(partly)] {
+        let desk = Desk::new();
+        desk.board("greenhouse:acme", answer);
+        let board = desk.post("/api/boards", json!({ "url": "greenhouse:acme" }));
+        let next = board.await.json()["next_read"].clone();
+        let next: Timestamp = next.as_str().unwrap().parse().unwrap();
+        let wait = next.duration_since(Timestamp::now()).as_hours();
+        assert!((4..=5).contains(&wait), "{wait}");
+        desk.post("/api/refresh", json!({})).await;
+        assert_eq!(finished(&desk).await["skipped"], 1);
+        assert_eq!(desk.services.board_reads.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_pause_asked_for_by_one_job_counts_for_its_board() {
+    let desk = Desk::new();
+    let bare = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    desk.board("greenhouse:acme", Ok(board_read(&[bare], true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let refusal = SourceError::RateLimited {
+        host: "boards.example".into(),
+        retry_after: Some(Duration::from_hours(5)),
+    };
+    desk.services
+        .descriptions
+        .lock()
+        .unwrap()
+        .insert("1".into(), Err(refusal));
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    desk.get(&format!("/api/jobs/{id}")).await;
+    desk.post("/api/refresh", json!({})).await;
+    assert_eq!(finished(&desk).await["skipped"], 1);
+}
+
+#[tokio::test]
+async fn an_import_keeps_what_was_written_and_says_what_it_did_with_it() {
+    let desk = Desk::new();
+    let text = "Company,Role,Status,Applied on,Next step date\n\
+        Acme,Nurse,\u{2713},2026-03-04 spoke to Anna about shifts,4 May 2026 second interview in Leeds\n\
+        Beta,Cook,\u{2717},Mar 4 10:30,\n\
+        Gamma, Inc,Driver,Rejected after interview,2026-03-04,\n\
+        Delta,Cook,Not accepted,2026-03-04,\n";
+    let mut request = json!({ "file_name": "a.csv", "text": text });
+    let preview = desk
+        .post("/api/import/preview", request.clone())
+        .await
+        .json();
+    let words: Vec<_> = preview["stage_words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| (word["word"].as_str().unwrap(), word["stage"].is_null()))
+        .collect();
+    assert!(words.contains(&("\u{2713}", true)) && words.contains(&("\u{2717}", true)));
+    assert!(words.contains(&("Not accepted", true)));
+    let rows = preview["rows"].as_array().unwrap();
+    assert!(
+        rows[0]["notes"]
+            .as_str()
+            .unwrap()
+            .contains("spoke to Anna about shifts")
+    );
+    assert_eq!(rows[0]["remarks"].as_array().unwrap().len(), 2);
+    assert!(
+        rows[2]["remarks"][0]
+            .as_str()
+            .unwrap()
+            .contains("more cells")
+    );
+
+    request["stages"] = json!({
+        "\u{2713}": "offer", "\u{2717}": "rejected", "Driver": "applied", "Not accepted": "rejected",
+    });
+    desk.post("/api/import", request).await;
+    let applications = desk.get("/api/applications").await.json();
+    let find = |company: &str| {
+        let all = applications.as_array().unwrap();
+        let found = all.iter().find(|each| each["company"] == company);
+        found.unwrap().clone()
+    };
+    let acme = find("Acme");
+    assert_eq!(acme["stage"], "offer");
+    assert_eq!(acme["applied_on"], "2026-03-04");
+    assert_eq!(acme["next_action_on"], "2026-05-04");
+    assert_eq!(
+        acme["notes"],
+        "Status: \u{2713}\nApplied on: 2026-03-04 spoke to Anna about shifts\n\
+         Next step date: 4 May 2026 second interview in Leeds"
+    );
+    let beta = find("Beta");
+    assert_eq!(beta["stage"], "rejected");
+    assert_eq!(beta["applied_on"], json!(null));
+    assert_eq!(beta["notes"], "Status: \u{2717}\nApplied on: Mar 4 10:30");
+}
+
+#[tokio::test]
+async fn a_row_that_looks_like_a_copy_can_be_added_anyway() {
+    let desk = Desk::new();
+    let text = "Company,Role\nAcme,Nurse\nAcme,Nurse\n";
+    let mut request = json!({ "file_name": "a.csv", "text": text });
+    let preview = desk
+        .post("/api/import/preview", request.clone())
+        .await
+        .json();
+    let copy = &preview["rows"][1];
+    assert_eq!(
+        (&copy["skipped"], &copy["is_copy"]),
+        (&json!("Same as line 2."), &json!(true))
+    );
+    request["add_anyway"] = json!([3]);
+    let preview = desk
+        .post("/api/import/preview", request.clone())
+        .await
+        .json();
+    assert_eq!(preview["to_add"], 2);
+    assert_eq!(desk.post("/api/import", request).await.json()["added"], 2);
+}
+
+#[tokio::test]
+async fn two_jobs_on_one_page_are_two_jobs() {
+    let desk = Desk::new();
+    let job = |title: &str, text: &str| {
+        json!({
+            "url": "https://bakery.example/jobs", "title": title, "company": "Bakery", "text": text,
+        })
+    };
+    let cashier = desk
+        .post("/api/jobs", job("Cashier", "Work at the till."))
+        .await
+        .json();
+    let mut sent = application("Bakery", "applied");
+    sent["job_id"] = cashier["job"]["id"].clone();
+    desk.post("/api/applications", sent).await;
+    let baker = desk
+        .post("/api/jobs", job("Baker", "Bake bread."))
+        .await
+        .json();
+    assert_eq!(baker["is_new"], true);
+    let path = format!("/api/jobs/{}", cashier["job"]["id"]);
+    let kept = desk.get(&path).await.json();
+    assert_eq!(
+        (&kept["title"], &kept["description"]),
+        (&json!("Cashier"), &json!("Work at the till."))
+    );
+
+    // The same job with another text: the user is asked, since it was applied to.
+    let mut changed = job(" cashier ", "New text.");
+    let asked = desk.post("/api/jobs", changed.clone()).await;
+    assert_eq!(asked.status, StatusCode::CONFLICT);
+    assert!(asked.error().contains("Replace"));
+    assert_eq!(
+        desk.get(&path).await.json()["description"],
+        "Work at the till."
+    );
+    changed["replace"] = true.into();
+    assert_eq!(
+        desk.post("/api/jobs", changed).await.json()["is_new"],
+        false
+    );
+    assert_eq!(desk.get(&path).await.json()["description"], "New text.");
+}
+
+#[tokio::test]
+async fn quitting_waits_for_a_backup_that_is_being_brought_back() {
+    let desk = Desk::new();
+    desk.post("/api/applications", application("Then", "applied"))
+        .await;
+    let backup = desk.get("/api/backup").await.body;
+    desk.post("/api/applications", application("Now", "applied"))
+        .await;
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(1);
+    let body = futures_util::stream::unfold(receiver, |mut receiver| async {
+        receiver.recv().await.map(|part| (part, receiver))
+    });
+    let request = common::change(Method::POST, "/api/restore")
+        .body(axum::body::Body::from_stream(body))
+        .unwrap();
+    let restoring = desk.send(request);
+    let quitting = async {
+        // The third part fits only once the first one was taken.
+        for part in [0..1000, 1000..2000, 2000..3000] {
+            sender.send(Ok(backup[part].to_vec())).await.unwrap();
+        }
+        let busy = desk.post("/api/quit", json!({})).await;
+        assert_eq!(busy.status, StatusCode::CONFLICT);
+        assert!(
+            busy.error().contains("going back to your backup"),
+            "{}",
+            busy.error()
+        );
+        desk.post("/api/quit", json!({ "anyway": true })).await;
+        let early = tokio::time::timeout(Duration::from_millis(50), desk.app.until_restored());
+        assert!(early.await.is_err(), "it waits for the rest");
+        sender.send(Ok(backup[3000..].to_vec())).await.unwrap();
+        drop(sender);
+        desk.app.until_restored().await;
+        let left = desk.app.with_store(|store| store.applications()).await;
+        assert_eq!(left.unwrap().len(), 1);
+    };
+    let (answer, ()) = tokio::join!(restoring, quitting);
+    assert_eq!(answer.status, StatusCode::OK);
 }

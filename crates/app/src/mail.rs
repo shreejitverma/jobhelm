@@ -109,16 +109,18 @@ pub async fn add_account(app: &App, new: NewMailAccount) -> Result<MailStatus, P
     app.with_secrets(move |secrets| secrets.set(&name, &new.password))
         .await?;
     app.with_store(move |store| {
-        let address = &account.address;
-        let setting = format!("{ACCOUNT}{address}");
-        let before: Option<Account> = store.get(&setting)?;
-        if before.is_some_and(|before| before.host != account.host) {
-            // The places in one server's folders mean nothing on another.
-            store.remove(&format!("{CHECKPOINTS}{address}"))?;
-        }
-        store.remove(&format!("{LOG}{address}"))?;
-        store.put(&setting, &account)?;
-        read_status(store)
+        store.at_once(|store| {
+            let address = &account.address;
+            let setting = format!("{ACCOUNT}{address}");
+            let before: Option<Account> = store.get(&setting)?;
+            if before.is_some_and(|before| before.host != account.host) {
+                // The places in one server's folders mean nothing on another.
+                store.remove(&format!("{CHECKPOINTS}{address}"))?;
+            }
+            store.remove(&format!("{LOG}{address}"))?;
+            store.put(&setting, &account)?;
+            read_status(store)
+        })
     })
     .await
 }
@@ -139,10 +141,12 @@ pub async fn remove_account(app: &App, address: String) -> Result<(), Problem> {
     app.with_secrets(move |secrets| secrets.delete(&name))
         .await?;
     app.with_store(move |store| {
-        for prefix in [CHECKPOINTS, LOG, ACCOUNT] {
-            store.remove(&format!("{prefix}{address}"))?;
-        }
-        Ok(())
+        store.at_once(|store| {
+            for prefix in [CHECKPOINTS, LOG, ACCOUNT] {
+                store.remove(&format!("{prefix}{address}"))?;
+            }
+            Ok(())
+        })
     })
     .await
 }
@@ -169,14 +173,14 @@ pub async fn sync(app: &App) -> Result<usize, Problem> {
     }
     let mut added = 0;
     for (_, account) in accounts {
-        let address = account.address.clone();
+        let (address, host) = (account.address.clone(), account.host.clone());
         // In a task of its own, a crash while reading one mailbox is reported
         // and does not stop the others.
         let read = tokio::spawn(read_account(app.clone(), account, companies.clone()))
             .await
             .unwrap_or_else(|_| Err("JobHelm stopped while reading this mailbox.".into()));
         added += app
-            .with_store(move |store| save_read(store, &address, read))
+            .with_store(move |store| store.at_once(|store| save_read(store, &address, &host, read)))
             .await?;
     }
     Ok(added)
@@ -237,13 +241,18 @@ fn password_cancelled(host: &str) -> Option<&'static str> {
     }
 }
 
-/// Stores the messages first and the checkpoints after them: stopping in
-/// between means reading some messages again, never missing one.
+/// Stores the messages and how far the mailbox was read. Nothing is kept when the
+/// account was removed in the meantime, or moved to another server.
 fn save_read(
     store: &mut Store,
     address: &str,
+    host: &str,
     read: Result<Vec<FolderRead>, String>,
 ) -> Result<usize, StoreError> {
+    let account: Option<Account> = store.get(&format!("{ACCOUNT}{address}"))?;
+    if account.is_none_or(|account| account.host != host) {
+        return Ok(0);
+    }
     let now = Timestamp::now();
     let log_key = format!("{LOG}{address}");
     let failure = |folder: Option<String>, error: String| MailFailure {
@@ -343,4 +352,47 @@ fn read_status(store: &Store) -> Result<MailStatus, StoreError> {
         status.failures.extend(log.failures);
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_kept_for_an_account_that_was_removed_or_moved() {
+        let mut store = Store::in_memory().unwrap();
+        let read = || {
+            Ok(vec![FolderRead {
+                folder: "INBOX".into(),
+                replies: Vec::new(),
+                read: 0,
+                checkpoint: Some(Checkpoint {
+                    uid_validity: 1,
+                    last_uid: 7,
+                    since: "2026-05-11".parse().unwrap(),
+                    companies: Vec::new(),
+                }),
+                error: None,
+            }])
+        };
+        let kept = |store: &Store| {
+            let settings = store.list::<serde_json::Value>("").unwrap();
+            let names = settings.into_iter().map(|(name, _)| name);
+            names.filter(|name| !name.starts_with(ACCOUNT)).count()
+        };
+        let address = "sam@mail.example";
+        save_read(&mut store, address, "imap.old.example", read()).unwrap();
+        assert_eq!(kept(&store), 0, "it was removed");
+
+        let moved = Account {
+            address: address.into(),
+            host: "imap.new.example".into(),
+            port: IMAPS,
+        };
+        store.put(&format!("{ACCOUNT}{address}"), &moved).unwrap();
+        save_read(&mut store, address, "imap.old.example", read()).unwrap();
+        assert_eq!(kept(&store), 0, "it moved");
+        save_read(&mut store, address, "imap.new.example", read()).unwrap();
+        assert_eq!(kept(&store), 2);
+    }
 }

@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 
 use jiff::{SignedDuration, Timestamp};
-use jobhelm_core::{Job, JobQuery, Locations, Posting, StoreError};
+use jobhelm_core::{Job, JobQuery, Locations, Posting, StoreError, WhenThere};
 use jobhelm_sources::{Match, Place, SourceError, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, boards, live::sentence};
+use crate::{App, Kind, Problem, boards, live::sentence, state::short_code};
 
 /// The source of jobs the user added as text.
 pub const ADDED: &str = "added";
@@ -83,6 +83,11 @@ pub struct NewJob {
     #[serde(default)]
     #[ts(optional, as = "Option<bool>")]
     pub must_be_new: bool,
+    /// Replace the text of a job that has an application. Without this, such a
+    /// job is a conflict, so that the user is asked first.
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub replace: bool,
 }
 
 /// What adding a job did.
@@ -186,14 +191,16 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
     let pause = rules
         .and_then(|rules| SignedDuration::try_from(rules.min_interval).ok())
         .map_or(ASK_AGAIN, |interval| interval.min(ASK_AGAIN));
-    let claimed = app
-        .with_store(move |store| store.claim_description(id, pause, now))
-        .await?;
+    let claimed = !boards::is_waiting(app, &posting.source).await?
+        && app
+            .with_store(move |store| store.claim_description(id, pause, now))
+            .await?;
     if !claimed {
         let missing = posting.description.is_empty();
         return Ok(ListedJob {
             description_error: missing.then(|| {
-                "JobHelm asked for this text a moment ago. Try again in a minute.".to_owned()
+                "JobHelm may not ask for this text again so soon. Try again a little later."
+                    .to_owned()
             }),
             ..listed(app, job)
         });
@@ -222,10 +229,13 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
                 ..listed(app, job)
             }
         }
-        Err(error) => ListedJob {
-            description_error: Some(said(&error)),
-            ..listed(app, job)
-        },
+        Err(error) => {
+            boards::keep_wait(app, &job.posting.source, &error).await?;
+            ListedJob {
+                description_error: Some(said(&error)),
+                ..listed(app, job)
+            }
+        }
     })
 }
 
@@ -250,7 +260,16 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
                 ));
             }
         }
-        if let Some(job) = known.filter(|job| job.posting.source != ADDED || text.is_empty()) {
+        // One page can have many jobs. With a text, it is the same job only when
+        // the title and the employer are the same too.
+        let is_meant = |job: &Job| {
+            text.is_empty()
+                || job.posting.source != ADDED
+                    && !job.posting.description.is_empty()
+                    && same_name(&job.posting.title, &given(&new.title))
+                    && same_name(&job.posting.company, &given(&new.company))
+        };
+        if let Some(job) = known.filter(is_meant) {
             return keep(app, job).await;
         }
     }
@@ -264,11 +283,13 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
         }
         Posting {
             source: ADDED.into(),
-            // The same link, or the same text, is the same job.
+            // The same title and employer are the same job, when the link or else
+            // the text is the same too.
             external_id: if url.is_empty() {
                 fingerprint(&[&title, &company, &text])
             } else {
-                url.clone()
+                let name = format!("{}\n{}", plain(&title), plain(&company));
+                format!("{url} {}", short_code(&name))
             },
             level: level_of(&title),
             company,
@@ -281,10 +302,25 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
             pay: None,
         }
     };
+    let when_there = match (new.must_be_new, new.replace) {
+        (true, _) => WhenThere::Refuse,
+        (false, true) => WhenThere::Update,
+        (false, false) => WhenThere::Ask,
+    };
     let (job, is_new) = app
-        .with_store(move |store| store.add_job(&posting, new.must_be_new, Timestamp::now()))
+        .with_store(move |store| store.add_job(&posting, when_there, Timestamp::now()))
         .await?;
     finish(app, job, is_new).await
+}
+
+/// A name without what people write differently each time.
+fn plain(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+fn same_name(one: &str, other: &str) -> bool {
+    plain(one) == plain(other)
 }
 
 async fn stored(app: &App, url: &str) -> Result<Option<Job>, Problem> {
@@ -321,7 +357,7 @@ async fn keep(app: &App, job: Job) -> Result<AddedJob, Problem> {
     }
     let posting = job.posting;
     let (job, _) = app
-        .with_store(move |store| store.add_job(&posting, false, Timestamp::now()))
+        .with_store(move |store| store.add_job(&posting, WhenThere::Update, Timestamp::now()))
         .await?;
     let opened = open(app, job.id).await?;
     Ok(AddedJob {
@@ -353,16 +389,10 @@ fn is_web_link(url: &str) -> bool {
         && !url.contains(char::is_whitespace)
 }
 
-/// A short name for a text that is the same in every version (64-bit FNV-1a,
-/// with the length).
+/// A name for a job that has no link.
 fn fingerprint(parts: &[&str]) -> String {
     let joined = parts.join("\n");
-    let hash = joined
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    format!("text:{hash:016x}:{}", joined.len())
+    format!("text:{}:{}", short_code(&joined), joined.len())
 }
 
 fn listed(app: &App, job: Job) -> ListedJob {

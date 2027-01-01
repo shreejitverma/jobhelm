@@ -189,7 +189,7 @@ fn people(store: &mut Store, now: Timestamp) -> Result<(), Box<dyn Error>> {
             notes: String::new(),
         };
         let person = store.add_person(&person, now)?;
-        store.link_person(person.id, i64::from(n) + 1)?;
+        store.link_person(person.id, i64::from(n) + 1, now)?;
     }
     Ok(())
 }

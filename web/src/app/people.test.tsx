@@ -32,7 +32,7 @@ describe("people", () => {
     const added = server.state.applications.at(-1);
     expect(added).toMatchObject({ job_id: job.id, stage: "saved" });
     expect(server.state.people[0]?.links).toEqual([
-      { application_id: added?.id, asked_on: today() },
+      { application_id: added?.id, asked_on: today(), reminder_on: addDays(today(), 7) },
     ]);
   });
 
@@ -185,7 +185,9 @@ describe("people", () => {
     const person = server.state.people[0];
     const application = server.state.applications.find((each) => each.stage === "applied");
     if (!person || !application) throw new Error("nobody to ask");
-    person.links = [{ application_id: application.id, asked_on: addDays(today(), -8) }];
+    person.links = [
+      { application_id: application.id, asked_on: addDays(today(), -8), reminder_on: null },
+    ];
     const { user } = open("#/today");
     await user.click(
       await screen.findByRole("button", { name: m.today.referralDoneLabel(person.name) }),

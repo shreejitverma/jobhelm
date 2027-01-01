@@ -34,7 +34,7 @@ use crate::{
     import::{self, ImportPreview, ImportRequest},
     jobs::{self, AddedJob, JobList, ListedJob, NewJob},
     mail::{self, MailStatus, NewMailAccount},
-    state::to_the_end,
+    state::{folder_code, to_the_end},
 };
 
 /// The most a request can hold: long notes and a pasted description fit easily.
@@ -199,8 +199,14 @@ impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Part<T>
 }
 
 /// Tells a second copy of the program that this one is JobHelm.
-async fn health() -> Json<Value> {
-    Json(json!({ "app": "jobhelm", "version": env!("CARGO_PKG_VERSION") }))
+/// The data folder is there as a short code, so that a second start can tell
+/// whether this is the copy it would be.
+async fn health(State(app): State<App>) -> Json<Value> {
+    Json(json!({
+        "app": "jobhelm",
+        "version": env!("CARGO_PKG_VERSION"),
+        "data": folder_code(app.folder()),
+    }))
 }
 
 // Jobs
@@ -228,8 +234,7 @@ async fn open_job(State(app): State<App>, Part(id): Part<i64>) -> Answer<ListedJ
     Ok(Json(opened.await?))
 }
 
-/// Reads the filters. Lists can be repeated (`levels=mid&levels=senior`) or
-/// joined with commas. A filter JobHelm does not know is an error: ignoring it
+/// Reads the filters. Lists are joined with commas. A filter JobHelm does not know is an error: ignoring it
 /// would show the wrong jobs.
 fn job_query(pairs: Vec<(String, String)>) -> Result<(JobQuery, String), Problem> {
     fn read<T: DeserializeOwned>(name: &str, value: Value) -> Result<T, Problem> {
@@ -249,8 +254,8 @@ fn job_query(pairs: Vec<(String, String)>) -> Result<(JobQuery, String), Problem
     }
     fn flag(name: &str, value: &str) -> Result<bool, Problem> {
         match value {
-            "true" | "1" => Ok(true),
-            "false" | "0" => Ok(false),
+            "true" => Ok(true),
+            "false" => Ok(false),
             _ => Err(Problem::invalid(format!(
                 "The filter \"{name}\" must be true or false."
             ))),
@@ -265,8 +270,8 @@ fn job_query(pairs: Vec<(String, String)>) -> Result<(JobQuery, String), Problem
             "text" => query.text = value,
             "place" => place = value,
             "states_pay" => query.states_pay = flag(&name, &value)?,
-            "levels" => query.levels.append(&mut list(&name, &value)?),
-            "workplaces" => query.workplaces.append(&mut list(&name, &value)?),
+            "levels" => query.levels = list(&name, &value)?,
+            "workplaces" => query.workplaces = list(&name, &value)?,
             "posted_within_days" => query.posted_within_days = Some(number(&name, &value)?),
             "include_closed" => query.include_closed = flag(&name, &value)?,
             "include_hidden" => query.include_hidden = flag(&name, &value)?,
@@ -475,12 +480,13 @@ async fn link_person(
     State(app): State<App>,
     Part((application, person)): Part<Pair>,
 ) -> Answer<Person> {
-    let linked = app.with_store(move |store| store.link_person(person, application));
+    let linked =
+        app.with_store(move |store| store.link_person(person, application, Timestamp::now()));
     Ok(Json(linked.await?))
 }
 
 async fn unlink_person(State(app): State<App>, Part((application, person)): Part<Pair>) -> Done {
-    app.with_store(move |store| store.unlink_person(person, application))
+    app.with_store(move |store| store.unlink_person(person, application, Timestamp::now()))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -500,7 +506,8 @@ async fn set_asked(
     Part((application, person)): Part<Pair>,
     Body(Asked { asked_on }): Body<Asked>,
 ) -> Answer<Person> {
-    let asked = app.with_store(move |store| store.set_asked(person, application, asked_on));
+    let asked = app
+        .with_store(move |store| store.set_asked(person, application, asked_on, Timestamp::now()));
     Ok(Json(asked.await?))
 }
 

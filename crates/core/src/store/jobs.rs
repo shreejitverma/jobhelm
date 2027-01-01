@@ -3,13 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Span, Timestamp};
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter, types::Value};
+use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
     Result, Store, StoreError, check_based_on,
     sql::{At, Code, Day, local_day},
+    write::Write,
 };
 use crate::{Job, Level, Posting, Workplace, pay::stated_pay};
 
@@ -63,6 +64,18 @@ pub struct Locations {
     pub sure: Vec<String>,
     /// Perhaps there, such as "Remote". Their jobs come last.
     pub unclear: Vec<String>,
+}
+
+/// What to do with a job that is added and is already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenThere {
+    /// Bring it up to date.
+    Update,
+    /// Bring it up to date, unless that changes the text of a job the user has
+    /// an application for. Then it is a conflict, with a question.
+    Ask,
+    /// Leave it alone. It is a conflict.
+    Refuse,
 }
 
 impl JobQuery {
@@ -122,10 +135,16 @@ impl Store {
 
     /// Stores what a board published that the user does not watch. Its jobs
     /// are kept closed, except those that were open: the user added them.
+    ///
+    /// `removed_at` is when the board was removed, which closed its jobs. Those
+    /// are then closed at `now` instead, so that [`Store::reopen_board`] opens
+    /// them all. After a `complete` read, the ones it did not list stay behind.
     pub fn record_unwatched(
         &mut self,
         source: &str,
         postings: &[Posting],
+        complete: bool,
+        removed_at: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<BoardOutcome> {
         let transaction = self.write()?;
@@ -139,6 +158,12 @@ impl Store {
                  AND id NOT IN (SELECT value FROM json_each(?3))",
             params![source, At(now), serde_json::json!(added).to_string()],
         )?;
+        if let Some(removed_at) = removed_at.filter(|_| !complete) {
+            transaction.execute(
+                "UPDATE jobs SET closed_at = ?2 WHERE source = ?1 AND closed_at = ?3",
+                params![source, At(now), At(removed_at)],
+            )?;
+        }
         transaction.commit()?;
         Ok(outcome)
     }
@@ -179,26 +204,42 @@ impl Store {
     }
 
     /// Stores one posting the user added, and returns it with whether it is new.
-    /// One that is already there is brought up to date and opened again, or
-    /// refused when it `must_be_new`.
+    /// What happens to one that is already there is up to `when_there`; it also
+    /// opens again.
     pub fn add_job(
         &mut self,
         posting: &Posting,
-        must_be_new: bool,
+        when_there: WhenThere,
         now: Timestamp,
     ) -> Result<(Job, bool)> {
-        let posting = &with_pay(posting);
+        let mut posting = with_pay(posting);
         let transaction = self.write()?;
-        let before = stored(&transaction, posting)?;
-        match &before {
-            None => insert(&transaction, posting, now)?,
-            Some(_) if must_be_new => {
-                return Err(StoreError::Conflict(
-                    "This job was added again in the meantime, so nothing was changed.".into(),
-                ));
+        let before = stored(&transaction, &posting)?;
+        if let Some(job) = &before {
+            let text_changes = job.posting.description != posting.description;
+            match when_there {
+                WhenThere::Refuse => {
+                    return Err(StoreError::Conflict(
+                        "This job was added again in the meantime, so nothing was changed.".into(),
+                    ));
+                }
+                WhenThere::Ask if text_changes && job.application_id.is_some() => {
+                    return Err(StoreError::Conflict(
+                        "You have an application for this job, and its text is different. Replace \
+                         the text that JobHelm has? It is what you applied to."
+                            .into(),
+                    ));
+                }
+                WhenThere::Ask | WhenThere::Update => {}
             }
-            Some(job) => update(&transaction, job, posting)?,
+            if posting.location.is_empty() {
+                posting.location.clone_from(&job.posting.location);
+            }
+            update(&transaction, job, &posting)?;
+        } else {
+            insert(&transaction, &posting, now)?;
         }
+        let posting = &posting;
         transaction.execute(
             "UPDATE jobs SET described_at = ?3 WHERE source = ?1 AND external_id = ?2",
             params![posting.source, posting.external_id, At(now)],
@@ -517,7 +558,7 @@ fn one_of<T: Serialize + Copy>(
     Ok(())
 }
 
-fn stored(transaction: &Transaction<'_>, posting: &Posting) -> Result<Option<Job>> {
+fn stored(transaction: &Write<'_>, posting: &Posting) -> Result<Option<Job>> {
     Ok(transaction
         .prepare_cached(&format!(
             "SELECT {COLUMNS} FROM {TABLES} WHERE j.source = ?1 AND j.external_id = ?2"
@@ -528,7 +569,7 @@ fn stored(transaction: &Transaction<'_>, posting: &Posting) -> Result<Option<Job
 
 /// Stores postings. See [`Store::record_board`].
 fn record(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     source: &str,
     postings: &[Posting],
     complete: bool,
@@ -583,7 +624,7 @@ fn record(
     Ok(outcome)
 }
 
-fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> Result<()> {
+fn insert(transaction: &Write<'_>, posting: &Posting, now: Timestamp) -> Result<()> {
     transaction
         .prepare_cached(
             "INSERT INTO jobs (source, external_id, company, title, url, location, workplace,
@@ -610,7 +651,7 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
     Ok(())
 }
 
-fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result<()> {
+fn update(transaction: &Write<'_>, job: &Job, posting: &Posting) -> Result<()> {
     transaction
         .prepare_cached(
             "UPDATE jobs SET company = ?2, title = ?3, url = ?4, location = ?5, workplace = ?6,
@@ -635,7 +676,7 @@ fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result
     Ok(())
 }
 
-fn open_postings(transaction: &Transaction<'_>, source: &str) -> Result<Vec<(i64, String)>> {
+fn open_postings(transaction: &Write<'_>, source: &str) -> Result<Vec<(i64, String)>> {
     Ok(transaction
         .prepare("SELECT id, external_id FROM jobs WHERE source = ?1 AND closed_at IS NULL")?
         .query_map([source], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -691,7 +732,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
 }
 
 /// Reads the pay of postings stored before JobHelm looked for it.
-pub(super) fn read_pay(transaction: &Transaction<'_>) -> Result<()> {
+pub(super) fn read_pay(transaction: &Write<'_>) -> Result<()> {
     let mut all = transaction.prepare("SELECT id, description FROM jobs WHERE pay IS NULL")?;
     let mut save = transaction.prepare("UPDATE jobs SET pay = ?2 WHERE id = ?1")?;
     let mut rows = all.query([])?;

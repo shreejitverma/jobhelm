@@ -46,6 +46,8 @@ It is free, with no account, no ads, and no subscription.
 curl -fsSL https://raw.githubusercontent.com/shreejitverma/jobhelm/main/install.sh | sh
 ```
 
+To get a given version, put `JOBHELM_VERSION=v0.1.0` before `sh`; `JOBHELM_BIN` chooses another folder than `~/.local/bin`.
+
 **Windows.** Download `jobhelm-windows-x64.zip` from the [latest release](https://github.com/shreejitverma/jobhelm/releases/latest), unzip it, and open `jobhelm.exe`.
 Windows may warn that it does not know the app, because it is new and not yet signed.
 Choose **More info**, then **Run anyway**.
@@ -63,7 +65,7 @@ You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 22 or newer
 git clone https://github.com/shreejitverma/jobhelm.git
 cd jobhelm
 npm --prefix web ci && npm --prefix web run build
-cargo install --path crates/app
+cargo install --locked --path crates/app
 ```
 
 </details>

@@ -174,7 +174,7 @@ struct TemporaryFile(PathBuf);
 
 impl Drop for TemporaryFile {
     fn drop(&mut self) {
-        // What is left behind is only a copy, and the next restore replaces it.
+        // What is left behind is only a copy. The program removes it at its next start.
         let _ = fs::remove_file(&self.0);
     }
 }
@@ -223,8 +223,8 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
             },
         );
     }
-    let mut expected = Connection::open_in_memory()?;
-    migrate(&mut expected, &MIGRATIONS[..version])?;
+    let expected = Connection::open_in_memory()?;
+    migrate(&expected, &MIGRATIONS[..version])?;
     if version == 0 || schema(&source)? != schema(&expected)? {
         return Err(not_ours());
     }
@@ -239,7 +239,7 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
         Duration::from_millis(50),
         None,
     )?;
-    migrate(&mut copy, MIGRATIONS)?;
+    migrate(&copy, MIGRATIONS)?;
     sound(&copy).map_err(damaged)?;
     Ok(UsableCopy {
         connection: copy,
@@ -452,8 +452,8 @@ mod tests {
         let (folder, live, _) = setting();
         for version in 1..=MIGRATIONS.len() {
             let old = folder.path().join(format!("old-{version}.db"));
-            let mut connection = Connection::open(&old).unwrap();
-            migrate(&mut connection, &MIGRATIONS[..version]).unwrap();
+            let connection = Connection::open(&old).unwrap();
+            migrate(&connection, &MIGRATIONS[..version]).unwrap();
             connection
                 .execute(
                     "INSERT INTO applications (company, role, url, stage, next_action, notes,

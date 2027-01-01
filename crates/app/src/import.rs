@@ -2,17 +2,26 @@
 //!
 //! Nothing is stored before the user has seen what will happen. The preview
 //! and the import read the file in the same way, so they cannot differ.
-//! Whatever JobHelm does not understand goes into the notes or is shown as
-//! skipped, with the reason. Nothing disappears quietly.
+//!
+//! One rule holds for every cell of a row that is added: it is stored in full in
+//! its field, or it is kept word for word in the notes. Only a column that the
+//! user leaves out is left out. Rows that are not added are shown, with the reason.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::LazyLock,
+};
 
 use jiff::{Timestamp, ToSpan, civil::Date};
-use jobhelm_core::{ApplicationDraft, FoundThrough, ImportDone, Stage};
+use jobhelm_core::{ApplicationDraft, Duplicate, FoundThrough, ImportDone, Imported, Stage};
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{App, Problem, export::found_through_name};
+use crate::{
+    App, Problem,
+    export::{HEADER, found_through_name, stage_name},
+};
 
 /// More rows than anyone's job search has.
 const MAX_ROWS: usize = 5_000;
@@ -77,6 +86,15 @@ pub struct ImportRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub date_order: Option<DateOrder>,
+    /// Whether the first row has the names of the columns. Left out, JobHelm
+    /// looks for names it knows.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub has_names: Option<bool>,
+    /// Lines to add although they look like an application that is there.
+    #[serde(default)]
+    #[ts(optional, as = "Option<Vec<u32>>")]
+    pub add_anyway: Vec<u32>,
 }
 
 /// What an import would do.
@@ -92,6 +110,11 @@ pub struct ImportPreview {
     /// True when the file does not show which number comes first, so the user
     /// has to say.
     pub date_order_needed: bool,
+    /// True when no name in the first row is one JobHelm knows, so the user has
+    /// to say whether it has names at all.
+    pub names_needed: bool,
+    /// Whether the first row is read as names.
+    pub has_names: bool,
     /// Each row, in the order of the file.
     pub rows: Vec<ImportRow>,
     /// Rows that would be added.
@@ -106,7 +129,7 @@ pub struct ImportPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct ImportColumn {
-    /// Its name in the first row.
+    /// Its name in the first row, or its number.
     pub name: String,
     /// Its first few values.
     pub samples: Vec<String>,
@@ -141,8 +164,17 @@ pub struct ImportRow {
     /// The day it was sent.
     #[ts(type = "string | null")]
     pub applied_on: Option<Date>,
+    /// What to do next, and when.
+    pub next_action: String,
+    /// When to do it.
+    #[ts(type = "string | null")]
+    pub next_action_on: Option<Date>,
+    /// Its notes, with everything that has no field of its own.
+    pub notes: String,
     /// Why it is left out, if it is.
     pub skipped: Option<String>,
+    /// It is left out because it looks like a copy, and can be added anyway.
+    pub is_copy: bool,
     /// What to know about it, such as a date that could not be read.
     pub remarks: Vec<String>,
 }
@@ -158,29 +190,49 @@ pub async fn run(app: &App, request: ImportRequest) -> Result<ImportDone, Proble
     if let Some(blocked) = plan.preview.blocked {
         return Err(Problem::invalid(blocked));
     }
-    let drafts: Vec<ApplicationDraft> = plan.drafts.into_iter().flatten().collect();
-    app.with_store(move |store| store.import(&request.file_name, &drafts, Timestamp::now()))
+    let items: Vec<Imported> = plan.items.into_iter().flatten().collect();
+    app.with_store(move |store| store.import(&request.file_name, &items, Timestamp::now()))
         .await
 }
 
 struct Plan {
     preview: ImportPreview,
     /// The application of each row that is not skipped.
-    drafts: Vec<Option<ApplicationDraft>>,
+    items: Vec<Option<Imported>>,
 }
 
 async fn plan(app: &App, request: &ImportRequest) -> Result<Plan, Problem> {
-    let (preview, drafts) = read(request)?;
-    let complete: Vec<ApplicationDraft> = drafts.iter().flatten().cloned().collect();
+    let (preview, items) = read(request)?;
+    let complete: Vec<Imported> = items.iter().flatten().cloned().collect();
     let duplicates = app
         .with_store(move |store| store.duplicates(&complete))
         .await?;
-    let mut plan = Plan { preview, drafts };
+    let mut plan = Plan { preview, items };
+    let lines: Vec<u32> = plan
+        .preview
+        .rows
+        .iter()
+        .filter(|row| row.skipped.is_none())
+        .map(|row| row.line)
+        .collect();
     let mut duplicates = duplicates.into_iter();
-    for (row, draft) in plan.preview.rows.iter_mut().zip(&mut plan.drafts) {
-        if draft.is_some() && duplicates.next() == Some(true) {
-            *draft = None;
-            row.skipped = Some("You already have this application.".into());
+    for (row, item) in plan.preview.rows.iter_mut().zip(&mut plan.items) {
+        let Some(imported) = item else {
+            continue;
+        };
+        let Some(copy_of) = duplicates.next().flatten() else {
+            continue;
+        };
+        let reason = match copy_of {
+            Duplicate::Stored => "You already have this application.".to_owned(),
+            Duplicate::Earlier(place) => format!("Same as line {}.", lines[place]),
+        };
+        row.is_copy = true;
+        if imported.anyway {
+            row.remarks.push(format!("{reason} It is added anyway."));
+        } else {
+            row.skipped = Some(reason);
+            *item = None;
         }
     }
     let count = |skipped: bool| {
@@ -198,18 +250,124 @@ async fn plan(app: &App, request: &ImportRequest) -> Result<Plan, Problem> {
 /// A row of cells and the line it is on.
 type Row = (u32, Vec<String>);
 
-fn read(
-    request: &ImportRequest,
-) -> Result<(ImportPreview, Vec<Option<ApplicationDraft>>), Problem> {
-    let (names, rows) = table(&request.text)?;
-    let fields = match &request.columns {
-        Some(columns) if columns.len() == names.len() => columns.clone(),
+fn read(request: &ImportRequest) -> Result<(ImportPreview, Vec<Option<Imported>>), Problem> {
+    let Table {
+        names,
+        first_width,
+        rows,
+        has_names,
+        names_needed,
+        is_own_export,
+    } = table(&request.text, request.has_names)?;
+    let fields = chosen_fields(request.columns.as_deref(), &names, is_own_export)?;
+    let dates = column(&rows, &fields, ImportField::AppliedOn).chain(column(
+        &rows,
+        &fields,
+        ImportField::NextActionOn,
+    ));
+    let shown = date_order(dates);
+    let date_order_needed = shown == Order::Unclear;
+    let order = match shown {
+        Order::Known(order) => Some(order),
+        Order::Unclear => request.date_order,
+        Order::NoMatter => None,
+    };
+    let stage_words = stage_words(&rows, &fields, &request.stages);
+    let meaning: HashMap<String, Option<Stage>> = stage_words
+        .iter()
+        .map(|word| (stage_key(&word.word), word.stage))
+        .collect();
+
+    let reading = Reading {
+        names: &names,
+        fields: &fields,
+        meaning: &meaning,
+        order,
+        is_own_export,
+    };
+    let (mut previews, mut items) = (Vec::new(), Vec::new());
+    for (line, cells) in &rows {
+        let (mut row, item) = reading.row(*line, cells);
+        let is_long = cells.len() > first_width
+            && (cells[first_width..].iter().any(|cell| !cell.is_empty())
+                || rows.iter().any(|(_, other)| other.len() < cells.len()));
+        if is_long {
+            row.remarks.insert(
+                0,
+                "This row has more cells than the first one. A comma in the middle of a cell may \
+                 have split it, so check the company and the role."
+                    .into(),
+            );
+        }
+        previews.push(row);
+        items.push(item.map(|item| Imported {
+            anyway: request.add_anyway.contains(line),
+            ..item
+        }));
+    }
+    let blocked = if names_needed {
+        Some("Say whether the first row has the names of the columns.")
+    } else if !fields.contains(&ImportField::Company) {
+        Some("Choose which column has the company.")
+    } else if !fields.contains(&ImportField::Role) {
+        Some("Choose which column has the role.")
+    } else if stage_words.iter().any(|word| word.stage.is_none()) {
+        Some("Say what each of your words for a stage means.")
+    } else if date_order_needed && order.is_none() {
+        Some("Say whether your dates start with the day or the month.")
+    } else {
+        None
+    };
+    let columns = described(names, &fields, &rows);
+    let preview = ImportPreview {
+        columns,
+        stage_words,
+        date_order: order,
+        date_order_needed,
+        names_needed,
+        has_names,
+        rows: previews,
+        to_add: 0,
+        to_skip: 0,
+        blocked: blocked.map(str::to_owned),
+    };
+    Ok((preview, items))
+}
+
+/// The columns with their first few values.
+fn described(names: Vec<String>, fields: &[ImportField], rows: &[Row]) -> Vec<ImportColumn> {
+    names
+        .into_iter()
+        .zip(fields)
+        .enumerate()
+        .map(|(index, (name, field))| ImportColumn {
+            name,
+            samples: rows
+                .iter()
+                .filter_map(|(_, cells)| cells.get(index))
+                .filter(|cell| !cell.is_empty())
+                .take(SAMPLES)
+                .cloned()
+                .collect(),
+            field: *field,
+        })
+        .collect()
+}
+
+/// What each column holds: what the user says, or else a guess.
+fn chosen_fields(
+    columns: Option<&[ImportField]>,
+    names: &[String],
+    is_own_export: bool,
+) -> Result<Vec<ImportField>, Problem> {
+    let fields = match columns {
+        Some(columns) if columns.len() == names.len() => columns.to_vec(),
         Some(_) => {
             return Err(Problem::invalid(
                 "The columns do not fit this file. Choose the file again.",
             ));
         }
-        None => guess_fields(&names),
+        None => guess_fields(names, is_own_export),
     };
     for (field, what) in [
         (ImportField::Company, "company"),
@@ -227,82 +385,41 @@ fn read(
             )));
         }
     }
-    let dates = column(&rows, &fields, ImportField::AppliedOn).chain(column(
-        &rows,
-        &fields,
-        ImportField::NextActionOn,
-    ));
-    let shown = date_order(dates);
-    let date_order_needed = shown == Order::Unclear;
-    let order = match shown {
-        Order::Known(order) => Some(order),
-        Order::Unclear => request.date_order,
-        Order::NoMatter => None,
-    };
-    let stage_words = stage_words(&rows, &fields, &request.stages);
-    let meaning: HashMap<String, Option<Stage>> = stage_words
-        .iter()
-        .map(|word| (fold(&word.word), word.stage))
-        .collect();
-
-    let (mut previews, mut drafts) = (Vec::new(), Vec::new());
-    for (line, cells) in &rows {
-        let (row, draft) = read_row(*line, cells, &names, &fields, &meaning, order);
-        previews.push(row);
-        drafts.push(draft);
-    }
-    let blocked = if !fields.contains(&ImportField::Company) {
-        Some("Choose which column has the company.")
-    } else if !fields.contains(&ImportField::Role) {
-        Some("Choose which column has the role.")
-    } else if stage_words.iter().any(|word| word.stage.is_none()) {
-        Some("Say what each of your words for a stage means.")
-    } else if date_order_needed && order.is_none() {
-        Some("Say whether your dates start with the day or the month.")
-    } else {
-        None
-    };
-    let columns = names
-        .into_iter()
-        .zip(&fields)
-        .enumerate()
-        .map(|(index, (name, field))| ImportColumn {
-            name,
-            samples: rows
-                .iter()
-                .filter_map(|(_, cells)| cells.get(index))
-                .filter(|cell| !cell.is_empty())
-                .take(SAMPLES)
-                .cloned()
-                .collect(),
-            field: *field,
-        })
-        .collect();
-    let preview = ImportPreview {
-        columns,
-        stage_words,
-        date_order: order,
-        date_order_needed,
-        rows: previews,
-        to_add: 0,
-        to_skip: 0,
-        blocked: blocked.map(str::to_owned),
-    };
-    Ok((preview, drafts))
+    Ok(fields)
 }
 
-/// The column names and the rows that are not empty.
-fn table(text: &str) -> Result<(Vec<String>, Vec<Row>), Problem> {
+/// The rows of a file that are not empty.
+struct Table {
+    /// A name for every column of every row.
+    names: Vec<String>,
+    /// How many cells the first row has.
+    first_width: usize,
+    rows: Vec<Row>,
+    has_names: bool,
+    /// The user has to say whether the first row has names.
+    names_needed: bool,
+    /// JobHelm made this file.
+    is_own_export: bool,
+}
+
+fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
     // One kind of line end, so that lines are counted as an editor shows them.
     let text = text.trim_start_matches('\u{feff}');
     let text = &text.replace("\r\n", "\n").replace('\r', "\n");
+    let delimiter = delimiter(text);
+    if let Some(line) = loose_quote(text, delimiter) {
+        return Err(Problem::invalid(format!(
+            "On line {line} a cell starts with a quote that is not closed at its end, so JobHelm \
+             cannot tell where the cell ends. Correct it, or save the file as CSV from your \
+             spreadsheet again."
+        )));
+    }
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
-        .delimiter(delimiter(text))
+        .delimiter(delimiter)
         .from_reader(text.as_bytes());
-    let mut names: Option<Vec<String>> = None;
-    let mut rows = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     for record in reader.records() {
         let record = record.map_err(|_| {
             Problem::invalid(
@@ -310,49 +427,94 @@ fn table(text: &str) -> Result<(Vec<String>, Vec<Row>), Problem> {
                  again.",
             )
         })?;
-        let cells: Vec<String> = record.iter().map(clean).collect();
+        let cells: Vec<String> = record.iter().map(|cell| cell.trim().to_owned()).collect();
         if cells.iter().all(String::is_empty) {
-            continue;
-        }
-        if names.is_none() {
-            names = Some(cells);
             continue;
         }
         let line = record.position().map_or(0, csv::Position::line);
         rows.push((u32::try_from(line).unwrap_or(u32::MAX), cells));
-        if rows.len() > MAX_ROWS {
+        if rows.len() > MAX_ROWS + 1 {
             return Err(Problem::invalid(format!(
                 "This file has more than {MAX_ROWS} rows. Split it into smaller files."
             )));
         }
     }
-    let Some(mut names) = names.filter(|_| !rows.is_empty()) else {
-        return Err(Problem::invalid(
-            "This file has no applications in it. The first row must have the names of the \
-             columns, and each row after it one application.",
-        ));
+    let first = rows.first().map(|(_, cells)| cells.clone());
+    let first = first.unwrap_or_default();
+    let first_width = first.len();
+    let is_known = |name: &String| {
+        let name = fold(name);
+        NAMES
+            .iter()
+            .any(|(_, known)| known.contains(&name.as_str()))
     };
+    let knows_one = first.iter().any(is_known);
+    let names_needed = has_names.is_none() && !knows_one && rows.len() > 1;
+    let has_names = has_names.unwrap_or(true);
+    if has_names && !rows.is_empty() {
+        rows.remove(0);
+    }
+    if rows.is_empty() {
+        return Err(Problem::invalid(
+            "This file has no applications in it. It needs one row for each application, and a \
+             first row with the names of the columns.",
+        ));
+    }
     let widest = rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
-    for number in names.len()..widest {
-        names.push(format!("Column {}", number + 1));
-    }
-    for (index, name) in names.iter_mut().enumerate() {
-        if name.is_empty() {
-            *name = format!("Column {}", index + 1);
-        }
-    }
-    Ok((names, rows))
+    let names = (0..first_width.max(widest))
+        .map(|index| {
+            let name = first
+                .get(index)
+                .filter(|name| has_names && !name.is_empty());
+            name.map_or_else(|| format!("Column {}", index + 1), Clone::clone)
+        })
+        .collect();
+    Ok(Table {
+        is_own_export: has_names && first == HEADER,
+        names,
+        first_width,
+        rows,
+        has_names,
+        names_needed,
+    })
 }
 
-/// A cell without stray spaces, and without the quote that JobHelm's own
-/// export puts in front of text that looks like a formula.
-fn clean(cell: &str) -> String {
-    let cell = cell.trim();
-    let text = match cell.strip_prefix('\'') {
+/// The line of the first cell that starts with a quote and does not end with
+/// one. What follows would be read into that cell, or the quote would be lost.
+fn loose_quote(text: &str, delimiter: u8) -> Option<u32> {
+    let delimiter = char::from(delimiter);
+    let (mut line, mut opened) = (1, None);
+    let mut at_start = true;
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter == '\n' {
+            line += 1;
+        }
+        if opened.is_none() {
+            if letter == '"' && at_start {
+                opened = Some(line);
+            }
+            at_start = letter == delimiter || letter == '\n';
+        } else if letter == '"' {
+            match letters.peek() {
+                // Two quotes stand for one in the text.
+                Some('"') => {
+                    letters.next();
+                }
+                Some(next) if *next != delimiter && *next != '\n' => return opened,
+                _ => opened = None,
+            }
+        }
+    }
+    opened
+}
+
+/// JobHelm's own export puts a quote in front of text that looks like a formula.
+fn without_guard(cell: &str) -> &str {
+    match cell.strip_prefix('\'') {
         Some(rest) if rest.starts_with(['=', '+', '-', '@']) => rest,
         _ => cell,
-    };
-    text.to_owned()
+    }
 }
 
 /// What separates the cells: whatever splits the first row into most parts.
@@ -508,7 +670,7 @@ const NAMES: &[(ImportField, &[&str])] = &[
 
 /// The first column that fits a field gets it. A column nothing fits goes into
 /// the notes.
-fn guess_fields(names: &[String]) -> Vec<ImportField> {
+fn guess_fields(names: &[String], is_own_export: bool) -> Vec<ImportField> {
     let mut taken = Vec::new();
     names
         .iter()
@@ -519,6 +681,8 @@ fn guess_fields(names: &[String]) -> Vec<ImportField> {
                 .find(|(_, known)| known.contains(&name.as_str()))
                 .map(|(field, _)| *field);
             match fitting {
+                // Only the user leaves out a column of their own file.
+                Some(ImportField::Skip) if !is_own_export => ImportField::Notes,
                 Some(field) if field == ImportField::Skip || !taken.contains(&field) => {
                     taken.push(field);
                     field
@@ -542,6 +706,71 @@ fn column<'a>(
         .filter(|cell| !cell.is_empty())
 }
 
+/// What tells the words for stages apart. A tick and a cross have no letters, and
+/// are as different as any two words.
+fn stage_key(cell: &str) -> String {
+    let words = fold(cell);
+    if words.is_empty() {
+        cell.trim().to_owned()
+    } else {
+        words
+    }
+}
+
+/// Words that turn what follows or comes before into its opposite. What is left
+/// of "haven't" without its sign is "haven".
+const NEGATIONS: &[&str] = &[
+    "not",
+    "no",
+    "never",
+    "without",
+    "cancelled",
+    "canceled",
+    "haven",
+    "hasn",
+    "hadn",
+    "didn",
+    "don",
+    "doesn",
+    "wasn",
+    "weren",
+    "isn",
+    "aren",
+    "won",
+    "couldn",
+    "cannot",
+    "havent",
+    "hasnt",
+    "didnt",
+    "dont",
+    "doesnt",
+    "wasnt",
+    "isnt",
+    "wont",
+    "nor",
+    "neither",
+];
+
+fn is_negated(words: &str) -> bool {
+    words.split(' ').any(|word| NEGATIONS.contains(&word))
+}
+
+/// The interview in "rejected after interview", when the words leave no doubt
+/// that there was one.
+fn plain_interview(cell: &str) -> bool {
+    static PLAIN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            r"\b(after|post|following|at|since) (an? |the |my |one |two |three |\d |(first|second|third|final|last|1st|2nd|3rd) |(phone|video|panel|onsite|technical|in person|face to face) )*(interviews?|phone screen|final round)\b|\binterviewed\b",
+        )
+        .ok()
+    });
+    let words = fold(cell);
+    let unsure = ["before", "until", "awaiting", "waiting", "pending"];
+    !is_negated(&words)
+        && !words.split(' ').any(|word| unsure.contains(&word))
+        && PLAIN.as_ref().is_some_and(|plain| plain.is_match(&words))
+}
+
 fn stage_words(
     rows: &[Row],
     fields: &[ImportField],
@@ -549,16 +778,20 @@ fn stage_words(
 ) -> Vec<StageWord> {
     let chosen: HashMap<String, Stage> = chosen
         .iter()
-        .map(|(word, stage)| (fold(word), *stage))
+        .map(|(word, stage)| (stage_key(word), *stage))
         .collect();
     let mut words: BTreeMap<String, StageWord> = BTreeMap::new();
     for cell in column(rows, fields, ImportField::Stage) {
-        let folded = fold(cell);
-        let word = words.entry(folded).or_insert_with_key(|folded| StageWord {
-            word: cell.to_owned(),
-            count: 0,
-            stage: chosen.get(folded).copied().or_else(|| guess_stage(folded)),
-        });
+        let word = words
+            .entry(stage_key(cell))
+            .or_insert_with_key(|key| StageWord {
+                word: cell.to_owned(),
+                count: 0,
+                stage: chosen
+                    .get(key)
+                    .copied()
+                    .or_else(|| guess_stage(&fold(cell))),
+            });
         word.count += 1;
     }
     let mut words: Vec<StageWord> = words.into_values().collect();
@@ -659,14 +892,17 @@ fn guess_stage(word: &str) -> Option<Stage> {
         return None;
     }
     let padded = format!(" {word}");
-    SIGNS
-        .iter()
-        .find(|(_, signs)| {
-            signs
-                .iter()
-                .any(|sign| padded.contains(&format!(" {sign}")))
+    let negated = is_negated(word);
+    let mut fitting = SIGNS.iter().filter(|(_, signs)| {
+        signs.iter().any(|sign| {
+            // "No offer" is not an offer. "No reply" is a sign of its own.
+            padded.contains(&format!(" {sign}")) && (!negated || is_negated(sign))
         })
-        .map(|(stage, _)| *stage)
+    });
+    let stage = fitting.next().map(|(stage, _)| *stage)?;
+    // "Offer withdrawn" can be the employer's doing or the person's.
+    let unsure = stage == Stage::Withdrawn && word.contains("offer") && word.contains("withdr");
+    (!unsure).then_some(stage)
 }
 
 fn guess_found_through(text: &str) -> Option<FoundThrough> {
@@ -740,100 +976,160 @@ fn guess_found_through(text: &str) -> Option<FoundThrough> {
         .map(|(way, _)| *way)
 }
 
-fn read_row(
-    line: u32,
-    cells: &[String],
-    names: &[String],
-    fields: &[ImportField],
-    meaning: &HashMap<String, Option<Stage>>,
+/// How the rows of a file are read.
+struct Reading<'a> {
+    names: &'a [String],
+    fields: &'a [ImportField],
+    meaning: &'a HashMap<String, Option<Stage>>,
     order: Option<DateOrder>,
-) -> (ImportRow, Option<ApplicationDraft>) {
-    let mut draft = ApplicationDraft {
-        job_id: None,
-        company: String::new(),
-        role: String::new(),
-        url: String::new(),
-        stage: Stage::Saved,
-        applied_on: None,
-        next_action: String::new(),
-        next_action_on: None,
-        notes: String::new(),
-        found_through: None,
-        worked_there_before: false,
-        cv_id: None,
-    };
-    let mut remarks = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    let mut stage_cell = "";
-    for ((cell, field), name) in cells.iter().zip(fields).zip(names) {
-        if cell.is_empty() {
-            continue;
-        }
-        // Kept in the notes when it cannot be understood, so nothing is lost.
-        let mut keep = |remark: Option<String>| {
-            remarks.extend(remark);
-            notes.push(format!("{name}: {cell}"));
+    is_own_export: bool,
+}
+
+/// A row while its cells are being read.
+struct Entry<'a> {
+    draft: ApplicationDraft,
+    notes: Vec<String>,
+    remarks: Vec<String>,
+    /// The cell about the stage, and what it means.
+    stage: Option<(&'a str, Option<Stage>)>,
+}
+
+impl Entry<'_> {
+    /// Keeps a cell in the notes, word for word.
+    fn keep(&mut self, name: &str, cell: &str, remark: Option<String>) {
+        self.remarks.extend(remark);
+        self.notes.push(format!("{name}: {cell}"));
+    }
+}
+
+impl Reading<'_> {
+    fn row(&self, line: u32, cells: &[String]) -> (ImportRow, Option<Imported>) {
+        let mut entry = Entry {
+            draft: ApplicationDraft {
+                job_id: None,
+                company: String::new(),
+                role: String::new(),
+                url: String::new(),
+                stage: Stage::Saved,
+                applied_on: None,
+                next_action: String::new(),
+                next_action_on: None,
+                notes: String::new(),
+                found_through: None,
+                worked_there_before: false,
+                cv_id: None,
+            },
+            notes: Vec::new(),
+            remarks: Vec::new(),
+            stage: None,
         };
+        for ((cell, field), name) in cells.iter().zip(self.fields).zip(self.names) {
+            let cell = if self.is_own_export {
+                without_guard(cell)
+            } else {
+                cell
+            };
+            if !cell.is_empty() {
+                self.cell(&mut entry, *field, name, cell);
+            }
+        }
+        let Entry {
+            mut draft,
+            notes,
+            remarks,
+            stage,
+        } = entry;
+        draft.notes = notes.join("\n");
+        let interviewed = stage.is_some_and(|(cell, _)| plain_interview(cell));
+        let stage = match stage {
+            Some((_, stage)) => stage,
+            None if draft.applied_on.is_some() => Some(Stage::Applied),
+            None => Some(Stage::Saved),
+        };
+        draft.stage = stage.unwrap_or(Stage::Saved);
+        let closed_early = matches!(draft.stage, Stage::Rejected | Stage::Withdrawn);
+        let skipped = match (draft.company.is_empty(), draft.role.is_empty()) {
+            (true, true) => Some("It has no company and no role."),
+            (true, false) => Some("It has no company."),
+            (false, true) => Some("It has no role."),
+            (false, false) => None,
+        };
+        let row = ImportRow {
+            line,
+            company: draft.company.clone(),
+            role: draft.role.clone(),
+            stage,
+            applied_on: draft.applied_on,
+            next_action: draft.next_action.clone(),
+            next_action_on: draft.next_action_on,
+            notes: draft.notes.clone(),
+            skipped: skipped.map(str::to_owned),
+            is_copy: false,
+            remarks,
+        };
+        let item = skipped.is_none().then(|| Imported {
+            draft,
+            before: (closed_early && interviewed).then_some(Stage::Interview),
+            anyway: false,
+        });
+        (row, item)
+    }
+
+    /// Stores a cell in its field. What the field cannot hold in full is kept
+    /// in the notes.
+    fn cell<'a>(&self, entry: &mut Entry<'a>, field: ImportField, name: &str, cell: &'a str) {
+        let same = |other: &str| cell.to_lowercase() == other.to_lowercase();
         match field {
-            ImportField::Company => draft.company.clone_from(cell),
-            ImportField::Role => draft.role.clone_from(cell),
-            ImportField::Stage => stage_cell = cell,
-            ImportField::NextAction => draft.next_action.clone_from(cell),
+            ImportField::Company => cell.clone_into(&mut entry.draft.company),
+            ImportField::Role => cell.clone_into(&mut entry.draft.role),
+            ImportField::NextAction => cell.clone_into(&mut entry.draft.next_action),
             ImportField::Skip => {}
-            ImportField::Notes if fold(name) == "notes" => notes.insert(0, cell.clone()),
-            ImportField::Notes => keep(None),
-            ImportField::AppliedOn | ImportField::NextActionOn => match parse_date(cell, order) {
-                Some(date) if *field == ImportField::AppliedOn => draft.applied_on = Some(date),
-                Some(date) => draft.next_action_on = Some(date),
-                None => keep(Some(format!(
-                    "The date \"{cell}\" could not be read. It goes into the notes."
-                ))),
-            },
-            ImportField::Url => match web_link(cell) {
-                Some(url) => draft.url = url,
-                None => keep(Some(format!(
-                    "\"{cell}\" is not a link. It goes into the notes."
-                ))),
-            },
+            ImportField::Notes if fold(name) == "notes" => entry.notes.insert(0, cell.to_owned()),
+            ImportField::Notes => entry.keep(name, cell, None),
+            ImportField::Stage => {
+                let stage = self.meaning.get(&stage_key(cell)).copied().flatten();
+                entry.stage = Some((cell, stage));
+                if !stage.is_some_and(|stage| same(stage_name(stage))) {
+                    entry.keep(name, cell, None);
+                }
+            }
+            ImportField::AppliedOn | ImportField::NextActionOn => {
+                let found = parse_date(cell, self.order);
+                let date = found.map(|found| found.date);
+                if field == ImportField::AppliedOn {
+                    entry.draft.applied_on = date;
+                } else {
+                    entry.draft.next_action_on = date;
+                }
+                let remark = match found {
+                    Some(found) if found.is_all => return,
+                    Some(_) => format!(
+                        "\"{cell}\" says more than a date. All of it goes into the notes, too."
+                    ),
+                    None => {
+                        format!("The date \"{cell}\" could not be read. It goes into the notes.")
+                    }
+                };
+                entry.keep(name, cell, Some(remark));
+            }
+            ImportField::Url => {
+                if let Some(url) = web_link(cell) {
+                    entry.draft.url = url;
+                } else {
+                    let remark = format!("\"{cell}\" is not a link. It goes into the notes.");
+                    entry.keep(name, cell, Some(remark));
+                }
+            }
             ImportField::FoundThrough => {
-                draft.found_through = guess_found_through(cell);
+                let way = guess_found_through(cell);
+                entry.draft.found_through = way;
                 // "LinkedIn" says more than "job board", so the word is kept too.
-                let says_it_all = draft
-                    .found_through
-                    .is_some_and(|way| fold(found_through_name(way)) == fold(cell));
-                if !says_it_all {
-                    keep(None);
+                if !way.is_some_and(|way| same(found_through_name(way))) {
+                    entry.keep(name, cell, None);
                 }
             }
         }
     }
-    draft.notes = notes.join("\n");
-    let stage = if stage_cell.is_empty() {
-        Some(if draft.applied_on.is_some() {
-            Stage::Applied
-        } else {
-            Stage::Saved
-        })
-    } else {
-        meaning.get(&fold(stage_cell)).copied().flatten()
-    };
-    draft.stage = stage.unwrap_or(Stage::Saved);
-    let skipped = match (draft.company.is_empty(), draft.role.is_empty()) {
-        (true, true) => Some("It has no company and no role."),
-        (true, false) => Some("It has no company."),
-        (false, true) => Some("It has no role."),
-        (false, false) => None,
-    };
-    let row = ImportRow {
-        line,
-        company: draft.company.clone(),
-        role: draft.role.clone(),
-        stage,
-        applied_on: draft.applied_on,
-        skipped: skipped.map(str::to_owned),
-        remarks,
-    };
-    (row, skipped.is_none().then_some(draft))
 }
 
 /// The cell as a link. People often leave out the start of one.
@@ -868,7 +1164,9 @@ enum Order {
 fn date_order<'a>(dates: impl Iterator<Item = &'a str>) -> Order {
     let (mut day_first, mut month_first, mut unclear) = (false, false, false);
     for date in dates {
-        let Some((first, second, _)) = numbers(date) else {
+        let weekday = FORMS.as_ref().and_then(|forms| forms.weekday.find(date));
+        let date = &date[weekday.map_or(0, |found| found.end())..];
+        let Some((first, second, ..)) = numbers(date) else {
             continue;
         };
         match (first > 12, second > 12) {
@@ -887,31 +1185,111 @@ fn date_order<'a>(dates: impl Iterator<Item = &'a str>) -> Order {
     }
 }
 
-/// The three numbers of a date such as 03/04/2026 or 3.4.26.
-fn numbers(date: &str) -> Option<(i8, i8, i16)> {
-    let day = date.split(' ').next()?;
-    let mut parts = day.split(['/', '.', '-']);
-    let (first, second, year) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || first.len() > 2 {
-        return None;
-    }
-    let year: i16 = match year.len() {
-        2 => 2000 + year.parse::<i16>().ok()?,
-        4 => year.parse().ok()?,
-        _ => return None,
-    };
-    Some((first.parse().ok()?, second.parse().ok()?, year))
+/// The ways people write a date. Each starts where the cell does, or after the
+/// day of the week.
+struct DateForms {
+    iso: Regex,
+    numbers: Regex,
+    day_month: Regex,
+    month_day: Regex,
+    weekday: Regex,
+    time: Regex,
 }
 
-fn parse_date(cell: &str, order: Option<DateOrder>) -> Option<Date> {
-    // 2026-03-04, with or without a time after it.
-    let day = cell
-        .get(..10)
-        .filter(|_| cell[10..].is_empty() || cell[10..].starts_with(['T', ' ']));
-    if let Some(date) = day.and_then(|day| day.parse::<Date>().ok()) {
-        return Some(date);
+static FORMS: LazyLock<Option<DateForms>> = LazyLock::new(|| {
+    let form = |pattern: &str| Regex::new(&format!("(?i)^(?:{pattern})")).ok();
+    Some(DateForms {
+        iso: form(r"(?<year>\d{4})([-/.])(?<month>\d{1,2})[-/.](?<day>\d{1,2})")?,
+        numbers: form(r"(?<first>\d{1,2})[/.-](?<second>\d{1,2})[/.-](?<year>\d{4}|\d{2})")?,
+        day_month: form(
+            r"(?<day>\d{1,2})(?:st|nd|rd|th)?[\s-]*(?:of\s+)?(?<name>[a-z]{3,9})\.?,?[\s-]*(?<year>\d{4}|\d{2})",
+        )?,
+        month_day: form(
+            r"(?<name>[a-z]{3,9})\.?[\s-]*(?<day>\d{1,2})(?:(?:st|nd|rd|th)?,?\s+|,|-)(?<year>\d{4}|\d{2})",
+        )?,
+        weekday: form(
+            r"(?<weekday>mon|tue|wed|thu|fri|sat|sun)(?:day|s|sday|nesday|r|rs|rsday|urday)?\.?,?\s+",
+        )?,
+        time: form(r"[T\s,]*(?:00?:00)(?::00(?:\.0+)?)?\s*(?:Z|UTC|GMT|\+00:?00)?$")?,
+    })
+});
+
+/// A date at the start of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FoundDate {
+    date: Date,
+    /// The date says everything that the cell does.
+    is_all: bool,
+}
+
+/// The three numbers of a date such as 03/04/2026 or 3.4.26, and its length.
+fn numbers(cell: &str) -> Option<(i8, i8, i16, usize)> {
+    let found = FORMS.as_ref()?.numbers.captures(cell)?;
+    let end = whole(cell, &found)?;
+    let number = |name: &str| found[name].parse::<i8>().ok();
+    Some((number("first")?, number("second")?, year_of(&found)?, end))
+}
+
+/// The end of a match, unless it stops in the middle of something: the "10" of
+/// "Mar 4 10:30" is no year.
+fn whole(cell: &str, found: &Captures<'_>) -> Option<usize> {
+    let end = found.get(0)?.end();
+    let rest = &cell[end..];
+    let goes_on = rest.starts_with([':', '/', '.', '-'])
+        && rest[1..].starts_with(|c: char| c.is_ascii_digit());
+    let time_follows = rest
+        .strip_prefix(['T', 't'])
+        .is_some_and(|time| time.starts_with(|c: char| c.is_ascii_digit()));
+    let joined = rest.starts_with(char::is_alphanumeric) && !time_follows;
+    (!goes_on && !joined).then_some(end)
+}
+
+fn year_of(found: &Captures<'_>) -> Option<i16> {
+    let year: i16 = found["year"].parse().ok()?;
+    Some(if found["year"].len() == 2 {
+        2000 + year
+    } else {
+        year
+    })
+}
+
+fn parse_date(cell: &str, order: Option<DateOrder>) -> Option<FoundDate> {
+    if let Ok(days) = cell.parse::<i32>() {
+        // A spreadsheet's own number for a day, when it lost its format.
+        let start = jiff::civil::date(1899, 12, 30);
+        let date = (30_000..80_000)
+            .contains(&days)
+            .then(|| start.checked_add(days.days()).ok());
+        return date.flatten().map(|date| FoundDate { date, is_all: true });
     }
-    if let Some((first, second, year)) = numbers(cell) {
+    let forms = FORMS.as_ref()?;
+    let weekday = forms.weekday.captures(cell);
+    let start = weekday
+        .as_ref()
+        .and_then(|found| found.get(0))
+        .map_or(0, |found| found.end());
+    let text = &cell[start..];
+    let (date, end) = date_at_start(forms, text, order)?;
+    let fits = weekday.is_none_or(|found| {
+        let name = format!("{:?}", date.weekday()).to_lowercase();
+        name.starts_with(&found["weekday"].to_lowercase())
+    });
+    let rest = text[end..].trim();
+    Some(FoundDate {
+        date,
+        is_all: fits && (rest.is_empty() || forms.time.is_match(rest)),
+    })
+}
+
+fn date_at_start(forms: &DateForms, text: &str, order: Option<DateOrder>) -> Option<(Date, usize)> {
+    let number = |found: &Captures<'_>, name: &str| found[name].parse::<i8>().ok();
+    if let Some(found) = forms.iso.captures(text)
+        && let Some(end) = whole(text, &found)
+    {
+        let (month, day) = (number(&found, "month")?, number(&found, "day")?);
+        return Some((Date::new(year_of(&found)?, month, day).ok()?, end));
+    }
+    if let Some((first, second, year, end)) = numbers(text) {
         let (day, month) = match (first > 12, second > 12, order) {
             (true, false, _) => (first, second),
             (false, true, _) => (second, first),
@@ -920,71 +1298,84 @@ fn parse_date(cell: &str, order: Option<DateOrder>) -> Option<Date> {
             (_, _, Some(DateOrder::MonthFirst)) => (second, first),
             (_, _, None) => return None,
         };
-        return Date::new(year, month, day).ok();
+        return Some((Date::new(year, month, day).ok()?, end));
     }
-    if let Ok(days) = cell.parse::<i32>() {
-        // A spreadsheet's own number for a day, when it lost its format.
-        return (30_000..80_000)
-            .contains(&days)
-            .then(|| {
-                jiff::civil::date(1899, 12, 30)
-                    .checked_add(days.days())
-                    .ok()
-            })
-            .flatten();
-    }
-    named_date(cell)
+    [&forms.day_month, &forms.month_day]
+        .into_iter()
+        .find_map(|form| {
+            let found = form.captures(text)?;
+            let end = whole(text, &found)?;
+            let day = number(&found, "day")?;
+            let date = Date::new(year_of(&found)?, month_of(&found["name"])?, day).ok()?;
+            Some((date, end))
+        })
 }
 
-/// "4 March 2026", "Mar 4, 2026", "Wed, 4 Mar 2026", "4-Mar-26".
-fn named_date(cell: &str) -> Option<Date> {
+/// The month with this name, or with a name that starts like this.
+fn month_of(name: &str) -> Option<i8> {
     const MONTHS: [&str; 12] = [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
     ];
-    let folded = fold(cell);
-    let (mut day, mut month, mut year) = (None, None, None);
-    for word in folded.split(' ') {
-        let digits: &str = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-        if let Ok(number) = digits.parse::<i16>() {
-            match digits.len() {
-                4 => year = year.or(Some(number)),
-                _ if day.is_none() => day = i8::try_from(number).ok(),
-                2 if year.is_none() => year = Some(2000 + number),
-                _ => {}
-            }
-        } else if let Some(start) = word.get(..3)
-            && let Some(index) = MONTHS.iter().position(|name| *name == start)
-        {
-            month = month.or(i8::try_from(index + 1).ok());
-        }
-    }
-    Date::new(year?, month?, day?).ok()
+    let name = name.to_lowercase();
+    let index = MONTHS.iter().position(|month| month.starts_with(&name))?;
+    i8::try_from(index + 1).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn date(cell: &str, order: Option<DateOrder>) -> Option<(Date, bool)> {
+        parse_date(cell, order).map(|found| (found.date, found.is_all))
+    }
+
     #[test]
     fn dates_are_read_in_the_ways_people_write_them() {
-        let march = Some(jiff::civil::date(2026, 3, 4));
+        let march = jiff::civil::date(2026, 3, 4);
         for text in [
             "2026-03-04",
-            "2026-03-04T09:30:00Z",
-            "2026-03-04 09:30",
+            "2026/3/4",
+            "2026-03-04T00:00:00Z",
+            "2026-03-04 00:00:00",
             "4 March 2026",
+            "4 Mar 26",
             "Mar 4, 2026",
+            "March 4th 2026",
             "Wed, 4 Mar 2026",
-            "4th March 2026",
+            "Wednesday 4th of March 2026",
             "4-Mar-26",
             "46085",
         ] {
-            assert_eq!(parse_date(text, None), march, "{text}");
+            assert_eq!(date(text, None), Some((march, true)), "{text}");
         }
-        assert_eq!(parse_date("04/03/2026", Some(DateOrder::DayFirst)), march);
-        assert_eq!(parse_date("3/4/26", Some(DateOrder::MonthFirst)), march);
-        assert_eq!(parse_date("04.03.2026", Some(DateOrder::DayFirst)), march);
-        assert_eq!(parse_date("03/04/2026", None), None, "it could be either");
+        let day_first = Some(DateOrder::DayFirst);
+        assert_eq!(date("04/03/2026", day_first), Some((march, true)));
+        assert_eq!(date("04.03.2026", day_first), Some((march, true)));
+        let month_first = Some(DateOrder::MonthFirst);
+        assert_eq!(date("3/4/26", month_first), Some((march, true)));
+        assert_eq!(date("03/04/2026", None), None, "it could be either");
+        // The date is clear, and the cell says more.
+        for text in [
+            "2026-03-04 spoke to Anna about shifts",
+            "2026-03-04T09:30:00Z",
+            "2026-03-04 09:30",
+            "4 March 2026, second interview in Leeds",
+            "4/3/2026?",
+            "Monday 4 March 2026",
+        ] {
+            assert_eq!(date(text, day_first), Some((march, false)), "{text}");
+        }
         for text in [
             "",
             "soon",
@@ -992,9 +1383,14 @@ mod tests {
             "31/02/2026",
             "99/99/2026",
             "12",
+            "Mar 4 10:30",
+            "4 Mar 10:30",
+            "4 Mar 20261",
+            "4 Marching 2026",
+            "before 4 March 2026",
             "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
         ] {
-            assert_eq!(parse_date(text, Some(DateOrder::DayFirst)), None, "{text}");
+            assert_eq!(date(text, day_first), None, "{text}");
         }
     }
 
@@ -1035,8 +1431,228 @@ mod tests {
             ("closed", None),
             ("ghosted", None),
             ("latest", None),
+            ("no reply", Some(Stage::Applied)),
+            ("not selected after interview", Some(Stage::Rejected)),
+            ("not accepted", None),
+            ("no offer", None),
+            ("no interview", None),
+            ("interview cancelled", None),
+            ("not submitted", None),
+            ("haven't applied", None),
+            ("offer withdrawn", None),
+            ("i withdrew", Some(Stage::Withdrawn)),
         ] {
-            assert_eq!(guess_stage(word), stage, "{word}");
+            assert_eq!(guess_stage(&fold(word)), stage, "{word}");
         }
+    }
+
+    #[test]
+    fn an_interview_counts_only_when_the_words_say_there_was_one() {
+        for words in [
+            "Rejected after interview",
+            "Rejected after the second interview",
+            "No after 2 interviews",
+            "Interviewed, then rejected",
+            "Withdrew after phone screen",
+        ] {
+            let plain = plain_interview(words);
+            assert_eq!(plain, !words.starts_with("No "), "{words}");
+        }
+        for words in [
+            "Rejected",
+            "Rejected before interview",
+            "Rejected, no interview",
+            "Not interviewed",
+            "Rejected, interview cancelled",
+            "Awaiting news after interview",
+        ] {
+            assert!(!plain_interview(words), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_quote_that_is_not_closed_is_found() {
+        for (text, line) in [
+            ("a,b\n\"c\",d\n", None),
+            ("a,b\n\"c \"\"d\"\", e\n\",f\n", None),
+            ("a,5\" pipe\n", None),
+            ("a,b\nc,\"d\ne,f\ng,h\n", Some(2)),
+            ("a,b\n\"c,d\n\"e\",f\n", Some(2)),
+            ("a,b\n\"c\" Ltd,d\n", Some(2)),
+        ] {
+            assert_eq!(loose_quote(text, b','), line, "{text:?}");
+        }
+    }
+
+    /// Small, and the same every time.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 33).unwrap() % sides
+        }
+
+        fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+            from[self.roll(from.len())]
+        }
+    }
+
+    /// Cells that people write, and some that are hard to read.
+    const PARTS: &[&str] = &[
+        "Acme",
+        "Nurse",
+        "C++",
+        "'=1+1",
+        "\"quoted\"",
+        "a, b",
+        "x; y",
+        "two\nlines",
+        "\u{2713}",
+        "\u{2717}",
+        "\u{23f3}",
+        "Applied",
+        "applied!",
+        "Rejected after interview",
+        "No offer",
+        "Offer",
+        "2026-03-04",
+        "2026-03-04 spoke to Anna",
+        "Mar 4 10:30",
+        "3/4/26",
+        "25/12/2026 9am",
+        "4 May 2026 second interview in Leeds",
+        "46085",
+        "Mon 4 March 2026",
+        "soon",
+        "LinkedIn",
+        "Job board",
+        "a friend",
+        "acme.example/1",
+        "https://acme.example/Jobs?id=7#x",
+        "see email",
+        "",
+        "",
+        "Caf\u{e9} \u{65e5}\u{672c}",
+        "- call",
+        "\tTab",
+        "0",
+    ];
+    const HEADS: &[&str] = &[
+        "Company",
+        "Role",
+        "Status",
+        "Applied on",
+        "Next step",
+        "Next step date",
+        "Link",
+        "Source",
+        "Notes",
+        "Salary",
+        "Id",
+        "Added",
+        "",
+        "Other",
+    ];
+
+    /// A file with random cells, and its rows.
+    fn random_file(dice: &mut Dice) -> (String, Vec<Vec<String>>) {
+        let width = 2 + dice.roll(8);
+        let separator = dice.pick(&[",", ";", "\t"]);
+        let line = |cells: &[String]| {
+            let quoted: Vec<String> = cells
+                .iter()
+                .map(|cell| format!("\"{}\"", cell.replace('"', "\"\"")))
+                .collect();
+            quoted.join(separator)
+        };
+        let mut heads = vec!["Company".to_owned(), "Role".to_owned()];
+        heads.extend((2..width).map(|_| dice.pick(HEADS).to_owned()));
+        let mut text = vec![line(&heads)];
+        let mut rows = Vec::new();
+        for _ in 0..=dice.roll(4) {
+            // Some rows are shorter or longer than the first one.
+            let length = (width + dice.roll(3)).saturating_sub(1);
+            let mut cells = Vec::new();
+            for _ in 0..length {
+                let (one, two) = (dice.pick(PARTS), dice.pick(PARTS));
+                cells.push(if dice.roll(3) == 0 {
+                    format!("{one} {two}")
+                } else {
+                    one.to_owned()
+                });
+            }
+            text.push(line(&cells));
+            rows.push(cells);
+        }
+        (text.join("\r\n"), rows)
+    }
+
+    /// True when the field of a cell says all that the cell does.
+    fn is_in_its_field(draft: &ApplicationDraft, field: ImportField, cell: &str) -> bool {
+        let only_a_date = ["2026-03-04", "3/4/26", "46085"].contains(&cell);
+        match field {
+            ImportField::Company => draft.company == cell,
+            ImportField::Role => draft.role == cell,
+            ImportField::NextAction => draft.next_action == cell,
+            ImportField::Url => draft.url.ends_with(cell),
+            ImportField::Stage => stage_name(draft.stage).eq_ignore_ascii_case(cell),
+            ImportField::FoundThrough => draft
+                .found_through
+                .is_some_and(|way| found_through_name(way).eq_ignore_ascii_case(cell)),
+            ImportField::AppliedOn => only_a_date && draft.applied_on.is_some(),
+            ImportField::NextActionOn => only_a_date && draft.next_action_on.is_some(),
+            // The user chose nothing here, so nothing may be left out.
+            ImportField::Notes | ImportField::Skip => false,
+        }
+    }
+
+    /// The one rule of an import, whatever the file looks like.
+    #[test]
+    fn every_cell_is_stored_in_full_or_kept_in_the_notes() {
+        let mut dice = Dice(0x2545_F491_4F6C_DD1D);
+        let mut added = 0;
+        for _ in 0..4_000 {
+            let (text, mut rows) = random_file(&mut dice);
+            let mut request = ImportRequest {
+                file_name: "a.csv".into(),
+                text,
+                columns: None,
+                stages: HashMap::new(),
+                date_order: Some(DateOrder::DayFirst),
+                has_names: Some(true),
+                add_anyway: Vec::new(),
+            };
+            rows.retain(|cells| cells.iter().any(|cell| !cell.trim().is_empty()));
+            let Ok((preview, _)) = read(&request) else {
+                assert_eq!(rows.len(), 0);
+                continue;
+            };
+            request.stages = preview
+                .stage_words
+                .iter()
+                .map(|word| (word.word.clone(), word.stage.unwrap_or(Stage::Rejected)))
+                .collect();
+            let (preview, items) = read(&request).unwrap();
+            assert_eq!(rows.len(), items.len());
+            for (cells, item) in rows.iter().zip(items) {
+                let Some(Imported { draft, .. }) = item else {
+                    continue;
+                };
+                added += 1;
+                for (cell, column) in cells.iter().zip(&preview.columns) {
+                    let cell = cell.trim();
+                    assert!(
+                        cell.is_empty()
+                            || is_in_its_field(&draft, column.field, cell)
+                            || draft.notes.contains(cell),
+                        "{cell:?} in {column:?} is lost: {draft:?}"
+                    );
+                }
+            }
+        }
+        assert!(added > 5_000, "{added}");
     }
 }

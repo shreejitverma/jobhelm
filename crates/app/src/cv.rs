@@ -270,9 +270,19 @@ pub(crate) async fn chosen_job(app: &App, choice: JobChoice) -> Result<Option<Ch
         return Ok(None);
     };
     let opened = jobs::open(app, id).await?;
-    if let Some(error) = opened.description_error {
-        // Comparing with the title alone would look like a result, and not be one.
-        return Err(Problem::new(Kind::Outside, error));
+    // Comparing with the title alone would look like a result, and not be one. A
+    // text from before is fine, even if a newer one could not be fetched.
+    if opened.job.posting.description.trim().is_empty() {
+        return Err(opened.description_error.map_or_else(
+            || {
+                Problem::new(
+                    Kind::NeedsText,
+                    "This job has no description here. Open the posting, copy its text, and use \
+                     that instead.",
+                )
+            },
+            |error| Problem::new(Kind::Outside, error),
+        ));
     }
     Ok(Some(opened.job.posting.into()))
 }

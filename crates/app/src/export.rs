@@ -2,7 +2,8 @@
 
 use jobhelm_core::{Application, FoundThrough, Stage};
 
-const HEADER: [&str; 14] = [
+/// The names of the columns, in order.
+pub(crate) const HEADER: [&str; 14] = [
     "Company",
     "Role",
     "Stage",

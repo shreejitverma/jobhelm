@@ -22,7 +22,7 @@ const EMPTY: PersonDraft = {
   notes: "",
 };
 
-export const peopleChanged = () => invalidate("people", "overview");
+export const peopleChanged = () => invalidate("people", "overview", "applications");
 
 /**
  * Who could help with a job. It stays one short line until there is someone to show.

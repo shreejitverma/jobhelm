@@ -37,7 +37,7 @@ export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
     <Section title={m.cv.aiTitle} actions={<Tag>{m.cv.aiOptional}</Tag>} className="border-t pt-10">
       <Loaded resource={ai} rows={1}>
         {(status) => {
-          if (!status.connected) {
+          if (status.provider === null) {
             return (
               <Card className="flex flex-wrap items-center justify-between gap-4">
                 <p className="max-w-md text-sm leading-relaxed text-muted-foreground">

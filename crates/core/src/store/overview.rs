@@ -1,6 +1,6 @@
 //! The search at a glance.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::{ToSpan, civil::Date};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,9 @@ pub struct SourceInsight {
     pub counts: Vec<SourceCount>,
     /// What can be said about them.
     pub verdict: SourceVerdict,
+    /// Applications with a way that do not count here. They came from a file as
+    /// closed, and it did not say how far they got.
+    pub left_out: u32,
 }
 
 /// How one way of finding jobs turned out.
@@ -112,6 +115,9 @@ pub struct Rates {
     pub interview: Option<f64>,
     /// Reached an offer.
     pub offer: Option<f64>,
+    /// Applications left out of the interviews and offers above. They came from
+    /// a file as closed, and it did not say how far they got.
+    pub left_out: u32,
 }
 
 /// An application that has gone quiet.
@@ -143,6 +149,8 @@ struct Track {
     sent_on: Option<Date>,
     /// The day of its last sign of life.
     last_news: Date,
+    /// It may have got further than `furthest`, but nothing says so.
+    path_unknown: bool,
 }
 
 impl Store {
@@ -154,7 +162,9 @@ impl Store {
         };
         let reached = |stage: Stage| count(&|track| track.furthest as u8 >= stage as u8);
         let sent = reached(Stage::Applied);
-        let share = |part: u32| (sent > 0).then(|| f64::from(part) / f64::from(sent));
+        let share_of = |part: u32, all: u32| (all > 0).then(|| f64::from(part) / f64::from(all));
+        let left_out = count(&|track| track.path_unknown);
+        let known = sent - left_out;
 
         let mut due: Vec<&Application> = tracks
             .iter()
@@ -202,12 +212,16 @@ impl Store {
             })
             .to_vec(),
             rates: Rates {
-                response: share(count(&|track| {
-                    track.furthest as u8 > Stage::Applied as u8
-                        || track.application.draft.stage == Stage::Rejected
-                })),
-                interview: share(reached(Stage::Interview)),
-                offer: share(reached(Stage::Offer)),
+                response: share_of(
+                    count(&|track| {
+                        track.furthest as u8 > Stage::Applied as u8
+                            || track.application.draft.stage == Stage::Rejected
+                    }),
+                    sent,
+                ),
+                interview: share_of(reached(Stage::Interview), known),
+                offer: share_of(reached(Stage::Offer), known),
+                left_out,
             },
             due: due.into_iter().cloned().collect(),
             stale,
@@ -230,17 +244,23 @@ impl Store {
                 .or_default()
                 .push((row.get::<_, Code<_>>(1)?.0, at));
         }
+        let unknown: HashSet<i64> = self
+            .connection
+            .prepare("SELECT id FROM applications WHERE path_unknown = 1")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(applications::all(&self.connection)?
             .into_iter()
             .map(|application| {
                 let changes = changes.remove(&application.id).unwrap_or_default();
-                track(application, &changes)
+                let is_unknown = unknown.contains(&application.id);
+                track(application, &changes, is_unknown)
             })
             .collect())
     }
 }
 
-fn track(application: Application, changes: &[(Stage, Date)]) -> Track {
+fn track(application: Application, changes: &[(Stage, Date)], is_unknown: bool) -> Track {
     let draft = &application.draft;
     let withdrawn_after_sending = draft.stage == Stage::Withdrawn && draft.applied_on.is_some();
     let furthest = changes
@@ -270,6 +290,9 @@ fn track(application: Application, changes: &[(Stage, Date)]) -> Track {
         furthest,
         sent_on,
         last_news,
+        // Once it reached an interview here, or was never sent, nothing is open.
+        path_unknown: is_unknown
+            && (Stage::Applied as u8..Stage::Interview as u8).contains(&(furthest as u8)),
     }
 }
 
@@ -305,9 +328,13 @@ fn quiet_days(track: &Track, today: Date) -> Option<u32> {
 fn sources(tracks: &[Track], today: Date) -> SourceInsight {
     let mut counts = Vec::new();
     let mut ranges = Vec::new();
+    let has_way = |track: &&Track| track.application.draft.found_through.is_some();
+    let unknown = tracks.iter().filter(has_way);
+    let left_out = unknown.map(|track| u32::from(track.path_unknown)).sum();
     for found_through in FoundThrough::ALL {
         let with_outcome = tracks.iter().filter(|track| {
             track.application.draft.found_through == Some(found_through)
+                && !track.path_unknown
                 && has_outcome(track, today)
         });
         let (mut applications, mut interviews) = (0, 0);
@@ -337,6 +364,7 @@ fn sources(tracks: &[Track], today: Date) -> SourceInsight {
     });
     SourceInsight {
         counts,
+        left_out,
         verdict: match clear {
             _ if ranges.len() < 2 => SourceVerdict::NotEnough { needed: ENOUGH },
             Some((best, _)) => SourceVerdict::Clear { best: *best },

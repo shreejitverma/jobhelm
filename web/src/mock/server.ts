@@ -158,7 +158,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
 
   const server: MockServer = {
     state,
-    ai: { connected: false, provider: null, model: null, base_url: null, has_key: false },
+    ai: { provider: null, model: null, base_url: null, has_key: false },
     requests: [],
     failNext: (path, status, body) => failures.set(path, { status, body }),
     handle: async (url, init) => {
@@ -219,7 +219,10 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       return done();
     }
     const asked_on = what === "asked" ? (body as Asked).asked_on : (link?.asked_on ?? null);
-    person.links = [...others, { application_id: applicationId, asked_on }];
+    const isOpen = ["saved", "applied"].includes(application(applicationId).stage);
+    const reminds = asked_on !== null && isOpen && daysFromToday(asked_on) >= -21;
+    const reminder_on = reminds ? addDays(asked_on, 7) : null;
+    person.links = [...others, { application_id: applicationId, asked_on, reminder_on }];
     return reply(person);
   };
 
@@ -353,8 +356,16 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         }
         return reply(findJobs(state.jobs, query));
       case "POST /jobs": {
-        const { url, text, title, company, location, must_be_new } = body as NewJob;
-        const known = state.jobs.find((each) => url && each.url === url);
+        const { url, text, title, company, location, must_be_new, replace } = body as NewJob;
+        const fits = (each: Job) =>
+          !text || (each.title === title && each.company === company && each.source === "added");
+        const known = state.jobs.find((each) => url && each.url === url && fits(each));
+        if (known?.application_id && known.description !== text && text && !replace) {
+          throw new Refusal(
+            "You have an application for this job, and its text is different. Replace the text that JobHelm has? It is what you applied to.",
+            409,
+          );
+        }
         if (known && must_be_new) {
           throw new Refusal(
             "This job was added again in the meantime, so nothing was changed.",
@@ -697,7 +708,6 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         const same = server.ai.provider === draft.provider && server.ai.base_url === base;
         const hasKey = draft.provider !== null && (draft.key ? true : same && server.ai.has_key);
         server.ai = {
-          connected: draft.provider !== null,
           provider: draft.provider,
           model: draft.model ?? null,
           base_url: base,
@@ -708,7 +718,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "POST /ai/improve-cv":
       case "POST /ai/cover-letter":
       case "POST /ai/answer":
-        if (!server.ai.connected) throw new Refusal("Set up AI in Settings first.");
+        if (server.ai.provider === null) throw new Refusal("Set up AI in Settings first.");
         if (first === "improve-cv") return reply(ADVICE);
         return reply(
           first === "cover-letter"
@@ -888,13 +898,22 @@ function previewOf(state: State, request: ImportRequest): ImportPreview {
     const company = cell(line, "company");
     const role = cell(line, "role");
     const known = state.applications.some((each) => each.company === company && each.role === role);
+    const anyway = request.add_anyway?.includes(index + 2) ?? false;
     return {
       line: index + 2,
       company,
       role,
       stage: meaning(cell(line, "stage")),
       applied_on: cell(line, "applied_on") || null,
-      skipped: known ? "You already have this application." : company ? null : "It has no company.",
+      next_action: "",
+      next_action_on: null,
+      notes: line.filter((_, at) => fields[at] === "notes").join("\n"),
+      skipped: company
+        ? known && !anyway
+          ? "You already have this application."
+          : null
+        : "It has no company.",
+      is_copy: known && company !== "",
       remarks: [],
     };
   });
@@ -912,6 +931,8 @@ function previewOf(state: State, request: ImportRequest): ImportPreview {
     })),
     date_order: null,
     date_order_needed: false,
+    names_needed: false,
+    has_names: true,
     rows,
     to_add,
     to_skip: rows.length - to_add,
@@ -951,6 +972,7 @@ function overviewOf(state: State): Overview {
       response: rate(answered),
       interview: rate(funnel[3]?.count ?? 0),
       offer: rate(funnel[4]?.count ?? 0),
+      left_out: 0,
     },
     due: open
       .filter((each) => each.next_action_on !== null && daysFromToday(each.next_action_on) <= 0)
@@ -991,6 +1013,7 @@ function overviewOf(state: State): Overview {
           interviews: null,
         })),
       verdict: { kind: "not_enough", needed: 10 },
+      left_out: 0,
     },
   };
 }

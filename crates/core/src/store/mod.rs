@@ -9,16 +9,22 @@ mod people;
 mod replies;
 mod restore;
 mod sql;
+mod write;
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    path::Path,
+    time::Duration,
+};
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use cvs::{CvAnswer, CvInfo};
-pub use imports::{ImportDone, ImportRecord, ImportUndone};
-pub use jobs::{BoardOutcome, JobQuery, Locations, Page};
+pub use imports::{Duplicate, ImportDone, ImportRecord, ImportUndone, Imported};
+pub use jobs::{BoardOutcome, JobQuery, Locations, Page, WhenThere};
 pub use overview::{
     Overview, Rates, SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication,
     WeekCount,
@@ -26,6 +32,7 @@ pub use overview::{
 pub use people::{FollowUp, Person, PersonDraft, PersonLink};
 pub use replies::Decision;
 pub use restore::{BackupSummary, Restored};
+use write::{Ends, Write};
 
 /// What can go wrong in the store. Each message can be shown to the user.
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +86,7 @@ const MIGRATIONS: &[Step] = &[
 enum Step {
     Sql(&'static str),
     /// For what SQL cannot do.
-    Code(fn(&Transaction<'_>) -> Result<()>),
+    Code(fn(&Write<'_>) -> Result<()>),
 }
 
 /// How long to wait while another JobHelm is writing.
@@ -102,21 +109,51 @@ impl Store {
         Self::prepare(Connection::open_in_memory()?)
     }
 
-    fn prepare(mut connection: Connection) -> Result<Self> {
+    fn prepare(connection: Connection) -> Result<Self> {
         connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.pragma_update(None, "foreign_keys", true)?;
         // Check the version before WAL mode, which writes to the file.
-        migrate(&mut connection, MIGRATIONS)?;
+        migrate(&connection, MIGRATIONS)?;
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         Ok(Self { connection })
     }
 
     /// A transaction that takes the write lock at once, so that what it reads
     /// cannot change before it writes.
-    fn write(&mut self) -> Result<Transaction<'_>> {
-        Ok(self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    fn write(&mut self) -> Result<Write<'_>> {
+        Write::begin(&self.connection)
+    }
+
+    /// Runs several changes as one. They all happen, or none does, and another
+    /// copy of JobHelm that uses the same file waits until the end.
+    ///
+    /// # Errors
+    ///
+    /// What the work returns. Nothing was changed then.
+    pub fn at_once<T, E: From<StoreError>>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let ends = Ends::begin(&self.connection)?;
+        // A panic must not leave the change open for whoever uses the store next.
+        let done = catch_unwind(AssertUnwindSafe(|| work(self)));
+        match done {
+            Ok(Ok(value)) => match ends.commit(&self.connection) {
+                Ok(()) => Ok(value),
+                Err(error) => {
+                    ends.roll_back(&self.connection);
+                    Err(error.into())
+                }
+            },
+            Ok(Err(error)) => {
+                ends.roll_back(&self.connection);
+                Err(error)
+            }
+            Err(panic) => {
+                ends.roll_back(&self.connection);
+                resume_unwind(panic)
+            }
+        }
     }
 
     /// Moves everything into the one file, before the program ends.
@@ -235,8 +272,8 @@ fn check_based_on(stored: Timestamp, based_on: Timestamp) -> Result<()> {
 }
 
 /// Runs the steps this database has not had yet, all or nothing.
-fn migrate(connection: &mut Connection, steps: &[Step]) -> Result<()> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+fn migrate(connection: &Connection, steps: &[Step]) -> Result<()> {
+    let transaction = Write::begin(connection)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let done = usize::try_from(version).map_err(|_| StoreError::TooNew)?;
     let pending = steps.get(done..).ok_or(StoreError::TooNew)?;
@@ -266,8 +303,8 @@ mod tests {
 
     #[test]
     fn an_older_database_gets_only_the_steps_it_lacks_and_keeps_its_data() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        migrate(&mut connection, MIGRATIONS).unwrap();
+        let connection = Connection::open_in_memory().unwrap();
+        migrate(&connection, MIGRATIONS).unwrap();
         connection
             .execute("INSERT INTO settings VALUES ('theme', '\"dark\"')", [])
             .unwrap();
@@ -277,7 +314,7 @@ mod tests {
         steps.push(Step::Sql(
             "ALTER TABLE settings ADD COLUMN note TEXT NOT NULL DEFAULT 'none';",
         ));
-        migrate(&mut connection, &steps).unwrap();
+        migrate(&connection, &steps).unwrap();
 
         assert_eq!(version(&connection), first + 1);
         let row: (String, String) = connection
@@ -292,8 +329,8 @@ mod tests {
     fn jobs_from_the_first_version_count_as_listed_when_first_seen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("jobhelm.db");
-        let mut old = Connection::open(&path).unwrap();
-        migrate(&mut old, &MIGRATIONS[..1]).unwrap();
+        let old = Connection::open(&path).unwrap();
+        migrate(&old, &MIGRATIONS[..1]).unwrap();
         old.execute(
             "INSERT INTO jobs (source, external_id, company, title, url, location, description,
                  search_text, listed_on, first_seen)
@@ -314,14 +351,14 @@ mod tests {
 
     #[test]
     fn a_failed_step_leaves_the_database_as_it_was() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        migrate(&mut connection, MIGRATIONS).unwrap();
+        let connection = Connection::open_in_memory().unwrap();
+        migrate(&connection, MIGRATIONS).unwrap();
         let before = version(&connection);
 
         let mut steps = MIGRATIONS.to_vec();
         steps.push(Step::Sql("DROP TABLE settings;"));
         steps.push(Step::Sql("THIS IS NOT SQL;"));
-        assert!(migrate(&mut connection, &steps).is_err());
+        assert!(migrate(&connection, &steps).is_err());
 
         assert_eq!(version(&connection), before);
         connection

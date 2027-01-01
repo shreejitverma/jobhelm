@@ -374,6 +374,32 @@ describe("adding a job", () => {
     expect(server.state.jobs.at(-1)).toMatchObject({ source: "added", company: "Initech Care" });
   });
 
+  it("asks before it replaces the text of a job that was applied to", async () => {
+    const server = useServer();
+    const { user } = open("#/jobs");
+    const [like] = server.state.jobs;
+    if (!like) throw new Error("no job");
+    const link = "https://bakery.example.org/jobs";
+    const old = { title: "Cashier", company: "Bakery", url: link, description: "Old text" };
+    server.state.jobs.push({ ...like, ...old, id: 6_000, source: "added", application_id: 4 });
+    const text = () => server.state.jobs.find((job) => job.id === 6_000)?.description;
+    await user.click(await screen.findByRole("button", { name: m.addJob.open }));
+    await user.click(screen.getByRole("button", { name: m.addJob.noLink }));
+    await user.type(screen.getByLabelText(new RegExp(m.addJob.url)), link);
+    await user.type(screen.getByLabelText(m.addJob.text), "New text");
+    const title = screen.getByLabelText(m.addJob.jobTitle);
+    await user.clear(title);
+    await user.type(title, "Cashier");
+    await user.type(screen.getByLabelText(m.addJob.company), "Bakery");
+    const add = screen.getByRole("button", { name: m.addJob.add });
+    await user.click(add);
+    await user.click(await screen.findByRole("button", { name: m.addJob.keepOld }));
+    expect(text()).toBe("Old text");
+    await user.click(add);
+    await user.click(await screen.findByRole("button", { name: m.addJob.replace }));
+    await waitFor(() => expect(text()).toBe("New text"));
+  });
+
   it("removes one only as the user saw it, and Undo never replaces a newer one", async () => {
     const server = useServer();
     const { user } = open("#/jobs");
