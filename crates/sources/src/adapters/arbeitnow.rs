@@ -39,7 +39,7 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
         let query = [("page", &*number.to_string())];
         let page: Answer = match source.get(HOST, &["api", "job-board-api"], &query).await {
             Ok(page) => page,
-            Err(error) => return found.stopped(error),
+            Err(error) => return found.stopped(error, HOST),
         };
         let last = page.links.next.is_none();
         found.add(page.data, |job: Job| {

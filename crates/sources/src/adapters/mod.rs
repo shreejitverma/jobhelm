@@ -61,9 +61,11 @@ pub(crate) async fn description(
                 board,
                 company: None,
             };
-            smartrecruiters::description(&source, slug, external_id)
-                .await
-                .map(Some)
+            match smartrecruiters::description(&source, slug, external_id).await {
+                // What is missing here is the job, not the board.
+                Err(SourceError::NotFound { .. }) => Err(SourceError::JobClosed),
+                text => text.map(Some),
+            }
         }
         _ => Ok(None),
     }
@@ -261,12 +263,17 @@ impl Collector<'_> {
     }
 
     /// Keeps what was read when a later page fails, but not when nothing was.
-    fn stopped(self, error: SourceError) -> Result<BoardRead, SourceError> {
+    fn stopped(self, error: SourceError, host: &str) -> Result<BoardRead, SourceError> {
         if self.postings.is_empty() {
-            Err(error)
-        } else {
-            Ok(self.read(Some(error)))
+            return Err(error);
         }
+        Ok(self.read(Some(match error {
+            // The board is there: its first page was read.
+            SourceError::NotFound { .. } => SourceError::Shortened {
+                host: host.to_owned(),
+            },
+            error => error,
+        })))
     }
 
     fn read(self, problem: Option<SourceError>) -> BoardRead {

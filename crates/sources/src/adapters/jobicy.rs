@@ -46,7 +46,7 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
         query.extend(cursor.as_deref().map(|cursor| ("cursor", cursor)));
         let page: Answer = match source.get(HOST, &["api", "jobs"], &query).await {
             Ok(page) => page,
-            Err(error) => return found.stopped(error),
+            Err(error) => return found.stopped(error, HOST),
         };
         found.add(page.jobs, |job: Job| {
             Some(Draft {

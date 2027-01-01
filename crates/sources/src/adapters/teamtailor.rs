@@ -57,7 +57,7 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
         };
         let page = match page {
             Ok(page) => page,
-            Err(error) => return found.stopped(error),
+            Err(error) => return found.stopped(error, &host),
         };
         // Only an empty page proves the end, whatever page size the site allows.
         if page.items.is_empty() {

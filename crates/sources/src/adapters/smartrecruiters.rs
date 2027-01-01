@@ -57,6 +57,8 @@ struct Location {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Details {
+    /// False once the employer has closed the job, which keeps its page.
+    active: Option<bool>,
     job_ad: JobAd,
 }
 
@@ -90,7 +92,7 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
             .await
         {
             Ok(page) => page,
-            Err(error) => return found.stopped(error),
+            Err(error) => return found.stopped(error, HOST),
         };
         let received = page.content.len();
         offset += received;
@@ -160,6 +162,9 @@ pub(super) async fn description(
     let details: Details = source
         .get(HOST, &["v1", "companies", slug, "postings", id], &[])
         .await?;
+    if details.active == Some(false) {
+        return Err(SourceError::JobClosed);
+    }
     let Sections {
         company_description,
         job_description,
