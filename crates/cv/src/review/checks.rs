@@ -180,18 +180,37 @@ fn has_phone(text: &str) -> bool {
     text.lines().any(|line| {
         let labelled = PHONE_LABEL.is_match(line);
         PHONE.find_iter(line).any(|candidate| {
-            let candidate = candidate.as_str();
-            let digits = candidate.chars().filter(char::is_ascii_digit).count();
-            let years = candidate
-                .split(|c: char| !c.is_ascii_digit())
-                .filter(|group| !group.is_empty())
-                .all(|group| {
-                    group.len() == 4 && (group.starts_with("19") || group.starts_with("20"))
-                });
-            let enough = if labelled { 7 } else { 9 };
-            !years && (enough..=15).contains(&digits)
+            let digits = candidate
+                .as_str()
+                .chars()
+                .filter(char::is_ascii_digit)
+                .count();
+            // Numbers in Norway, Denmark, Singapore, and Hong Kong have eight.
+            let enough = if labelled { 7 } else { 8 };
+            (enough..=15).contains(&digits)
+                && !super::dates::are_all(line, candidate.start(), candidate.end())
         })
     })
+}
+
+/// A real number right after its name. An office, a job title, and a year are none.
+fn has_id_number(line: &str) -> bool {
+    ID_NUMBER
+        .captures_iter(line)
+        .filter_map(|found| found.name("number"))
+        .any(|found| {
+            let number = found.as_str();
+            let digits = number.chars().filter(char::is_ascii_digit).count();
+            let signs = number.chars().filter(|c| c.is_alphanumeric()).count();
+            // "Passport 12000 applications" counts something.
+            let has_words = number
+                .split([' ', '-'])
+                .any(|part| part.len() > 2 && part.chars().all(|c| c.is_ascii_alphabetic()));
+            digits >= 4
+                && signs >= 7
+                && !has_words
+                && !super::dates::are_all(line, found.start(), found.end())
+        })
 }
 
 fn contact(document: &Document<'_>, found: &mut Vec<Found>) {
@@ -864,55 +883,56 @@ fn length(document: &Document<'_>, found: &mut Vec<Found>) {
 const LEAVE_OUT: &str = "Leave it out unless employers in your country ask for it. In many countries, including the UK, the US, and Canada, they prefer not to see it.";
 
 fn privacy(document: &Document<'_>, found: &mut Vec<Found>) {
-    // Below the first sections, such words are about the work: a nurse checks dates of birth.
-    let personal = |index: usize| {
-        index < 15 && !document.section_of(index).shows_work()
-            || matches!(
-                document.section_of(index),
-                Section::Top | Section::Contact | Section::Personal
-            )
+    // Anywhere else such words are about the work or a school subject: a nurse checks dates of
+    // birth, a nanny looks after children up to ten years old, and Religion is an exam.
+    let personal = |index: usize| match document.section_of(index) {
+        Section::Top => index < 15,
+        Section::Contact | Section::Personal => true,
+        _ => false,
     };
-    let lines = |pattern: &regex::Regex, anywhere: bool| -> Vec<usize> {
+    let lines = |check: Check, pattern: &regex::Regex| -> Vec<usize> {
         document
             .lines
             .iter()
             .enumerate()
-            .filter(|(index, _)| anywhere || personal(*index))
-            .filter(|(_, line)| pattern.is_match(line.text.trim_start_matches("- ")))
+            .filter(|(index, line)| {
+                let text = line.text.trim_start_matches("- ");
+                if check == ID_NUMBER_SHOWN {
+                    has_id_number(text)
+                } else {
+                    personal(*index) && pattern.is_match(text)
+                }
+            })
             .map(|(index, _)| index)
             .collect()
     };
-    for (check, pattern, anywhere, message, fix) in [
+    for (check, pattern, message, fix) in [
         (
             ID_NUMBER_SHOWN,
             &*ID_NUMBER,
-            true,
             "Your CV seems to show an identity, tax, or passport number. Anyone who gets the file could misuse it.",
             "Delete it. An employer only needs it after they offer you the job.",
         ),
         (
             BIRTH_DATE_SHOWN,
             &*BIRTH_DATE,
-            false,
             "Your CV shows your date of birth or age.",
             LEAVE_OUT,
         ),
         (
             MARITAL_STATUS,
             &*MARITAL,
-            false,
             "Your CV shows your marital status.",
             LEAVE_OUT,
         ),
         (
             PERSONAL_TRAITS,
             &*TRAITS,
-            false,
             "Your CV shows personal details such as gender or religion.",
             LEAVE_OUT,
         ),
     ] {
-        let lines = lines(pattern, anywhere);
+        let lines = lines(check, pattern);
         if !lines.is_empty() {
             found.push(Found::new(check, message, fix).at(document, lines));
         }
@@ -923,5 +943,156 @@ fn privacy(document: &Document<'_>, found: &mut Vec<Found>) {
             "There is a picture near the top. It may be a photo of you.",
             "If it is, leave it out unless employers in your country ask for it. In many countries, including the UK, the US, and Canada, they prefer not to see one.",
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_numbers_are_told_from_dates() {
+        for phone in [
+            "020 7946 0321",
+            "029 2018 0123",
+            "+44 1632 960 456",
+            "(512) 555-0136",
+            "22 33 44 55",
+            "8123 4567",
+            "Tel: 555-0136",
+            "+47 22334455",
+            "07700 900142, since 2018",
+        ] {
+            assert!(has_phone(phone), "{phone}");
+        }
+        for other in [
+            "Cook, 01.2021 - 12.2024",
+            "2018 - 2021",
+            "12/03/2019 - 14/05/2020",
+            "2018 2019 2020",
+            "Room 1234567",
+            "555-0136",
+        ] {
+            assert!(!has_phone(other), "{other}");
+        }
+    }
+
+    /// Advice to delete a job would be the worst this program can give.
+    #[test]
+    fn jobs_at_offices_are_not_identity_numbers() {
+        for job in [
+            "HM Passport Office, 2018 - 2021",
+            "Passport Officer, Home Office, 2015 - 2018",
+            "Passport Office 2018 - 2021",
+            "Passport 2018 - 2021",
+            "Social Security Administration, 03/2015 - 04/2018",
+            "Social Security, 2015 - 2018",
+            "National Insurance helpline, 0191 496 0000",
+            "National Insurance team, June 2012 - May 2014",
+            "Identity card project, 2009 - 2010",
+            "Tax ID checks for 12000 clients",
+            "Passport 12000 applications a year",
+            "Passport: checked 15000 a year",
+            "Aadhaar enrolment centre, 2016-2019",
+            "PAN India sales, 2016 - 2019",
+            "Cooked with a pan 1500 times a week",
+            "SSN and passport checks, 2011-12 to 2014-15",
+            "Handled passports, 2018 to present",
+        ] {
+            assert!(!has_id_number(job), "{job}");
+        }
+        for number in [
+            "National Insurance number: QQ 12 34 56 C",
+            "NI number QQ123456C",
+            "SSN: 123-45-6789",
+            "Social Security Number 123-45-6789",
+            "Passport no. A1234567",
+            "Passport: 123456789",
+            "Aadhaar 1234 5678 9012",
+            "PAN card: ABCDE1234F",
+            "Tax ID is 12-3456789",
+        ] {
+            assert!(has_id_number(number), "{number}");
+        }
+    }
+
+    #[test]
+    fn ages_of_others_and_school_subjects_are_not_private_details() {
+        let finds = |text: &str| {
+            [&*BIRTH_DATE, &*MARITAL, &*TRAITS]
+                .iter()
+                .any(|pattern| pattern.is_match(text))
+        };
+        for about_work in [
+            "Nanny for children up to 10 years old",
+            "Looked after twins who were 10 years old",
+            "Age 11-16 teaching",
+            "Age 60 and over: lunch clubs",
+            "Ages 4 to 11",
+            "aged 65 and over",
+            "Cared for patients aged 65 to 90",
+            "Single, double and triple glazing",
+            "Married quarters manager",
+            "Married with a strong sense of duty",
+            "Born to cook",
+        ] {
+            assert!(!finds(about_work), "{about_work}");
+        }
+        for about_me in [
+            "Date of birth: 4 May 1991",
+            "DOB 04/05/1991",
+            "Born on 4 May 1991",
+            "Born in 1991",
+            "Age: 34",
+            "Age 34",
+            "Leeds, age 34",
+            "34 years old",
+            "I am 34 years old",
+            "I'm 34",
+            "aged 34",
+            "Marital status: single",
+            "Married",
+            "Leeds | married | 2 children",
+            "Married with two children",
+            "Gender: female",
+        ] {
+            assert!(finds(about_me), "{about_me}");
+        }
+    }
+
+    #[test]
+    fn private_details_are_looked_for_where_people_write_them() {
+        let finds = |text: &str| {
+            let cv = crate::from_text(text).unwrap();
+            let mut found = Vec::new();
+            privacy(&Document::new(&cv, 2026), &mut found);
+            found
+                .iter()
+                .map(|found| found.check.code)
+                .collect::<Vec<_>>()
+        };
+        for place in [
+            "",
+            "Contact\n",
+            "Personal details\n",
+            "Skills\nCooking\nContact\n",
+        ] {
+            assert_eq!(
+                finds(&format!("Ana Ruiz\n{place}Gender: female")),
+                ["personal_traits"],
+                "{place}"
+            );
+        }
+        for place in ["Skills\n", "Education\n", "Experience\n", "Summary\n"] {
+            assert_eq!(
+                finds(&format!("Ana Ruiz\n{place}Religion: grade A")),
+                Vec::<&str>::new(),
+                "{place}"
+            );
+        }
+        // Without headings, only the first lines are about the person.
+        let at = |line: usize| format!("Ana Ruiz\n{}Gender: female", "I cook.\n".repeat(line - 2));
+        assert_eq!(finds(&at(15)), ["personal_traits"]);
+        assert_eq!(finds(&at(16)), Vec::<&str>::new());
     }
 }

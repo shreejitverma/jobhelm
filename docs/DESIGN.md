@@ -222,7 +222,10 @@ Save the whole `CvText` as JSON, not only its text: its `layout` is part of the 
 `CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the matched and missing keywords.
 Every finding says what to do in plain words, and is right for any profession.
 Say clearly that the score is JobHelm's own guide, since employers' systems differ; `CvReview.note` has the words.
-In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `words`, `points`), `matched` and `missing` (terms as text), `job` (`coverage` in percent, `advice`, and the importance, mentions, and alternatives of each term, or `null`), and `note`.
+In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `words`, `points`), `matched`, `missing`, and `possible` (terms as text), `job`, and `note`.
+`missing` holds only clear terms. `possible` holds terms the job text may ask for: show them as a question, and never as something missing.
+The finder leaves terms out by design, so never say that nothing is missing or that the list is complete.
+`job` is `null` without a job text, and has `keywords` (each with `importance`, `confidence`, `in_cv`, `mentions`, `alternatives`, and `general`, what the CV says when that is a more general form), `coverage` (percent of the clear terms, or `null` when none is clear), and `advice`.
 Terms are ordered by how much the job text stresses them.
 A job text never changes the score.
 `accepted_words` are words the person said are right, and their word is final: the `spelling` and `check_words` findings, whose `words` name them, leave them out.

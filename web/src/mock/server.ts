@@ -1072,6 +1072,9 @@ const PARTS: [CvFinding["group"], string, number][] = [
   ["privacy", "Private details are left out", 5],
 ];
 
+/** Words that name a skill only in some places. */
+const BROAD = ["communication", "planning", "mentor"];
+
 /** A job text adds its words to the review, and never changes the score. */
 function review(state: State, choice: JobChoice): CvReview {
   const cv = state.cvs.find((each) => each.id === choice.cv_id) ?? state.cvs[0];
@@ -1086,15 +1089,20 @@ function review(state: State, choice: JobChoice): CvReview {
   };
   const keywords = KEYWORDS.filter((word) =>
     wanted?.toLowerCase().includes(word.toLowerCase()),
-  ).map((term) => ({
-    term,
-    importance: importance(term),
-    in_cv: text.includes(term.toLowerCase()),
-    mentions: 1,
-    alternatives: [],
-  }));
-  const terms = (inCv: boolean) =>
-    keywords.filter((each) => each.in_cv === inCv).map((each) => each.term);
+  ).map(
+    (term): CvKeyword => ({
+      term,
+      importance: importance(term),
+      confidence: BROAD.includes(term) ? "possible" : "clear",
+      in_cv: text.includes(term.toLowerCase()),
+      mentions: 1,
+      alternatives: [],
+      general: term === "driving licence" && text.includes("licence") ? "licence" : null,
+    }),
+  );
+  const clear = keywords.filter((each) => each.confidence === "clear");
+  const terms = (all: CvKeyword[], inCv: boolean) =>
+    all.filter((each) => each.in_cv === inCv).map((each) => each.term);
   const findings = FINDINGS.filter(
     (each) => each.words.length === 0 || each.words.some((word) => !state.words.includes(word)),
   );
@@ -1110,13 +1118,17 @@ function review(state: State, choice: JobChoice): CvReview {
     score: groups.reduce((sum, part) => sum + part.earned, 0),
     groups,
     findings,
-    matched: terms(true),
-    missing: terms(false),
+    matched: terms(keywords, true),
+    missing: terms(clear, false),
+    possible: terms(
+      keywords.filter((each) => each.confidence === "possible"),
+      false,
+    ),
     job: wanted
       ? {
           keywords,
           coverage:
-            keywords.length > 0 ? Math.round((terms(true).length / keywords.length) * 100) : 0,
+            clear.length > 0 ? Math.floor((terms(clear, true).length / clear.length) * 100) : null,
           advice:
             "A third to a half is common, and many people get interviews with less. If you have one of these, show it. If you do not have it, leave it out.",
         }

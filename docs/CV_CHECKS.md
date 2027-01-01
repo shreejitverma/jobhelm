@@ -169,14 +169,47 @@ Study, volunteering, and a break that is written down all fill the time.
 ## With a job text
 
 A job text never changes the score.
-JobHelm lists the skills, tools, and qualifications the text names, and shows which ones the CV has and how large a share that is.
+JobHelm lists the skills, tools, and qualifications the text asks for, and shows which ones the CV has.
+A list with noise in it makes people doubt themselves, so a term has to earn its place.
+
+- **Clear** terms are in JobHelm's own list of about 1,100 skills, tools, and qualifications (`crates/cv/src/terms.txt`), in a part of the text about the work.
+  Only these count for the share that is shown, and only these are called missing.
+- **Possible** terms are broad words such as "leadership", abbreviations, and phrases after words such as "experience with".
+  They are shown as a question.
+- Everything about the employer, its products, other teams, pay, benefits, places, time zones, and the law is left out.
+
 What the text stresses most comes first: requirements before the rest, and what is named often before what is named once.
-It knows a few hundred terms from many professions with their usual short forms (`crates/cv/src/terms.txt`), and picks up others after phrases such as "experience with".
 Plurals, hyphens, and accents do not matter, and one of several choices ("Java or C#") is enough.
-Lines about pay and benefits are left out.
 
 The goal is not 100%.
 A third to a half is common, and the advice is always the same: if you have it, show it, and if you do not, leave it out.
+
+### A narrower thing shows a general one, and never the other way round
+
+An MBA shows a master's degree.
+A master's degree does not show an MBA, and neither does an MSc.
+TIG welding shows welding, and not MIG welding.
+So JobHelm never says that someone has a qualification their CV does not show.
+The same rule (`FoundTerm::shows` in `crates/cv/src/terms.rs`) checks what an AI writes, so that "machining" in a CV cannot become "CNC machining" without a warning.
+
+### How good the list is
+
+Measured on 2027-01-01 on real postings in 20 kinds of work, read from public boards: 70 to build it, and 60 from other employers kept unseen until it was finished.
+An AI agent labelled what each unseen posting asks for, before the results existed.
+Another judged the terms of the old and the new version, mixed and without knowing which was which.
+
+| On the 60 unseen postings | Before | Now |
+|---|---|---|
+| Required and preferred terms that are right | 82% | 92% |
+| of these, clear terms | | 97% |
+| Possible terms that are right | | 84% |
+| Most important required and preferred terms that are found | 63% | 56% |
+
+Counting only terms that the first agent had listed, the first line is 72% before and 85% now.
+The labels are by AI agents and not by people, and the postings are mostly American and from larger employers.
+A few mistakes that the judge found were corrected afterwards, and the figures are from before that.
+
+The list is not complete, and it says so by showing what it found and not what the job needs.
 
 ## Fairness
 
@@ -186,6 +219,7 @@ Tests change the name, the country of education, and add an explained career bre
 
 - Headings and wording are checked in English only.
   A CV in another language still gets the other checks, and the review says so.
+  A CV counts as English when at least half of its longer words are in the word list. The English samples have 93% or more, and short samples in 15 other languages have under 10%.
 - "Present" counts as the end of the current year.
   It only affects when a CV is called long.
 - Columns are judged from where words stand on the page, so an unusual layout can be missed.

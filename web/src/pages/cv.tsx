@@ -536,12 +536,15 @@ function Keywords({ review }: { review: CvReview }) {
       .filter((keyword) => keyword.importance === "required")
       .map((keyword) => keyword.term),
   );
-  if (review.matched.length + review.missing.length === 0) {
+  const general = (review.job?.keywords ?? []).filter((keyword) => keyword.general !== null);
+  if (review.matched.length + review.missing.length + review.possible.length === 0) {
     return <p className="text-sm text-muted-foreground">{m.cv.noKeywords}</p>;
   }
   return (
     <div className="space-y-5">
-      {review.job && <p className="text-sm">{m.cv.coverage(review.job.coverage)}</p>}
+      {typeof review.job?.coverage === "number" && (
+        <p className="text-sm">{m.cv.coverage(review.job.coverage)}</p>
+      )}
       {review.job && (
         <p className="text-sm leading-relaxed text-muted-foreground">{review.job.advice}</p>
       )}
@@ -569,6 +572,23 @@ function Keywords({ review }: { review: CvReview }) {
           </Section>
         ))}
       </div>
+      {general.map(({ term, general: said }) => (
+        <p key={term} className="text-sm">
+          {m.cv.general(said ?? "", term)}
+        </p>
+      ))}
+      {review.possible.length > 0 && (
+        <Section title={m.cv.possible} hint={m.cv.possibleHint}>
+          <ul aria-label={m.cv.possible} className="flex flex-wrap gap-2">
+            {review.possible.map((word) => (
+              <li key={word} className="rounded border px-2 py-1 text-sm">
+                {word}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      <p className="text-sm text-muted-foreground">{m.cv.aStart}</p>
     </div>
   );
 }

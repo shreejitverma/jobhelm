@@ -222,6 +222,17 @@ pub enum CvImportance {
     Mentioned,
 }
 
+/// How sure it is that a job text asks for something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub enum CvConfidence {
+    /// A known skill, tool, or qualification, in a part of the text about the work.
+    Clear,
+    /// A broad word, an abbreviation, or a phrase that could also be something else.
+    Possible,
+}
+
 /// A skill, tool, or qualification a job text names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
@@ -230,23 +241,29 @@ pub struct CvKeyword {
     pub term: String,
     /// How strongly the job text asks for it.
     pub importance: CvImportance,
+    /// How sure it is that the job text asks for it.
+    pub confidence: CvConfidence,
     /// The CV has it.
     pub in_cv: bool,
     /// How many times the job text names it.
     pub mentions: u32,
     /// Other terms the job text accepts in its place.
     pub alternatives: Vec<String>,
+    /// What the CV says instead, when that is a more general form of a term it does not have:
+    /// "driving licence" for a full one. The person may have the exact thing and not say so.
+    pub general: Option<String>,
 }
 
 /// A CV next to a job text. It does not change the score.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct CvJobMatch {
-    /// What the job text asks for, what it stresses most first. A term is left out when the CV has one of
+    /// What the job text asks for: clear terms first, and then what it stresses most. A term is left out when the CV has one of
     /// its alternatives instead.
     pub keywords: Vec<CvKeyword>,
-    /// How much of it the CV shows, in percent. Around half is usual; see `advice`.
-    pub coverage: u32,
+    /// How many of the clear terms the CV has, in percent; empty when none is clear. A third to
+    /// a half is common; see `advice`.
+    pub coverage: Option<u32>,
     /// What to do with the list, in plain words.
     pub advice: String,
 }
@@ -263,8 +280,11 @@ pub struct CvReview {
     pub findings: Vec<CvFinding>,
     /// Terms of the job text that the CV has, most stressed first; empty without a job text.
     pub matched: Vec<String>,
-    /// Terms of the job text that the CV does not have, most stressed first.
+    /// Clear terms of the job text that the CV does not have, most stressed first.
     pub missing: Vec<String>,
+    /// Terms the job text may ask for and the CV does not have. JobHelm is not sure of these, so
+    /// show them as a question, and not as something missing.
+    pub possible: Vec<String>,
     /// More about those terms, when a job text was given.
     pub job: Option<CvJobMatch>,
     /// What the score is, and is not.

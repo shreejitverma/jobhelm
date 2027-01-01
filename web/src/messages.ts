@@ -631,7 +631,7 @@ export const m = {
       `You sent it with ${count(n, "application", "applications")}. They keep its name, but the CV and your notes about it are removed from JobHelm.`,
     removed: (name: string) => `Removed ${name}.`,
     coverage: (percent: number) =>
-      `Your CV mentions ${figure.format(percent)}% of the terms in this job.`,
+      `Your CV shows ${figure.format(percent)}% of what JobHelm picked out of this job.`,
     wordRight: (word: string) => `"${word}" is right`,
     wordKept: (word: string) => `JobHelm will not ask about "${word}" again.`,
     rememberTitle: "Help me remember what I achieved",
@@ -679,7 +679,12 @@ export const m = {
     missing: "Not in your CV",
     required: "(required)",
     noMatched: "None of the main words yet.",
-    noMissing: "Nothing important is missing.",
+    noMissing: "Nothing that JobHelm is sure about.",
+    possible: "Does this apply to you?",
+    possibleHint: "The job may ask for these. JobHelm is not sure.",
+    general: (said: string, asked: string) =>
+      `Your CV says "${said}". If "${asked}" is true for you, say so.`,
+    aStart: "This is a start, not the whole list. Read the posting too.",
     noKeywords:
       "JobHelm found no skills or requirements it knows in this job text, so there is nothing to compare. Check that the whole description is there.",
     checking: "Checking your CV...",

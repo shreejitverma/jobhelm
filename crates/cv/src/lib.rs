@@ -13,6 +13,7 @@ mod review;
 pub mod terms;
 mod words;
 
+pub use dictionary::is_english_word;
 pub use model::*;
 pub use questions::{CvQuestion, CvQuestionSet, CvWorkKind, questions};
 pub use read::{CvError, MAX_FILE_BYTES, MAX_PAGES, MAX_TEXT_CHARS, from_text, read};

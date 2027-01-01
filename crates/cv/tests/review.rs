@@ -7,8 +7,8 @@
 )]
 
 use jobhelm_cv::{
-    CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS, checks, from_text,
-    read,
+    CvConfidence, CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS,
+    checks, from_text, read,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -417,11 +417,17 @@ fn each_profession_is_compared_with_its_job() {
         (
             "teacher",
             vec!["Qualified Teacher Status", "Key Stage 2", "SEND"],
-            vec!["enhanced DBS"],
+            vec!["enhanced DBS check"],
         ),
         (
             "electrician",
-            vec!["18th Edition", "2391", "ECS", "driving licence", "EICR"],
+            vec![
+                "18th Edition",
+                "2391",
+                "ECS",
+                "Full driving licence",
+                "EICR",
+            ],
             vec!["PAT testing", "IPAF"],
         ),
         (
@@ -444,10 +450,12 @@ fn each_profession_is_compared_with_its_job() {
             );
         }
         for term in missing {
+            let mut listed = found.missing.iter().chain(&found.possible);
             assert!(
-                found.missing.iter().any(|other| other == term),
-                "{name}: {term} in {:?}",
-                found.missing
+                listed.any(|other| other == term),
+                "{name}: {term} in {:?} and {:?}",
+                found.missing,
+                found.possible
             );
         }
         // Benefits and alternatives are not asked of the person.
@@ -772,8 +780,14 @@ fn unsure_words_are_asked_about_and_sure_ones_are_not() {
 fn coverage_is_shown_without_a_push_to_reach_all() {
     let review = compared("nurse");
     let job = review.job.as_ref().unwrap();
-    let all = review.matched.len() + review.missing.len();
-    assert_eq!(job.coverage as usize, review.matched.len() * 100 / all);
+    // Only clear terms count.
+    let clear: Vec<_> = job
+        .keywords
+        .iter()
+        .filter(|keyword| keyword.confidence == CvConfidence::Clear)
+        .collect();
+    let shown = clear.iter().filter(|keyword| keyword.in_cv).count();
+    assert_eq!(job.coverage, u32::try_from(shown * 100 / clear.len()).ok());
     assert!(job.advice.contains("A third to a half is common"));
     assert!(job.advice.contains("If you do not have it, leave it out"));
     assert!(!codes(&review).contains("job_terms_missing"));
@@ -964,5 +978,221 @@ fn only_spelling_findings_name_words() {
             let has_words = ["spelling", "check_words"].contains(&finding.code.as_str());
             assert_eq!(!finding.words.is_empty(), has_words, "{code}");
         }
+    }
+}
+
+/// Each posting, with its clear and its possible terms.
+const POSTINGS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "accountant",
+        &[
+            "Bachelor's degree",
+            "accounting",
+            "finance",
+            "CPA",
+            "ACCA",
+            "GAAP",
+            "month-end close",
+            "Advanced Excel",
+            "NetSuite",
+        ],
+        &[],
+    ),
+    (
+        "carpenter",
+        &["CSCS card", "carpentry", "reading drawings"],
+        &[],
+    ),
+    (
+        "chef",
+        &[
+            "food hygiene certificate",
+            "fine dining",
+            "stock control",
+            "HACCP",
+        ],
+        &[],
+    ),
+    (
+        "driver",
+        &["HGV Class 2", "driver CPC", "Forklift licence"],
+        &[],
+    ),
+    (
+        "electrician",
+        &[
+            "NVQ",
+            "18th Edition",
+            "Full driving licence",
+            "power tools",
+            "EICR",
+            "fault finding",
+        ],
+        &[],
+    ),
+    (
+        "engineer",
+        &[
+            "Python",
+            "Go",
+            "Rust",
+            "PostgreSQL",
+            "Kafka",
+            "Kubernetes",
+            "Terraform",
+        ],
+        &[],
+    ),
+    (
+        "lawyer",
+        &[
+            "Juris Doctor",
+            "licence to practise law",
+            "litigation",
+            "contract drafting",
+        ],
+        &[],
+    ),
+    (
+        "nurse",
+        &[
+            "Registered nurse",
+            "NMC pin",
+            "wound care",
+            "IV therapy",
+            "electronic patient records",
+            "Immediate Life Support",
+        ],
+        &[],
+    ),
+    (
+        "scientist",
+        &[
+            "BSc",
+            "biology",
+            "chemistry",
+            "flow cytometry",
+            "R",
+            "PCR",
+            "cell culture",
+        ],
+        &[],
+    ),
+    ("shop", &["customer service", "cash handling"], &["retail"]),
+    (
+        "teacher",
+        &[
+            "Qualified Teacher Status",
+            "phonics",
+            "behaviour management",
+            "Key Stage 2",
+            "SEN",
+            "Spanish",
+        ],
+        &[],
+    ),
+    (
+        "welder",
+        &[
+            "MIG",
+            "TIG welding",
+            "read blueprints",
+            "OSHA 10",
+            "OSHA 30",
+        ],
+        &["aluminium fabrication"],
+    ),
+];
+
+/// Short invented postings with the kinds of noise that real ones have: time zones, places,
+/// benefits, slogans, the employer's own products, other teams, and the law.
+#[test]
+fn postings_from_many_professions_give_only_what_they_ask_for() {
+    for (name, clear, possible) in POSTINGS {
+        let job =
+            std::fs::read_to_string(fixtures("postings").join(format!("{name}.txt"))).unwrap();
+        let review = review(&from_text("Ana Ruiz\nzzzz").unwrap(), Some(&job));
+        assert_eq!(review.missing, *clear, "{name}");
+        assert_eq!(review.possible, *possible, "{name}");
+    }
+}
+
+/// The reason given has to be the one that applies.
+#[test]
+fn many_pages_with_few_words_are_called_many_pages() {
+    let text = format!(
+        "Ana Ruiz\n\nExperience\nCook, Blue Door Cafe (3 years)\n{}",
+        "cook ".repeat(690)
+    );
+    let mut cv = from_text(&text).unwrap();
+    cv.layout.pages = Some(5);
+    let review = review(&cv, None);
+    let long = review
+        .findings
+        .iter()
+        .find(|finding| finding.code == "long")
+        .unwrap();
+    assert!(
+        long.message.contains("5 pages") && !long.message.contains("words"),
+        "{}",
+        long.message
+    );
+    assert_eq!(long.points, 0);
+}
+
+/// Each of these once cost points, or came with advice to delete something true.
+#[test]
+fn true_lines_of_a_cv_are_not_mistaken_for_something_else() {
+    for job in [
+        "HM Passport Office, 2018 - 2021",
+        "Passport Officer, Home Office, 2015 - 2018",
+        "Caseworker, Department of Education\nDepartment of Education\nMarch 2018 - May 2021",
+        "Department of Education\nMarch 2018 - May 2021",
+        "Head of Training\nMarch 2018 - May 2021",
+        "Pearson Education\nMarch 2018 - May 2021",
+        "Developer, Acme, March 2018 - May 2021\nTechnologies: Go, Kafka\nTester, Beta, March 2012 - February 2018",
+    ] {
+        let cv = changed(
+            "September 2018 - February 2021",
+            &format!("September 2018 - February 2021\n\n{job}"),
+        );
+        let review = review(&cv, None);
+        assert_eq!(review.score, 100, "{job}: {:#?}", review.findings);
+    }
+    // Two-digit years are a small slip, and not missing dates.
+    for dates in ["Jan 21 - Mar 22", "Sep-18 - Feb-21"] {
+        let cv = from_text(&format!(
+            "Ana Ruiz\nExperience\nNurse, Ward 4, {dates}\n{}",
+            "cared for people ".repeat(20)
+        ))
+        .unwrap();
+        let review = review(&cv, None);
+        assert!(
+            codes(&review).contains("date_short_year") && !codes(&review).contains("dates_missing"),
+            "{dates}"
+        );
+    }
+    let no_phone = changed("07700 900142", "01.2021 - 12.2024");
+    assert!(codes(&review(&no_phone, None)).contains("phone_missing"));
+    let norwegian = changed("07700 900142", "22 33 44 55");
+    assert!(!codes(&review(&norwegian, None)).contains("phone_missing"));
+    let nanny = changed(
+        "Registered nurse with six years",
+        "Nanny for children up to 10 years old. Six years",
+    );
+    assert!(!codes(&review(&nanny, None)).contains("birth_date"));
+}
+
+#[test]
+fn headings_with_an_icon_are_headings() {
+    let plain = good("nurse");
+    for icon in ["\u{25a0}", "\u{27a4}", "\u{f0b7}"] {
+        let mut text = plain.text.clone();
+        for heading in ["Clinical Experience", "Education", "Skills"] {
+            let shown = heading.rsplit(' ').next().unwrap().to_uppercase();
+            text = text.replace(&format!("\n{heading}\n"), &format!("\n{icon} {shown}\n"));
+        }
+        let review = review(&from_text(&text).unwrap(), None);
+        assert_eq!(review.score, 100, "{icon}: {:?}", codes(&review));
     }
 }

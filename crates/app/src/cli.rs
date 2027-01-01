@@ -554,13 +554,27 @@ fn describe_review(review: &CvReview) -> String {
     for (label, terms) in [
         ("In your CV", &review.matched),
         ("Not in your CV", &review.missing),
+        (
+            "JobHelm is not sure. Do these apply to you?",
+            &review.possible,
+        ),
     ] {
         if !terms.is_empty() {
-            text.push(format!("\n{label}: {}\n", terms.join(", ")));
+            let colon = if label.ends_with('?') { "" } else { ":" };
+            text.push(format!("\n{label}{colon} {}\n", terms.join(", ")));
         }
     }
     if let Some(job) = &review.job {
+        for keyword in &job.keywords {
+            if let Some(general) = &keyword.general {
+                text.push(format!(
+                    "\nYour CV says \"{general}\". If \"{}\" is true for you, say so.\n",
+                    keyword.term
+                ));
+            }
+        }
         text.push(format!("\n{}\n", job.advice));
+        text.push("\nThis list is a start. Read the posting too.\n".into());
     }
     text.concat()
 }

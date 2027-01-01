@@ -64,6 +64,30 @@ describe("the CV check", () => {
     expect(screen.queryByText(m.cv.noMissing)).toBeNull();
   });
 
+  it("asks about what it is not sure of, and never claims the list is complete", async () => {
+    const server = useServer();
+    const [cv] = server.state.cvs;
+    if (cv) cv.text = "Robin Ashdown. Trade licence.";
+    const { user } = open("#/cv");
+    await user.selectOptions(await screen.findByLabelText(m.cv.matchSource), m.cv.matchPaste);
+    const compare = async (text: string) => {
+      const box = screen.getByLabelText(m.cv.pasteLabel);
+      await user.clear(box);
+      await user.type(box, text);
+      await user.click(screen.getByRole("button", { name: m.cv.compare }));
+    };
+    await compare("You like planning");
+    await screen.findByRole("list", { name: m.cv.possible });
+    expect(words(m.cv.possible)).toEqual(["planning"]);
+    expect(screen.queryByRole("list", { name: m.cv.missing })).toBeNull();
+    expect(screen.queryByText(/% of what JobHelm/)).toBeNull();
+    expect(screen.getByText(m.cv.aStart)).toBeVisible();
+
+    await compare("You have a driving licence");
+    expect(await screen.findByText(m.cv.general("licence", "driving licence"))).toBeVisible();
+    expect(screen.getByText(m.cv.coverage(0))).toBeVisible();
+  });
+
   it("compares the CV with the job the user came from", async () => {
     const server = useServer();
     open("#/cv?job=19&name=Senior%20data%20analyst%20at%20Tallgrass%20Insights");
@@ -71,7 +95,7 @@ describe("the CV check", () => {
     expect(words(m.cv.matched)).toContain(`SQL ${m.cv.required}`);
     expect(words(m.cv.missing)).toContain("Python");
     expect(screen.getByText(/If you have one of these, show it/)).toBeVisible();
-    expect(screen.getByText(/mentions \d+% of the terms/)).toBeVisible();
+    expect(screen.getByText(/shows \d+% of what JobHelm picked out/)).toBeVisible();
     expect(screen.getByLabelText(m.cv.matchSource)).toHaveDisplayValue(
       "Senior data analyst at Tallgrass Insights",
     );

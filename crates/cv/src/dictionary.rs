@@ -86,6 +86,12 @@ pub(crate) fn is_listed(word: &str) -> bool {
     DICTIONARY.find(word).is_some() || JOB_WORDS.lines().any(|other| other == word)
 }
 
+/// True for an English word in any letter case, such as the verb that opens a sentence.
+#[must_use]
+pub fn is_english_word(word: &str) -> bool {
+    is_known(word)
+}
+
 /// True for an English word, a word from jobs, or one built from such words in a usual way.
 pub(crate) fn is_known(word: &str) -> bool {
     const STARTS: &[&str] = &[
@@ -221,5 +227,13 @@ mod tests {
         }
         assert_eq!(near("zzzzzz"), None);
         assert_eq!(near(""), None);
+    }
+
+    #[test]
+    fn english_words_are_known_in_any_case() {
+        assert!(
+            is_english_word("Led") && is_english_word("Spearheaded") && is_english_word("KITCHEN")
+        );
+        assert!(!is_english_word("Zappos") && !is_english_word("Kitchin"));
     }
 }
