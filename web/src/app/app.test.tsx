@@ -402,6 +402,26 @@ describe("Settings", () => {
     );
   });
 
+  it("says plainly when Recruitee has closed its job pages, and what to do", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2027, 1, 9, 12));
+    const server = useServer();
+    const board = server.state.boards.find((each) => each.key === "recruitee:larkspur");
+    if (!board) throw new Error("no board");
+    board.service = "Recruitee";
+    board.error = "larkspur.recruitee.com refused to share this board; it may no longer be public.";
+    const before = open("#/settings?section=boards");
+    expect(await screen.findByText(new RegExp(board.error))).toBeVisible();
+    expect(screen.queryByText(new RegExp(m.boards.recruiteeClosed))).toBeNull();
+    before.unmount();
+
+    vi.setSystemTime(new Date(2027, 1, 10, 12));
+    open("#/settings?section=boards");
+    const row = (await screen.findByText(new RegExp(m.boards.recruiteeClosed))).closest("li");
+    const paste = within(row as HTMLElement).getByRole("link", { name: m.boards.pasteJob });
+    expect(paste).toHaveAttribute("href", "#/jobs?add=true");
+  });
+
   it("does not say that a board was not read when it was read in part", async () => {
     const server = useServer();
     const [board] = server.state.boards;

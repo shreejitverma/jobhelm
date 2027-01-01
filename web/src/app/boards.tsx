@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "rea
 import { api, messageOf } from "../api/client.ts";
 import { invalidate, useResource } from "../api/store.ts";
 import type { BoardStatus, StarterBoard } from "../api/types.ts";
-import { formatAgo, formatRelativeDay, formatTime } from "../lib/format.ts";
+import { formatAgo, formatRelativeDay, formatTime, today } from "../lib/format.ts";
 import { keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
@@ -12,10 +12,23 @@ import { clearIfSent, SelectField, TextField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { EmptyState, Facts, Loaded, RowList } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
+import { addJobAddress } from "./add-job.tsx";
 import { boardsCheck, useBoards, useCatalog } from "./data.ts";
 import { RefreshButton } from "./refresh.tsx";
 
 const SHOWN_AT_FIRST = 8;
+
+/** From this day on, Recruitee asks for a token that only the employer has. */
+const RECRUITEE_CLOSES = "2027-02-10";
+
+function isClosedService(board: BoardStatus): boolean {
+  return board.service === "Recruitee" && board.error !== null && today() >= RECRUITEE_CLOSES;
+}
+
+/** Why a board could not be read, in words that say what is going on. */
+function reasonFor(board: BoardStatus): string {
+  return isClosedService(board) ? m.boards.recruiteeClosed : (board.error ?? "");
+}
 
 export function WatchedBoards() {
   const boards = useBoards();
@@ -53,7 +66,15 @@ export function WatchedBoards() {
                         <Icon name="warning" className="mt-0.5 size-4 text-warn" />
                         <span>
                           <span className="font-medium text-warn">{m.boards.failed}.</span>{" "}
-                          {board.error}
+                          {reasonFor(board)}{" "}
+                          {isClosedService(board) && (
+                            <a
+                              href={addJobAddress}
+                              className="text-accent underline underline-offset-4"
+                            >
+                              {m.boards.pasteJob}
+                            </a>
+                          )}
                         </span>
                       </p>
                     )}
@@ -124,7 +145,7 @@ export function FailingBoards({
         .map((board) =>
           m.boards.failing(
             board.company,
-            board.error ?? "",
+            reasonFor(board),
             board.last_read && formatAgo(board.last_read),
           ),
         )

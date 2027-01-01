@@ -883,6 +883,9 @@ export const m = {
     seeBoards: "See job boards",
     nextRead: (time: string) => `Can be read again at ${time}`,
     failed: "This board could not be read in full",
+    recruiteeClosed:
+      "Recruitee has closed its public job pages, so JobHelm cannot read this board any more. You can still keep a job from it: paste its text.",
+    pasteJob: "Paste a job",
     oldTitle: (when: string) => `Your job boards were last checked ${when}`,
     uncheckedTitle: "Your job boards have not been checked yet",
     oldBody: "There may be new jobs since then. Check now to see them.",
