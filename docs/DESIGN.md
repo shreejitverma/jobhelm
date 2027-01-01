@@ -67,14 +67,22 @@ Never propose moving an application backwards, or out of a closed stage.
 ### sources
 
 ```rust
-pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Remotive, Arbeitnow, TheMuse, ... }
+pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Remotive, Arbeitnow, Jobicy } // JSON form: its key
 impl Board {
-    pub fn from_url(url: &str) -> Option<Board>;  // paste a careers link, get a board
+    pub fn from_url(url: &str) -> Option<Board>;  // paste a careers link (or a key), get a board
     pub fn key(&self) -> String;                  // "greenhouse:acme"
+    pub fn from_key(key: &str) -> Option<Board>;  // the exact inverse of key()
+    pub fn service(&self) -> &'static str;        // "Remotive": show it as the source
+    pub fn is_feed(&self) -> bool;                // recent jobs only: never complete, and that is not a failure
+    pub fn min_interval(&self) -> Duration;       // leave at least this long between reads
 }
 pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool }
-pub struct Client { .. }                          // polite: per-host concurrency limit, timeouts, retry with backoff on 429 and 5xx, honest User-Agent "JobHelm/<version> (+repo url)", size limits
-impl Client { pub async fn read(&self, board: &Board, company: Option<&str>) -> Result<BoardRead, SourceError>; }
+pub struct Client { .. }                          // Clone, Send, Sync: one for the whole app; polite: per-host concurrency limit, timeouts, retry with backoff on 429 and 5xx, honest User-Agent "JobHelm/<version> (+repo url)", size limits
+impl Client {
+    pub fn new() -> Result<Client, SourceError>;
+    pub async fn read(&self, board: &Board, company: Option<&str>) -> Result<BoardRead, SourceError>;
+    pub async fn description(&self, board: &Board, external_id: &str) -> Result<Option<String>, SourceError>; // SmartRecruiters lists have none; fetch one when it is opened
+}
 pub fn level_of(title: &str) -> Option<Level>;
 pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields } starter list across many professions, not only tech
 ```
@@ -82,6 +90,9 @@ pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields } 
 Use documented public endpoints only.
 Respect each source's terms: attribution where required, no LinkedIn or Indeed scraping, nothing behind a login.
 Only `https` links leave this crate.
+`crates/sources/README.md` lists every source with its terms.
+Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the posting.
+Recruitee boards stop being public on 10 February 2027.
 
 ### mail
 
@@ -89,6 +100,7 @@ Only `https` links leave this crate.
 pub struct Account { pub address: String, pub host: String, pub port: u16 }
 pub fn guess_host(address: &str) -> Option<&'static str>;
 pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date }
+pub struct SyncOptions { pub companies: Vec<String>, pub days: u32, pub include_spam: bool } // Default: no companies, 30 days, no spam
 pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
 pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, options: &SyncOptions) -> Result<Vec<FolderRead>, MailError>;
 pub async fn test_login(account: &Account, password: &str) -> Result<Vec<String>, MailError>;
