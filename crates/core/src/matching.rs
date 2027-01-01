@@ -216,7 +216,17 @@ impl Message {
         if company.is_empty() {
             return None;
         }
-        let by_name = contains(&self.sender, &company) || contains(&self.subject, &company);
+        // "On" and "Go" are in ordinary text, so such a name needs its ending, as
+        // in "On Ltd". The mail filter has the same rule.
+        let name = [
+            CompanyName::new(&application.draft.company),
+            CompanyName::with_ending(&application.draft.company),
+        ]
+        .into_iter()
+        .find(|name| !name.is_too_short());
+        let by_name = name.is_some_and(|CompanyName(name)| {
+            contains(&self.sender, &name) || contains(&self.subject, &name)
+        });
         let by_domain = || self.domain.as_ref() == Some(&company.concat());
         if !by_name && !by_domain() {
             return None;

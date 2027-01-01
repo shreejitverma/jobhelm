@@ -2253,3 +2253,143 @@ fn jobs_without_a_stated_level_are_counted_and_come_after_the_others() {
     }
     assert_eq!(seen, ["a", "b", "d", "e"]);
 }
+
+#[test]
+fn an_application_id_is_never_used_again() {
+    let mut store = Store::in_memory().unwrap();
+    let acme = draft("Acme", "Nurse", Stage::Applied);
+    let gone = store.add_application(&acme, days_ago(2)).unwrap();
+    store
+        .queue_replies(&[mail("Acme", "No", Signal::Rejection)], days_ago(1))
+        .unwrap();
+    let message = store.suggestions().unwrap()[0].id;
+    store.delete_application(gone.id, gone.updated_at).unwrap();
+    let globex = draft("Globex", "Cook", Stage::Applied);
+    store.add_application(&globex, days_ago(1)).unwrap();
+    // A page from before the change still shows Acme.
+    let approve = Decision::Approve {
+        application_id: gone.id,
+        stage: Stage::Rejected,
+    };
+    assert!(matches!(
+        store.decide(message, approve, days_ago(0)),
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(store.applications().unwrap()[0].draft.stage, Stage::Applied);
+}
+
+/// A message from a company.
+fn mail(company: &str, subject: &str, signal: Signal) -> Reply {
+    Reply {
+        message_id: format!("<{subject}@{company}>"),
+        account: "sam@mail.example".into(),
+        from_name: company.into(),
+        from_address: format!("jobs@{}.example", company.to_lowercase()),
+        subject: subject.into(),
+        snippet: String::new(),
+        received_at: days_ago(1),
+        signal,
+    }
+}
+
+#[test]
+fn a_message_from_the_employer_is_news() {
+    let mut store = Store::in_memory().unwrap();
+    let mut sent = draft("Acme", "Nurse", Stage::Applied);
+    sent.applied_on = Some(day(20));
+    store.add_application(&sent, days_ago(20)).unwrap();
+    let stale = |store: &Store| store.overview(today()).unwrap().stale.len();
+    assert_eq!(stale(&store), 1);
+    store
+        .queue_replies(
+            &[mail("Acme", "Your documents", Signal::Other)],
+            days_ago(1),
+        )
+        .unwrap();
+    assert_eq!(stale(&store), 0, "it waits in the inbox");
+    let message = store.suggestions().unwrap()[0].id;
+    store
+        .decide(message, Decision::Dismiss, days_ago(0))
+        .unwrap();
+    assert_eq!(stale(&store), 0, "the user has read it");
+
+    // An old message that is approved today is old news.
+    let mut store = Store::in_memory().unwrap();
+    let id = store.add_application(&sent, days_ago(40)).unwrap().id;
+    let old = Reply {
+        received_at: days_ago(18),
+        ..mail("Acme", "Interview", Signal::Interview)
+    };
+    store.queue_replies(&[old], days_ago(0)).unwrap();
+    let message = store.suggestions().unwrap()[0].id;
+    let approve = Decision::Approve {
+        application_id: id,
+        stage: Stage::Interview,
+    };
+    store.decide(message, approve, days_ago(0)).unwrap();
+    assert_eq!(store.overview(today()).unwrap().stale[0].quiet_days, 18);
+}
+
+#[test]
+fn a_message_about_a_saved_job_says_when_it_was_sent_at_the_latest() {
+    for signal in [Signal::Interview, Signal::Rejection] {
+        let mut store = Store::in_memory().unwrap();
+        let saved = draft("Acme", "Nurse", Stage::Saved);
+        let id = store.add_application(&saved, days_ago(30)).unwrap().id;
+        let old = Reply {
+            received_at: days_ago(25),
+            ..mail("Acme", "News", signal)
+        };
+        store.queue_replies(&[old], days_ago(0)).unwrap();
+        let suggestion = store.suggestions().unwrap().remove(0);
+        let approve = Decision::Approve {
+            application_id: id,
+            stage: suggestion.proposed_stage.unwrap(),
+        };
+        store.decide(suggestion.id, approve, days_ago(0)).unwrap();
+        let sent = store.applications().unwrap()[0].draft.applied_on;
+        let then = days_ago(25).to_zoned_datetime(TimeZone::system()).date();
+        assert_eq!(sent, Some(then));
+        assert_eq!(
+            store
+                .overview(today())
+                .unwrap()
+                .weeks
+                .last()
+                .unwrap()
+                .applied,
+            0
+        );
+    }
+}
+
+#[test]
+fn a_very_short_company_name_does_not_claim_the_mail_of_others() {
+    // The ids, in the order of adding them below.
+    let id = |company: &str| Some(if company == "On" { 1 } else { 2 });
+    let about = |from: &str, address: &str, subject: &str| {
+        let mut store = Store::in_memory().unwrap();
+        for company in ["On", "Acme"] {
+            let sent = draft(company, "Nurse", Stage::Applied);
+            store.add_application(&sent, days_ago(3)).unwrap();
+        }
+        let message = Reply {
+            from_name: from.into(),
+            from_address: address.into(),
+            ..mail("x", subject, Signal::Rejection)
+        };
+        store.queue_replies(&[message], days_ago(1)).unwrap();
+        store.suggestions().unwrap()[0].application_id
+    };
+    for subject in [
+        "Update on your application",
+        "Update on your application to Acme",
+    ] {
+        assert_eq!(
+            about("Jane Doe", "jobs@acme.com", subject),
+            id("Acme"),
+            "{subject}"
+        );
+    }
+    assert_eq!(about("Jane Doe", "jobs@on.com", "News"), id("On"));
+}

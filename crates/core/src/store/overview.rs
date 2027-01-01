@@ -232,17 +232,18 @@ impl Store {
     }
 
     fn tracks(&self) -> Result<Vec<Track>> {
-        let mut changes: HashMap<i64, Vec<(Stage, Date)>> = HashMap::new();
+        let heard = self.last_heard()?;
+        let mut changes: HashMap<i64, Vec<Change>> = HashMap::new();
         let mut statement = self
             .connection
-            .prepare("SELECT application_id, to_stage, at FROM history ORDER BY id")?;
+            .prepare("SELECT application_id, to_stage, at, by_email FROM history ORDER BY id")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let at = local_day(row.get::<_, At>(2)?.0);
-            changes
-                .entry(row.get(0)?)
-                .or_default()
-                .push((row.get::<_, Code<_>>(1)?.0, at));
+            changes.entry(row.get(0)?).or_default().push(Change {
+                to: row.get::<_, Code<_>>(1)?.0,
+                on: local_day(row.get::<_, At>(2)?.0),
+                by_email: row.get(3)?,
+            });
         }
         let unknown: HashSet<i64> = self
             .connection
@@ -254,37 +255,50 @@ impl Store {
             .map(|application| {
                 let changes = changes.remove(&application.id).unwrap_or_default();
                 let is_unknown = unknown.contains(&application.id);
-                track(application, &changes, is_unknown)
+                let heard = heard.get(&application.id).copied();
+                track(application, &changes, heard, is_unknown)
             })
             .collect())
     }
 }
 
-fn track(application: Application, changes: &[(Stage, Date)], is_unknown: bool) -> Track {
+/// A change of stage.
+struct Change {
+    to: Stage,
+    on: Date,
+    by_email: bool,
+}
+
+fn track(
+    application: Application,
+    changes: &[Change],
+    heard: Option<Date>,
+    is_unknown: bool,
+) -> Track {
     let draft = &application.draft;
     let withdrawn_after_sending = draft.stage == Stage::Withdrawn && draft.applied_on.is_some();
     let furthest = changes
         .iter()
-        .map(|(stage, _)| least_reached(*stage))
+        .map(|change| least_reached(change.to))
         .chain(withdrawn_after_sending.then_some(Stage::Applied))
         .max_by_key(|stage| *stage as u8)
         .unwrap_or(Stage::Saved);
     let sent_on = (furthest != Stage::Saved)
         .then(|| {
             application.draft.applied_on.or_else(|| {
-                changes
-                    .iter()
-                    .find(|(stage, _)| least_reached(*stage) != Stage::Saved)
-                    .map(|(_, on)| *on)
+                let sent = |change: &&Change| least_reached(change.to) != Stage::Saved;
+                changes.iter().find(sent).map(|change| change.on)
             })
         })
         .flatten();
-    // The first entry only says when it was typed in, which can be long after
-    // it was sent.
-    let last_news = match changes {
-        [_, .., (_, on)] => *on,
-        _ => sent_on.unwrap_or_else(|| local_day(application.created_at)),
-    };
+    // The first entry only says when it was typed in, which can be long after it
+    // was sent. A change by email happened when the email came, which `heard` has.
+    let moved = changes.iter().skip(1).filter(|change| !change.by_email);
+    let last_news = moved
+        .map(|change| change.on)
+        .chain(heard)
+        .max()
+        .unwrap_or_else(|| sent_on.unwrap_or_else(|| local_day(application.created_at)));
     Track {
         application,
         furthest,

@@ -1053,3 +1053,64 @@ fn long_or_odd_text_is_handled() {
     assert_eq!(classify("Hello", &long), Other);
     assert_eq!(classify("\u{1f600}", "\u{1f600}. \u{2019}! ?"), Other);
 }
+
+#[test]
+fn what_is_offered_decides_and_not_the_words_around_it() {
+    check(&[
+        (
+            Signal::Offer,
+            "Your application",
+            "We are delighted to offer you the position following your interview on Monday.",
+        ),
+        (
+            Signal::Offer,
+            "Your application",
+            "We are pleased to offer you the role, and our HR team will call you on Monday.",
+        ),
+        (
+            Signal::Offer,
+            "Your application",
+            "We are pleased to offer you the job after your trial shift.",
+        ),
+        (
+            Signal::Offer,
+            "Your application",
+            "We are delighted to offer you the nursing position following your interview.",
+        ),
+        (
+            Signal::Offer,
+            "Your application",
+            "We would like to offer you a full-time position with free parking.",
+        ),
+        (
+            Signal::Offer,
+            "Your application",
+            "We are delighted to offer you employment, subject to a medical assessment.",
+        ),
+        (
+            Signal::Offer,
+            "Your application",
+            "You have been successful in your application for the Staff Nurse role following your interview.",
+        ),
+        (
+            Signal::Interview,
+            "Your application",
+            "We are pleased to offer you a job interview next week.",
+        ),
+        (
+            Signal::Interview,
+            "Your application",
+            "You have been successful in your application for the Nurse role and we would like to invite you to an interview.",
+        ),
+        (
+            Signal::Other,
+            "Hello",
+            "We would like to offer you a place at our open day.",
+        ),
+        (
+            Signal::Other,
+            "Hello",
+            "We are pleased to offer you free job coaching for the role.",
+        ),
+    ]);
+}
