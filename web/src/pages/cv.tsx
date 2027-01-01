@@ -107,7 +107,7 @@ function Workspace({ info, all }: { info: CvInfo; all: CvInfo[] }) {
   const hasJob = job !== null;
 
   return (
-    <div className="grid items-start gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)]">
+    <div className="grid grid-cols-1 items-start gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)]">
       <div className="space-y-6">
         {all.length > 1 && <CvPicker info={info} all={all} />}
         <JobPicker comparison={comparison} onChange={setComparison} />
@@ -652,7 +652,7 @@ function Meter({ share, className = "h-1.5" }: { share: number; className?: stri
 function Score({ review }: { review: CvReview }) {
   return (
     <section aria-label={m.cv.scoreTitle} className="rounded-card border bg-card">
-      <div className="grid sm:grid-cols-[auto_1fr]">
+      <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr]">
         <div className="flex flex-col justify-center border-b p-6 sm:border-r sm:border-b-0 sm:px-10">
           <p className="label-mono">{m.cv.scoreTitle}</p>
           <p className="mt-1 font-mono text-6xl font-bold tracking-tighter">
@@ -721,7 +721,7 @@ function Keywords({ review }: { review: CvReview }) {
       {review.job && (
         <p className="text-sm leading-relaxed text-muted-foreground">{review.job.advice}</p>
       )}
-      <div className="grid gap-6 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
         {groups.map((group) => (
           <Section key={group.title} title={group.title} count={formatNumber(group.words.length)}>
             {group.words.length === 0 ? (

@@ -250,7 +250,7 @@ export function Advice({ advice, isOlder = false }: { advice: CvAdvice; isOlder?
             <h3 className="label-mono border-b px-5 py-3">
               {m.cv.editTitle(index + 1, advice.edits.length)}
             </h3>
-            <div className="grid sm:grid-cols-2 sm:divide-x">
+            <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x">
               <div className="p-5 max-sm:border-b">
                 <p className="mb-2 text-[0.8125rem] font-medium text-muted-foreground">
                   {isOlder ? m.cv.beforeOlder : m.cv.before}

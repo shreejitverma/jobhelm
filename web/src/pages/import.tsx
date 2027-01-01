@@ -253,7 +253,7 @@ function Columns({
           <li
             // biome-ignore lint/suspicious/noArrayIndexKey: the columns of one file never move
             key={index}
-            className="grid items-center gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_14rem]"
+            className="grid grid-cols-1 items-center gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_14rem]"
           >
             <div className="min-w-0">
               <p className="font-medium break-words">{column.name}</p>
@@ -299,7 +299,7 @@ function Stages({
         {preview.stage_words.map(({ word, count, stage }) => (
           <li
             key={word}
-            className="grid items-center gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_14rem]"
+            className="grid grid-cols-1 items-center gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_14rem]"
           >
             <p className="min-w-0 break-words">
               <span className="font-medium">{word}</span>{" "}

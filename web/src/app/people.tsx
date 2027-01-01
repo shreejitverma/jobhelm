@@ -412,7 +412,7 @@ export function PersonDialog({
             required
             onChange={(event) => set({ name: event.target.value })}
           />
-          <div className="grid gap-5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <TextField
               label={m.people.company}
               optional

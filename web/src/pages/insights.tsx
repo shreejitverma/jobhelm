@@ -26,7 +26,7 @@ export function InsightsPage() {
               {data.rates.left_out > 0 && (
                 <Note tone="info">{m.insights.leftOut(data.rates.left_out)}</Note>
               )}
-              <div className="grid items-start gap-6 lg:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
                 <Funnel funnel={data.funnel} />
                 <Weekly weeks={data.weeks} />
               </div>

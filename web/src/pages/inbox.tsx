@@ -337,7 +337,7 @@ export function SuggestionCard({
       </div>
       <div className="border-t px-5 py-4 sm:px-6">
         <p className="label-mono mb-1.5">{m.inbox.suggestion}</p>
-        <p className="flex items-start gap-2 font-medium">
+        <p className="flex items-start gap-2 font-medium wrap-anywhere">
           {moves && <Icon name="move" className="mt-1 size-4 text-accent" />}
           {change}
         </p>
@@ -406,7 +406,7 @@ export function SuggestionCard({
               else setChoiceError(m.inbox.applicationRequired);
             }}
           >
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <SelectField
                 label={m.inbox.applicationField}
                 value={chosenId ?? ""}

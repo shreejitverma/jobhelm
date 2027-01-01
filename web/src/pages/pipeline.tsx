@@ -154,7 +154,9 @@ function Board({ applications, showClosed }: { applications: Application[]; show
   return (
     <div ref={board}>
       <p className="mb-4 hidden text-sm text-muted-foreground nav:block">{m.pipeline.dragHint}</p>
-      <div className="grid gap-4 nav:grid-cols-5 nav:gap-3">{OPEN_STAGES.map(column)}</div>
+      <div className="grid grid-cols-1 gap-4 nav:grid-cols-5 nav:gap-3">
+        {OPEN_STAGES.map(column)}
+      </div>
       {showClosed && (
         <div className="mt-4 grid gap-4 nav:mt-6 nav:grid-cols-3 nav:gap-3">
           {CLOSED_STAGES.map(column)}

@@ -198,7 +198,7 @@ export function JobsPage() {
                   {page.unclear > 0 && m.jobs.alsoUnclear(page.unclear)}
                 </p>
               )}
-              <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
                 <div className={beside}>{list}</div>
                 {selectedId === null && (
                   <p className="sticky top-24 hidden rounded-card border border-dashed border-control/60 px-6 py-24 text-center text-sm text-muted-foreground lg:block">

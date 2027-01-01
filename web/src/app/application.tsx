@@ -137,7 +137,7 @@ function Fields({
   return (
     // Nothing can be typed while it is being saved, since the form closes after that.
     <fieldset disabled={busy} className="min-w-0 space-y-5">
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <TextField
           label={m.application.company}
           name="company"
@@ -190,7 +190,7 @@ function Fields({
         hint={m.application.urlHint}
         onChange={(event) => set({ url: event.target.value })}
       />
-      <div className="grid gap-5 sm:grid-cols-[1fr_auto]">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-[1fr_auto]">
         <TextField
           label={m.application.nextAction}
           name="next_action"
@@ -242,7 +242,7 @@ function More({
         {m.application.more}
       </summary>
       <div className="mt-4 space-y-5">
-        <div className="grid gap-5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <SelectField
             label={m.application.foundThrough}
             value={draft.found_through ?? ""}

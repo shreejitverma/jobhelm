@@ -200,7 +200,7 @@ export function ConnectMail() {
         </Note>
       )}
       {/* The address stays where it is, because typing it is what can rule the rest out. */}
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <TextField
           label={m.mail.address}
           type="email"
@@ -231,7 +231,7 @@ export function ConnectMail() {
         <fieldset>
           <legend className="text-sm font-medium">{m.mail.advanced}</legend>
           <p className="mt-1 mb-3 text-[0.8125rem] text-muted-foreground">{m.mail.advancedHint}</p>
-          <div className="grid gap-5 sm:grid-cols-[1fr_8rem]">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-[1fr_8rem]">
             <TextField
               label={m.mail.host}
               optional

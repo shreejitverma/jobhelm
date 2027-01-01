@@ -305,7 +305,7 @@ function Found({ name, boards }: { name: string; boards: BoardStatus[] }) {
             </p>
           )
         ) : (
-          <ul aria-label={m.boards.found} className="grid gap-3 sm:grid-cols-2">
+          <ul aria-label={m.boards.found} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {entries.map((entry) => (
               <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
             ))}
@@ -346,7 +346,7 @@ function StarterList({ entries, watched }: { entries: StarterBoard[]; watched: B
           ))}
         </SelectField>
       </div>
-      <ul aria-label={m.boards.catalogTitle} className="grid gap-3 sm:grid-cols-2">
+      <ul aria-label={m.boards.catalogTitle} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {shown.map((entry) => (
           <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
         ))}
