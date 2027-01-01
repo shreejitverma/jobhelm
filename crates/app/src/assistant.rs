@@ -1,0 +1,273 @@
+//! Optional help from an AI provider the user connected.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+use crate::{
+    App, Kind, Problem,
+    cv::{self, JobChoice},
+    secrets::Secret,
+    services::{AiConnection, AiProvider},
+};
+
+/// The setting, and the name of the key in the password store.
+const AI: &str = "ai";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Settings {
+    provider: AiProvider,
+    model: String,
+    base_url: Option<String>,
+    /// Kept here so that showing the status never opens the password store.
+    has_key: bool,
+}
+
+/// The AI connection, without its key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct AiStatus {
+    /// True when AI help can be used.
+    pub connected: bool,
+    /// The kind of provider.
+    pub provider: Option<AiProvider>,
+    /// The model's name.
+    pub model: Option<String>,
+    /// Where it runs, when the user chose that.
+    pub base_url: Option<String>,
+    /// True when a key is saved. The key itself is never shown.
+    pub has_key: bool,
+}
+
+/// A change to the AI connection.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct AiUpdate {
+    /// The kind of provider, or `null` to disconnect and forget the key.
+    // Leaving it out is an error: a request cut short must not disconnect.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub provider: Option<AiProvider>,
+    /// The model's name.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    /// Where it runs. Needed for `open_ai_compatible`.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub base_url: Option<String>,
+    /// A new key. Leave it out to keep the saved one, as long as the provider
+    /// and its address stay the same. An empty one removes it.
+    #[serde(default)]
+    #[ts(optional, type = "string | null")]
+    pub key: Option<Secret>,
+}
+
+/// What to write, and for which job.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct AiRequest {
+    /// The job it is for.
+    #[serde(flatten)]
+    pub job: JobChoice,
+    /// What the user wants in a cover letter.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub notes: Option<String>,
+    /// The question to answer.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub question: Option<String>,
+}
+
+/// A draft for the user to check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct AiText {
+    /// The draft.
+    pub text: String,
+}
+
+/// The AI connection, without its key.
+pub async fn status(app: &App) -> Result<AiStatus, Problem> {
+    let settings = app.with_store(|store| store.get::<Settings>(AI)).await?;
+    Ok(
+        settings.map_or_else(AiStatus::default, |settings| AiStatus {
+            connected: true,
+            provider: Some(settings.provider),
+            model: Some(settings.model),
+            base_url: settings.base_url,
+            has_key: settings.has_key,
+        }),
+    )
+}
+
+/// Connects an AI provider, changes it, or disconnects it.
+pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
+    let before = app.with_store(|store| store.get::<Settings>(AI)).await?;
+    let Some(provider) = update.provider else {
+        replace(app, None, KeyChange::Forget).await?;
+        return status(app).await;
+    };
+    let model = update.model.unwrap_or_default().trim().to_owned();
+    if model.is_empty() {
+        return Err(Problem::invalid("Enter the name of the AI model."));
+    }
+    let base_url = checked_url(provider, update.base_url.as_deref())?;
+    // A saved key only ever goes to the address it was entered for.
+    let same_place = before
+        .as_ref()
+        .is_some_and(|before| before.provider == provider && before.base_url == base_url);
+    let kept_key = same_place && before.is_some_and(|before| before.has_key);
+    let key = match update.key {
+        Some(key) if key.is_blank() => KeyChange::Forget,
+        Some(key) => KeyChange::Save(key),
+        None if kept_key => KeyChange::Keep,
+        None => KeyChange::Forget,
+    };
+    let has_key = !matches!(key, KeyChange::Forget);
+    if provider == AiProvider::Anthropic && !has_key {
+        return Err(Problem::invalid("Enter your Anthropic API key."));
+    }
+    let settings = Settings {
+        provider,
+        model,
+        base_url,
+        has_key,
+    };
+    replace(app, Some(settings), key).await?;
+    status(app).await
+}
+
+enum KeyChange {
+    Save(Secret),
+    Keep,
+    Forget,
+}
+
+/// Disconnects first and connects last. If it stops halfway, no key is left
+/// next to an address it does not belong to.
+async fn replace(app: &App, settings: Option<Settings>, key: KeyChange) -> Result<(), Problem> {
+    app.with_store(|store| store.remove(AI)).await?;
+    app.with_secrets(move |secrets| match key {
+        KeyChange::Save(key) => secrets.set(AI, &key),
+        KeyChange::Keep => Ok(()),
+        KeyChange::Forget => secrets.delete(AI),
+    })
+    .await?;
+    if let Some(settings) = settings {
+        app.with_store(move |store| store.put(AI, &settings))
+            .await?;
+    }
+    Ok(())
+}
+
+/// The provider's address. A key must not cross a network in the clear, so
+/// plain http is only for this computer.
+fn checked_url(provider: AiProvider, url: Option<&str>) -> Result<Option<String>, Problem> {
+    let url = url.map_or_default(str::trim).trim_end_matches('/');
+    match provider {
+        AiProvider::Anthropic => return Ok(None),
+        AiProvider::OpenAiCompatible if url.is_empty() => {
+            return Err(Problem::invalid(
+                "Enter the address of the AI service, such as http://localhost:11434/v1.",
+            ));
+        }
+        AiProvider::OpenAiCompatible => {}
+    }
+    let parsed: Option<axum::http::Uri> = url.parse().ok();
+    let allowed = parsed.is_some_and(|parsed| {
+        let host = parsed.host().unwrap_or_default();
+        let user_info = parsed
+            .authority()
+            .is_some_and(|authority| authority.as_str().contains('@'));
+        let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+        !host.is_empty()
+            && !user_info
+            && match parsed.scheme_str() {
+                Some("https") => true,
+                Some("http") => local,
+                _ => false,
+            }
+    });
+    if !allowed {
+        return Err(Problem::invalid(
+            "The address must start with https://. Only a service on this computer can use \
+             http://.",
+        ));
+    }
+    Ok(Some(url.to_owned()))
+}
+
+/// Suggests better wording for the saved CV: `CvAdvice`.
+pub async fn improve_cv(app: &App, request: AiRequest) -> Result<Value, Problem> {
+    let task = Task::prepare(app, request.job).await?;
+    let advice = app.services().improve_cv(&task.ai, &task.cv, &task.job);
+    Ok(advice.await?)
+}
+
+/// Drafts a cover letter.
+pub async fn cover_letter(app: &App, request: AiRequest) -> Result<AiText, Problem> {
+    let task = Task::prepare(app, request.job).await?;
+    let notes = request.notes.unwrap_or_default();
+    let text = app
+        .services()
+        .cover_letter(&task.ai, &task.cv, &task.job, notes.trim())
+        .await?;
+    Ok(AiText { text })
+}
+
+/// Drafts an answer to a question on an application form.
+pub async fn answer(app: &App, request: AiRequest) -> Result<AiText, Problem> {
+    let question = request.question.unwrap_or_default().trim().to_owned();
+    if question.is_empty() {
+        return Err(Problem::invalid("Enter the question to answer."));
+    }
+    let task = Task::prepare(app, request.job).await?;
+    let text = app
+        .services()
+        .answer(&task.ai, &task.cv, &task.job, &question)
+        .await?;
+    Ok(AiText { text })
+}
+
+/// What every request to the provider needs.
+struct Task {
+    ai: AiConnection,
+    cv: String,
+    job: String,
+}
+
+impl Task {
+    async fn prepare(app: &App, choice: JobChoice) -> Result<Self, Problem> {
+        let ai = connection(app).await?;
+        let cv = cv::text(app).await?;
+        let job = cv::job_text(app, choice)
+            .await?
+            .ok_or_else(|| Problem::invalid("Choose a job, or paste its description."))?;
+        Ok(Self { ai, cv, job })
+    }
+}
+
+async fn connection(app: &App) -> Result<AiConnection, Problem> {
+    let settings = app
+        .with_store(|store| store.get::<Settings>(AI))
+        .await?
+        .ok_or_else(|| Problem::new(Kind::Conflict, "Connect an AI provider in Settings first."))?;
+    let key = if settings.has_key {
+        let key = app.with_secrets(|secrets| secrets.get(AI)).await?;
+        Some(key.ok_or_else(|| {
+            Problem::new(
+                Kind::Conflict,
+                "The AI key is missing. Enter it again in Settings.",
+            )
+        })?)
+    } else {
+        None
+    };
+    Ok(AiConnection {
+        provider: settings.provider,
+        model: settings.model,
+        base_url: settings.base_url,
+        key,
+    })
+}

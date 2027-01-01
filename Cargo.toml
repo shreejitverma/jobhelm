@@ -20,7 +20,22 @@ jiff = { version = "1.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-ts-rs = "12"
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+tempfile = "3"
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
+clap = { version = "4", features = ["derive", "env"] }
+csv = "1"
+directories = "6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+keyring = "4.2"
+mime_guess = "2"
+open = "5"
+rust-embed = "8"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

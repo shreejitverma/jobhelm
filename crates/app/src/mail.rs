@@ -1,0 +1,324 @@
+//! The user's mailboxes, and looking for employers' replies in them.
+
+use std::collections::HashMap;
+
+use jiff::Timestamp;
+use jobhelm_core::{Store, StoreError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+use crate::{
+    App, Kind, Problem,
+    secrets::Secret,
+    services::{FolderRead, MailAccount},
+};
+
+/// An account, under its address.
+const ACCOUNT: &str = "mail_account:";
+/// How the last check of an account went, under its address.
+const LOG: &str = "mail_sync:";
+/// Where to continue in each folder, under the account's address.
+const CHECKPOINTS: &str = "mail_checkpoints:";
+
+/// The standard port for IMAP over TLS.
+const IMAPS: u16 = 993;
+
+fn secret_name(address: &str) -> String {
+    format!("mail:{address}")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Log {
+    last_sync: Option<Timestamp>,
+    failures: Vec<MailFailure>,
+}
+
+/// The mailboxes and how checking them goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct MailStatus {
+    /// Each mailbox, without its password.
+    pub accounts: Vec<MailAccountStatus>,
+    /// When any mailbox was last read.
+    #[ts(type = "string | null")]
+    pub last_sync: Option<Timestamp>,
+    /// What could not be read the last time.
+    pub failures: Vec<MailFailure>,
+}
+
+/// A mailbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct MailAccountStatus {
+    /// Its address.
+    pub address: String,
+    /// Its server.
+    pub host: String,
+    /// The server's port.
+    pub port: u16,
+    /// When it was last read.
+    #[ts(type = "string | null")]
+    pub last_sync: Option<Timestamp>,
+}
+
+/// A mailbox or folder that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct MailFailure {
+    /// The mailbox.
+    pub address: String,
+    /// The folder, or nothing when it was the whole mailbox.
+    pub folder: Option<String>,
+    /// What went wrong.
+    pub error: String,
+}
+
+/// A mailbox to add.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct NewMailAccount {
+    /// Its address.
+    pub address: String,
+    /// Its server, when it is not a well-known one.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub host: Option<String>,
+    /// The server's port, when it is not 993.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub port: Option<u16>,
+    /// The password, or an app password.
+    #[ts(type = "string")]
+    pub password: Secret,
+}
+
+/// The mailboxes and how checking them goes.
+pub async fn status(app: &App) -> Result<MailStatus, Problem> {
+    app.with_store(|store| read_status(store)).await
+}
+
+/// Adds a mailbox once its password is known to work, or changes one.
+pub async fn add_account(app: &App, new: NewMailAccount) -> Result<MailStatus, Problem> {
+    let account = checked(app, &new)?;
+    if new.password.is_blank() {
+        return Err(Problem::invalid("Enter the password."));
+    }
+    let _turn = take_turn(app)?;
+    app.services()
+        .test_login(&account, &new.password)
+        .await
+        .map_err(|error| Problem::invalid(error.0))?;
+    let name = secret_name(&account.address);
+    app.with_secrets(move |secrets| secrets.set(&name, &new.password))
+        .await?;
+    app.with_store(move |store| {
+        let address = &account.address;
+        let setting = format!("{ACCOUNT}{address}");
+        let before: Option<MailAccount> = store.get(&setting)?;
+        if before.is_some_and(|before| before.host != account.host) {
+            // The places in one server's folders mean nothing on another.
+            store.remove(&format!("{CHECKPOINTS}{address}"))?;
+        }
+        store.remove(&format!("{LOG}{address}"))?;
+        store.put(&setting, &account)?;
+        read_status(store)
+    })
+    .await
+}
+
+/// Removes a mailbox and its password. Messages found in it stay.
+pub async fn remove_account(app: &App, address: String) -> Result<(), Problem> {
+    let _turn = take_turn(app)?;
+    let setting = format!("{ACCOUNT}{address}");
+    let known = app
+        .with_store(move |store| store.get::<MailAccount>(&setting))
+        .await?;
+    if known.is_none() {
+        return Err(StoreError::NotFound("mail account").into());
+    }
+    // The password goes first: if that fails, the account is still there to
+    // try again with.
+    let name = secret_name(&address);
+    app.with_secrets(move |secrets| secrets.delete(&name))
+        .await?;
+    app.with_store(move |store| {
+        for prefix in [CHECKPOINTS, LOG, ACCOUNT] {
+            store.remove(&format!("{prefix}{address}"))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Looks for new replies in every mailbox, and returns how many there were. A
+/// mailbox that cannot be read is in the status and does not stop the others.
+pub async fn sync(app: &App) -> Result<usize, Problem> {
+    let _turn = take_turn(app)?;
+    let (accounts, companies) = app
+        .with_store(|store| {
+            let accounts = store.list::<MailAccount>(ACCOUNT)?;
+            let mut companies: Vec<String> = store
+                .applications()?
+                .into_iter()
+                .map(|application| application.draft.company)
+                .collect();
+            companies.sort();
+            companies.dedup();
+            Ok((accounts, companies))
+        })
+        .await?;
+    if accounts.is_empty() {
+        return Err(Problem::invalid("Add a mail account first."));
+    }
+    let mut added = 0;
+    for (_, account) in accounts {
+        let address = account.address.clone();
+        // In a task of its own, a crash while reading one mailbox is reported
+        // and does not stop the others.
+        let read = tokio::spawn(read_account(app.clone(), account, companies.clone()))
+            .await
+            .unwrap_or_else(|_| Err("JobHelm stopped while reading this mailbox.".into()));
+        added += app
+            .with_store(move |store| save_read(store, &address, read))
+            .await?;
+    }
+    Ok(added)
+}
+
+async fn read_account(
+    app: App,
+    account: MailAccount,
+    companies: Vec<String>,
+) -> Result<Vec<FolderRead>, String> {
+    let name = secret_name(&account.address);
+    let password = app
+        .with_secrets(move |secrets| secrets.get(&name))
+        .await
+        .map_err(|problem| problem.message)?
+        .ok_or("Its password is missing. Add the account again.")?;
+    let setting = format!("{CHECKPOINTS}{}", account.address);
+    let checkpoints = app
+        .with_store(move |store| store.get::<HashMap<String, Value>>(&setting))
+        .await
+        .map_err(|problem| problem.message)?
+        .unwrap_or_default();
+    app.services()
+        .read_mail(&account, &password, &checkpoints, &companies)
+        .await
+        .map_err(|error| error.0)
+}
+
+/// Stores the messages first and the checkpoints after them: stopping in
+/// between means reading some messages again, never missing one.
+fn save_read(
+    store: &mut Store,
+    address: &str,
+    read: Result<Vec<FolderRead>, String>,
+) -> Result<usize, StoreError> {
+    let now = Timestamp::now();
+    let log_key = format!("{LOG}{address}");
+    let failure = |folder: Option<String>, error: String| MailFailure {
+        address: address.to_owned(),
+        folder,
+        error,
+    };
+    let folders = match read {
+        Ok(folders) => folders,
+        Err(error) => {
+            let before: Log = store.get(&log_key)?.unwrap_or_default();
+            let failures = vec![failure(None, error)];
+            store.put(&log_key, &Log { failures, ..before })?;
+            return Ok(0);
+        }
+    };
+    let mut added = 0;
+    let mut failures = Vec::new();
+    let mut reached = HashMap::new();
+    for folder in folders {
+        added += store.queue_replies(&folder.replies, now)?;
+        if let Some(checkpoint) = folder.checkpoint {
+            reached.insert(folder.folder.clone(), checkpoint);
+        }
+        failures.extend(
+            folder
+                .error
+                .map(|error| failure(Some(folder.folder), error)),
+        );
+    }
+    let setting = format!("{CHECKPOINTS}{address}");
+    let mut checkpoints: HashMap<String, Value> = store.get(&setting)?.unwrap_or_default();
+    checkpoints.extend(reached);
+    store.put(&setting, &checkpoints)?;
+    store.put(
+        &log_key,
+        &Log {
+            last_sync: Some(now),
+            failures,
+        },
+    )?;
+    Ok(added)
+}
+
+fn take_turn(app: &App) -> Result<tokio::sync::MutexGuard<'_, ()>, Problem> {
+    app.mail_turn().try_lock().map_err(|_| {
+        Problem::new(
+            Kind::Conflict,
+            "JobHelm is already checking mail. Try again in a moment.",
+        )
+    })
+}
+
+fn checked(app: &App, new: &NewMailAccount) -> Result<MailAccount, Problem> {
+    let address = new.address.trim();
+    let complete = address
+        .split_once('@')
+        .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty());
+    if !complete || address.contains(|c: char| c.is_whitespace() || c.is_control() || c == ':') {
+        return Err(Problem::invalid(
+            "That does not look like an email address. Check it and try again.",
+        ));
+    }
+    let given = new.host.as_deref().map_or_default(str::trim);
+    let host = if given.is_empty() {
+        app.services().guess_mail_host(address).ok_or_else(|| {
+            Problem::invalid(
+                "JobHelm does not know the mail server for this address. Enter it by hand. Your \
+                 mail provider's help pages list it as the IMAP server.",
+            )
+        })?
+    } else {
+        given.to_owned()
+    };
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-');
+    if !host.chars().all(plain) {
+        return Err(Problem::invalid(
+            "Enter only the name of the mail server, such as imap.example.com.",
+        ));
+    }
+    Ok(MailAccount {
+        address: address.to_owned(),
+        host,
+        port: new.port.unwrap_or(IMAPS),
+    })
+}
+
+fn read_status(store: &Store) -> Result<MailStatus, StoreError> {
+    let mut status = MailStatus {
+        accounts: Vec::new(),
+        last_sync: None,
+        failures: Vec::new(),
+    };
+    for (address, account) in store.list::<MailAccount>(ACCOUNT)? {
+        let log: Log = store.get(&format!("{LOG}{address}"))?.unwrap_or_default();
+        status.accounts.push(MailAccountStatus {
+            address,
+            host: account.host,
+            port: account.port,
+            last_sync: log.last_sync,
+        });
+        status.last_sync = status.last_sync.max(log.last_sync);
+        status.failures.extend(log.failures);
+    }
+    Ok(status)
+}

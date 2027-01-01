@@ -57,12 +57,20 @@ fn decide(&mut self, suggestion_id: i64, decision: Decision, now: Timestamp) -> 
 // Settings, boards to watch, mail checkpoints, and the saved CV text, as typed JSON values by key.
 fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>>;
 fn put<T: Serialize>(&mut self, key: &str, value: &T) -> Result<()>;
+fn remove(&mut self, key: &str) -> Result<()>;
+fn list<T: DeserializeOwned>(&self, prefix: &str) -> Result<Vec<(String, T)>>; // one key per board or account, so two running copies never overwrite each other
+fn job_by_url(&self, url: &str) -> Result<Option<Job>>;
+fn open_jobs(&self) -> Result<HashMap<String, u32>>;     // by board key
+fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
 ```
 
 Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
 Shared mail domains (applicant-tracking systems, free mail) never identify a company.
 When two applications match equally, leave `application_id` empty and let the user choose.
 Never propose moving an application backwards, or out of a closed stage.
+The match and the proposed stage are worked out when suggestions are read, so they always fit the applications as they are now.
+`decide` refuses such a move too, since an open page can show an old proposal; the user can still make it on the application itself.
+A job can have one application.
 
 ### sources
 
@@ -156,23 +164,30 @@ A warning names a number, date, name, qualification, tool, or skill that the CV 
 
 `jobhelm` with no arguments starts the server on `127.0.0.1:4627` and opens the browser.
 Commands: `refresh`, `mail sync`, `cv check FILE [--job URL_OR_FILE]`, `list`, `export`, `backup FILE`, `where`.
+Options: `--data-dir FOLDER` (or `JOBHELM_DATA_DIR`), `--port`, `--no-open`.
+If JobHelm already has the port, a second start only opens the browser.
 
 The server binds to loopback only.
 It rejects requests whose `Host` is not loopback, and any state-changing request without the header `X-JobHelm: 1` or with a foreign `Origin`.
 It sends a strict Content-Security-Policy.
+The policy allows no inline scripts or styles, so the web build must not produce any.
 Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.
+A saved AI key is dropped when the provider or its address changes, so it never goes to a place it was not entered for.
+
+The other crates sit behind the `Services` trait in `crates/app/src/services.rs`; `live.rs` is the only file that calls them.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
 | Route | Body or query | Returns |
 |---|---|---|
-| `GET /jobs` | `JobQuery` fields | `Page<Job>` |
+| `GET /health` | | `{ app: "jobhelm", version }` |
+| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error | `Page<Job>` |
 | `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |
 | `GET /boards` | | `BoardStatus[]` (key, company, last read, open jobs, error) |
-| `POST /boards` | `{ url, company? }` | `BoardStatus` |
+| `POST /boards` | `{ url, company? }`; `url` can also be a board key | `BoardStatus`, after a first read |
 | `DELETE /boards/{key}` | | 204 |
 | `GET /catalog` | | `CatalogEntry[]` |
-| `POST /refresh` | | 202; progress through `GET /refresh` |
+| `POST /refresh` | | 202 and `RefreshStatus`; progress through `GET /refresh` |
 | `GET /refresh` | | `RefreshStatus` (running, done, total, failures) |
 | `GET /applications` | | `Application[]` |
 | `POST /applications`, `PUT /applications/{id}` | `ApplicationDraft` | `Application` |
@@ -184,11 +199,11 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `DELETE /mail/accounts/{address}` | | 204 |
 | `POST /mail/sync` | | `MailStatus` |
 | `GET /suggestions` | | `Suggestion[]` |
-| `POST /suggestions/{id}` | `Decision` | 204 |
-| `GET /cv`, `PUT /cv` | file upload | `{ file_name, text }` |
+| `POST /suggestions/{id}` | `{ action: "approve", application_id, stage }` or `{ action: "dismiss" }` | 204 |
+| `GET /cv`, `PUT /cv` | `multipart/form-data` with one file, at most 10 MB | `{ file_name, text }`; `null` when there is no CV yet |
 | `POST /cv/review` | `{ job_id?, job_description? }` | `CvReview` |
-| `GET /ai`, `PUT /ai` | provider, model, base_url, key | `AiStatus` (never the key) |
-| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | see the `ai` contract | text or `CvAdvice` |
+| `GET /ai`, `PUT /ai` | provider (`null` disconnects), model, base_url, key (left out keeps the saved one) | `AiStatus` (never the key) |
+| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text }` for the others |
 | `GET /export` | | CSV of applications |
 
 ### web

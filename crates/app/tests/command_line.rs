@@ -1,0 +1,319 @@
+//! What the commands print and do.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a panic in a test helper is the failure report"
+)]
+
+mod common;
+
+use std::{
+    io::{self, Read, Write},
+    net::{Ipv4Addr, TcpListener},
+    path::Path,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use clap::Parser;
+use common::{FakeSecrets, FakeServices, PASSWORD, board_read, failed, posting, reply};
+use jiff::Timestamp;
+use jobhelm_app::{
+    Kind, Problem,
+    cli::{Cli, Parts, run},
+    secrets::{Secret, Secrets},
+    services::FolderRead,
+};
+use jobhelm_core::{ApplicationDraft, Signal, Stage, Store};
+use serde_json::json;
+
+struct Home {
+    folder: tempfile::TempDir,
+    services: Arc<FakeServices>,
+    secrets: Arc<FakeSecrets>,
+}
+
+impl Home {
+    fn new() -> Self {
+        Self {
+            folder: tempfile::tempdir().unwrap(),
+            services: Arc::default(),
+            secrets: Arc::default(),
+        }
+    }
+
+    fn data(&self) -> std::path::PathBuf {
+        self.folder.path().join("data")
+    }
+
+    fn file(&self, name: &str, content: &str) -> String {
+        let path = self.folder.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn store(&self) -> Store {
+        std::fs::create_dir_all(self.data()).unwrap();
+        Store::open(&self.data().join("jobhelm.db")).unwrap()
+    }
+
+    async fn run(&self, arguments: &[&str]) -> Result<(String, bool), Problem> {
+        self.run_with(arguments, |_| panic!("no command opens the browser"))
+            .await
+    }
+
+    /// The output, and whether the command reported success.
+    async fn run_with(
+        &self,
+        arguments: &[&str],
+        open_browser: fn(&str) -> io::Result<()>,
+    ) -> Result<(String, bool), Problem> {
+        let data = self.data();
+        let fixed = ["jobhelm", "--data-dir", data.to_str().unwrap()];
+        let cli = Cli::try_parse_from(fixed.iter().chain(arguments)).unwrap();
+        let parts = Parts {
+            services: self.services.clone(),
+            secrets: self.secrets.clone(),
+            assets: |_| None,
+            open_browser,
+        };
+        let mut out = Vec::new();
+        let code = run(cli, parts, &mut out).await?;
+        let good = format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS);
+        Ok((String::from_utf8(out).unwrap(), good))
+    }
+}
+
+fn draft(company: &str) -> ApplicationDraft {
+    ApplicationDraft {
+        job_id: None,
+        company: company.into(),
+        role: "Nurse".into(),
+        url: String::new(),
+        stage: Stage::Applied,
+        applied_on: None,
+        next_action: "Call back".into(),
+        next_action_on: Some("2026-06-12".parse().unwrap()),
+        notes: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn where_prints_the_path_and_creates_nothing() {
+    let home = Home::new();
+    let (out, _) = home.run(&["where"]).await.unwrap();
+    assert_eq!(Path::new(out.trim()), home.data().join("jobhelm.db"));
+    assert!(!home.data().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_data_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    home.run(&["list"]).await.unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home.data()), 0o700);
+    assert_eq!(mode(&home.data().join("jobhelm.db")), 0o600);
+}
+
+#[tokio::test]
+async fn list_and_export_show_applications_without_their_tricks() {
+    let home = Home::new();
+    let (out, _) = home.run(&["list"]).await.unwrap();
+    assert_eq!(out, "You have no applications yet.\n");
+
+    home.store()
+        .add_application(&draft("=Acme\u{1b}[2J"), Timestamp::now())
+        .unwrap();
+    let (out, _) = home.run(&["list"]).await.unwrap();
+    assert_eq!(
+        out,
+        "Applied     =Acme[2J, Nurse  Next: Call back (2026-06-12)\n"
+    );
+    let (out, _) = home.run(&["export"]).await.unwrap();
+    assert!(out.starts_with("Company,Role,Stage,"));
+    assert!(out.contains("\n'=Acme"));
+}
+
+#[tokio::test]
+async fn backup_makes_a_copy_and_never_overwrites() {
+    let home = Home::new();
+    home.store()
+        .add_application(&draft("Acme"), Timestamp::now())
+        .unwrap();
+    let copy = home.folder.path().join("copy.db");
+    let arguments = ["backup", copy.to_str().unwrap()];
+    let (out, _) = home.run(&arguments).await.unwrap();
+    assert!(out.contains("Saved a copy"));
+    assert_eq!(Store::open(&copy).unwrap().applications().unwrap().len(), 1);
+
+    let before = std::fs::read(&copy).unwrap();
+    let problem = home.run(&arguments).await.unwrap_err();
+    assert!(problem.message.contains("already a file"));
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+}
+
+#[tokio::test]
+async fn refresh_reports_what_it_found_and_what_failed() {
+    let home = Home::new();
+    let (out, good) = home.run(&["refresh"]).await.unwrap();
+    assert!(good && out.contains("no job boards yet"));
+
+    let mut store = home.store();
+    for key in ["greenhouse:acme", "greenhouse:globex"] {
+        store
+            .put(&format!("board:{key}"), &json!({ "company": null }))
+            .unwrap();
+    }
+    drop(store);
+    let boards = &home.services.boards;
+    boards.lock().unwrap().extend([
+        (
+            "greenhouse:acme".to_owned(),
+            Ok(board_read(&[posting("1", "Nurse")], true)),
+        ),
+        ("greenhouse:globex".to_owned(), failed("It did not answer.")),
+    ]);
+    let (out, good) = home.run(&["refresh"]).await.unwrap();
+    assert_eq!(
+        out,
+        "Read 2 boards. Found 1 new job.\nglobex: It did not answer.\n"
+    );
+    assert!(!good);
+}
+
+#[tokio::test]
+async fn mail_sync_reports_what_it_found() {
+    let home = Home::new();
+    let problem = home.run(&["mail", "sync"]).await.unwrap_err();
+    assert_eq!(problem.message, "Add a mail account first.");
+
+    let account = json!({ "address": "sam@mail.example", "host": "imap.x", "port": 993 });
+    home.store()
+        .put("mail_account:sam@mail.example", &account)
+        .unwrap();
+    home.secrets
+        .set("mail:sam@mail.example", &Secret::new(PASSWORD))
+        .unwrap();
+    *home.services.mail.lock().unwrap() = Ok(vec![FolderRead {
+        folder: "INBOX".into(),
+        replies: vec![reply("1", Signal::Offer)],
+        ..FolderRead::default()
+    }]);
+    let (out, good) = home.run(&["mail", "sync"]).await.unwrap();
+    assert!(good);
+    assert!(out.starts_with("Found 1 new message about"));
+}
+
+#[tokio::test]
+async fn cv_check_explains_itself() {
+    let home = Home::new();
+    let cv = home.file("cv.txt", "Sam, nurse");
+    let (out, _) = home.run(&["cv", "check", &cv]).await.unwrap();
+    assert_eq!(
+        out,
+        "Score: 72 out of 100\n\
+         This is JobHelm's own guide. Employers' systems differ.\n\
+         \n\
+         - There is no phone number.\n  \
+           Where: Contact details\n  \
+           What to do: Add one at the top.\n\
+         \n\
+         In your CV: Sam, nurse\n"
+    );
+    let problem = home.run(&["cv", "check", "missing.pdf"]).await.unwrap_err();
+    assert!(problem.message.contains("missing.pdf"));
+}
+
+#[tokio::test]
+async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
+    let home = Home::new();
+    let cv = home.file("cv.txt", "Sam, nurse");
+    let job = home.file("job.txt", "Night shifts");
+    let check = async |job: &str| home.run(&["cv", "check", &cv, "--job", job]).await;
+    let (out, _) = check(&job).await.unwrap();
+    assert!(out.contains("Not in your CV: Night shifts"));
+
+    // Two jobs that differ only at the end of the link, as on some boards.
+    let mut twins = [posting("1", "Nurse"), posting("2", "Cook")];
+    twins[0].url = "https://boards.example/acme?job=1".into();
+    twins[1].url = "https://boards.example/acme?job=2".into();
+    let only = posting("3", "Baker");
+    let [nurse, cook] = twins;
+    home.services.boards.lock().unwrap().insert(
+        "greenhouse:acme".into(),
+        Ok(board_read(&[nurse, cook, only], true)),
+    );
+    let found = check("https://boards.example/acme?job=2").await.unwrap().0;
+    assert!(found.contains("Work as a Cook."));
+    let found = check("https://boards.example/acme/3/?from=a-friend").await;
+    assert!(found.unwrap().0.contains("Work as a Baker."));
+
+    for unknown in [
+        "https://boards.example/acme?job=3",
+        "https://news.example/1",
+    ] {
+        let problem = check(unknown).await.unwrap_err();
+        assert!(problem.message.contains("could not find that job"));
+    }
+
+    // A job in the list is found without asking the board.
+    home.store()
+        .record_board(
+            "greenhouse:acme",
+            &[posting("7", "Driver")],
+            true,
+            Timestamp::now(),
+        )
+        .unwrap();
+    home.services.boards.lock().unwrap().clear();
+    let found = check("https://boards.example/acme/7").await.unwrap().0;
+    assert!(found.contains("Work as a Driver."));
+}
+
+/// Answers one request the way `answer` says, on a port of its own.
+fn neighbour(answer: &'static str) -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_second_copy_opens_the_first() {
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+    let port = neighbour("HTTP/1.1 200 OK\r\n\r\n{\"app\":\"jobhelm\",\"version\":\"0\"}");
+    let home = Home::new();
+    let (out, good) = home
+        .run_with(&["--port", &port.to_string()], |url| {
+            assert!(url.starts_with("http://127.0.0.1:"));
+            OPENED.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(good && out.contains("already running"));
+    assert_eq!(OPENED.load(Ordering::SeqCst), 1);
+    assert!(!home.data().exists(), "nothing was opened");
+}
+
+#[tokio::test]
+async fn another_program_on_the_port_is_named_as_the_problem() {
+    let port = neighbour("HTTP/1.1 200 OK\r\n\r\n<h1>Something else</h1>");
+    let problem = Home::new()
+        .run(&["--port", &port.to_string()])
+        .await
+        .unwrap_err();
+    assert_eq!(problem.kind, Kind::Conflict);
+    assert!(problem.message.contains("Another program is using port"));
+}
