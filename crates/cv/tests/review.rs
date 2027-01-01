@@ -812,6 +812,17 @@ fn length_advice_starts_where_the_guide_says() {
         }
     };
     assert!(!is_long(&pages(2)) && is_long(&pages(3)));
+    // The message names what is long.
+    let message = |cv: &CvText| {
+        let review = review(cv, None);
+        let long = review
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == "long");
+        long.unwrap().message
+    };
+    assert!(message(&pages(3)).contains("has 3 pages"));
+    assert!(message(&with_words(901, "4 years")).contains("about 901 words"));
 }
 
 #[test]

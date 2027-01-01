@@ -362,25 +362,13 @@ fn words(item: &Item, tokens: &[Token], left: &mut usize, slips: &mut Slips) {
     }
 }
 
-/// True inside a link, an address, a file name, or a word with digits.
+/// True inside a link, an address, or a file name. Digits, `&`, and inner dots are part of a
+/// word, so such words match nothing below.
 fn is_part_of_a_name(text: &str, token: &Token) -> bool {
-    let joins =
-        |c: char| matches!(c, '@' | '.' | '_' | '/' | '\\' | '#' | '+') || c.is_ascii_digit();
     let before = text[..token.start].chars().next_back();
-    let after = text[token.end..].chars();
-    let goes_on = {
-        let mut after = after;
-        after.next().is_some_and(|c| {
-            matches!(c, '@' | '_' | '/' | '\\')
-                || c.is_ascii_digit()
-                || (c == '.' && after.next().is_some_and(char::is_alphanumeric))
-        })
-    };
-    let word = &text[token.start..token.end];
-    before.is_some_and(joins)
-        || goes_on
-        || word.contains(['.', '&'])
-        || word.chars().any(|c| c.is_ascii_digit())
+    let next = text[token.end..].chars().next();
+    before.is_some_and(|c| matches!(c, '@' | '.' | '_' | '/' | '\\' | '#' | '+'))
+        || next.is_some_and(|c| matches!(c, '@' | '_' | '/' | '\\'))
 }
 
 /// Only plain words in running text. Names and places have capitals, and lists of skills are
