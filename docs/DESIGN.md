@@ -282,12 +282,15 @@ JobHelm never starts with the computer, and has no background service.
 
 The server binds to loopback only.
 It rejects requests whose `Host` is not loopback, and any state-changing request without the header `X-JobHelm: 1` or with a foreign `Origin`.
+It also rejects every request under `/api` that the browser says another site started (`Sec-Fetch-Site`), because opening a job can fetch its description and save it.
 A change of several steps runs to its end when the browser hangs up, so a reload never leaves it half done.
 It sends a strict Content-Security-Policy.
 The policy allows no inline scripts or styles, so the web build must not produce any.
 Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.
 A saved AI key is dropped when the provider or its address changes, so it never goes to a place it was not entered for.
 When the keychain refuses a change, the AI settings stay as they were.
+While the keychain is asked, they stay without their key, so stopping then never leaves a key with another address.
+When a mail account cannot be saved, its earlier password is put back.
 
 Every data folder has keychain entries of its own, named after its full path, so a test folder can never touch the real ones.
 A folder that is moved needs its passwords again.

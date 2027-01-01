@@ -211,7 +211,8 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
         tokio::time::sleep(LAST_REQUESTS).await;
         app.until_restored().await;
     };
-    // Every change is complete or not there at all, so stopping at once is safe.
+    // Every change is complete or not there at all, so stopping at once is safe. At
+    // worst, an AI key that was being changed has to be entered again.
     tokio::select! {
         result = serving => result.map_err(|error| internal("JobHelm had to stop", &error))?,
         () = give_up => {}
@@ -261,6 +262,13 @@ async fn perform(command: Command, app: &App, out: &mut dyn Write) -> Result<Exi
                 out,
                 &format!("Your data from before is in {}\n", done.previous),
             )?;
+            if done.reconnect_ai || !done.reconnect_mail.is_empty() {
+                print(
+                    out,
+                    "For your safety, a backup never brings back sign-ins. Connect your email and \
+                     AI help again in Settings.\n",
+                )?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         // Answered before anything was opened.

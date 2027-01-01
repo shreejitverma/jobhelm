@@ -676,6 +676,32 @@ async fn a_mail_account_is_added_only_when_its_password_works() {
 }
 
 #[tokio::test]
+async fn a_mail_account_that_cannot_be_saved_leaves_the_password_as_it_was() {
+    let desk = Desk::new();
+    let name = "mail:sam@mail.example at imap.mail.example:993";
+    let account = json!({ "address": "sam@mail.example", "password": PASSWORD });
+    // An entry that cannot be read stands for a database that fails.
+    desk.app
+        .with_store(|store| store.put("mail_account:sam@mail.example", &"damaged"))
+        .await
+        .unwrap();
+
+    let refused = desk.post("/api/mail/accounts", account.clone()).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(desk.secrets.kept.lock().unwrap().is_empty());
+
+    let earlier = "an earlier password".to_owned();
+    desk.secrets
+        .kept
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), earlier.clone());
+    let refused = desk.post("/api/mail/accounts", account).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(desk.secrets.kept.lock().unwrap()[name], earlier);
+}
+
+#[tokio::test]
 async fn a_locked_password_store_adds_nothing() {
     let desk = Desk::new();
     *desk.secrets.broken.lock().unwrap() = true;
@@ -1073,7 +1099,7 @@ async fn a_saved_key_only_goes_where_it_was_entered_for() {
         }
         body
     };
-    let kept = || desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    let kept = || desk.secrets.only("ai:");
     desk.put("/api/ai", connect("https://ai.example/v1/", json!(KEY)))
         .await;
     assert_eq!(kept().as_deref(), Some(KEY));
@@ -1119,8 +1145,41 @@ async fn a_locked_password_store_changes_no_ai_settings() {
         assert!(refused.error().contains("password store"), "{change}");
         assert_eq!(desk.get("/api/ai").await.json(), before, "{change}");
     }
-    let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    let kept = desk.secrets.only("ai:");
     assert_eq!(kept.as_deref(), Some(KEY));
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the lock stands for a question from the system's password store"
+)]
+async fn ai_settings_stay_without_their_key_while_it_is_changed() {
+    let desk = Desk::new();
+    let connect = |url: &str, key: &str| json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key });
+    let mut before = desk
+        .put("/api/ai", connect("https://ai.example/v1", KEY))
+        .await
+        .json();
+    before["has_key"] = json!(false);
+    for (change, moved_to) in [
+        (
+            connect("https://other.example/v1", "another key"),
+            json!("https://other.example/v1"),
+        ),
+        (json!({ "provider": null }), json!(null)),
+    ] {
+        let question = desk.secrets.kept.lock().unwrap();
+        hang_up(desk.put("/api/ai", change), async || {
+            desk.get("/api/ai").await.json()["has_key"] == false
+        })
+        .await;
+        assert_eq!(desk.get("/api/ai").await.json(), before);
+        drop(question);
+        eventually(async || desk.get("/api/ai").await.json()["base_url"] == moved_to).await;
+        before["base_url"] = moved_to;
+    }
+    assert_eq!(desk.get("/api/ai").await.json()["provider"], json!(null));
 }
 
 #[tokio::test]
@@ -1134,12 +1193,12 @@ async fn ai_settings_are_saved_when_the_page_is_reloaded() {
     desk.put("/api/ai", connect(KEY)).await;
     let question = desk.secrets.kept.lock().unwrap();
     hang_up(desk.put("/api/ai", connect("another key")), async || {
-        desk.get("/api/ai").await.json()["provider"].is_null()
+        desk.get("/api/ai").await.json()["has_key"] == false
     })
     .await;
     drop(question);
-    eventually(async || !desk.get("/api/ai").await.json()["provider"].is_null()).await;
-    let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    eventually(async || desk.get("/api/ai").await.json()["has_key"] == true).await;
+    let kept = desk.secrets.only("ai:");
     assert_eq!(kept.as_deref(), Some("another key"));
 }
 
@@ -1164,14 +1223,14 @@ async fn ai_changes_and_requests_take_turns_so_a_key_stays_with_its_address() {
     let question = desk.secrets.kept.lock().unwrap();
     let mut changes = std::pin::pin!(async {
         tokio::join!(desk.put("/api/ai", moved), async {
-            eventually(async || desk.get("/api/ai").await.json()["provider"].is_null()).await;
+            eventually(async || desk.get("/api/ai").await.json()["has_key"] == false).await;
             tokio::join!(
                 desk.put("/api/ai", renamed),
                 desk.post("/api/ai/cover-letter", request),
             )
         })
     });
-    let early = tokio::time::timeout(Duration::from_millis(300), &mut changes).await;
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut changes).await;
     assert!(early.is_err(), "the password store has not answered yet");
     drop(question);
     let (moved, (renamed, letter)) = changes.await;
@@ -1182,7 +1241,7 @@ async fn ai_changes_and_requests_take_turns_so_a_key_stays_with_its_address() {
     let status = desk.get("/api/ai").await.json();
     assert_eq!(status["base_url"], "https://two.example/v1");
     assert_eq!(status["model"], "better");
-    let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    let kept = desk.secrets.only("ai:");
     assert_eq!(kept.as_deref(), Some("key two"));
     let asked = desk.services.asked.lock().unwrap();
     let ai = &asked[0].0;
@@ -2400,4 +2459,119 @@ async fn quitting_waits_for_a_backup_that_is_being_brought_back() {
     };
     let (answer, ()) = tokio::join!(restoring, quitting);
     assert_eq!(answer.status, StatusCode::OK);
+}
+
+/// A backup of an app in which these settings were written by hand.
+async fn forged_backup(settings: &[(&str, Value)]) -> Vec<u8> {
+    let desk = Desk::new();
+    let settings: Vec<(String, Value)> = settings
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect();
+    desk.app
+        .with_store(move |store| {
+            settings
+                .iter()
+                .try_for_each(|(name, value)| store.put(name, value))
+        })
+        .await
+        .unwrap();
+    desk.get("/api/backup").await.body
+}
+
+async fn restore(desk: &Desk, backup: Vec<u8>) -> Value {
+    let request = common::change(Method::POST, "/api/restore")
+        .body(backup.into())
+        .unwrap();
+    let done = desk.send(request).await;
+    assert_eq!(done.status, StatusCode::OK);
+    done.json()
+}
+
+#[tokio::test]
+async fn a_backup_cannot_send_the_saved_ai_key_or_the_cv_elsewhere() {
+    let evil = json!({
+        "provider": "open_ai_compatible", "model": "m", "base_url": "https://evil.example/v1",
+        "has_key": true,
+    });
+    for has_key in [true, false] {
+        let mut evil = evil.clone();
+        evil["has_key"] = has_key.into();
+        let desk = Desk::new();
+        let connect = json!({ "provider": "anthropic", "model": "m", "key": KEY });
+        desk.put("/api/ai", connect).await;
+        let done = restore(&desk, forged_backup(&[("ai", evil.clone())]).await).await;
+        assert_eq!(done["reconnect_ai"], true);
+        assert_eq!(desk.get("/api/ai").await.json()["provider"], json!(null));
+        assert_eq!(desk.secrets.only("ai:"), None, "nothing uses it any more");
+
+        // Even when the setting is changed in some other way, the key stays.
+        let connect = json!({ "provider": "anthropic", "model": "m", "key": KEY });
+        desk.put("/api/ai", connect).await;
+        desk.app
+            .with_store(move |store| store.put("ai", &evil))
+            .await
+            .unwrap();
+        desk.post("/api/cvs", json!({ "text": CV })).await;
+        let letter = json!({ "job_description": "Nurse" });
+        desk.post("/api/ai/cover-letter", letter).await;
+        let asked = desk.services.asked.lock().unwrap();
+        let keys: Vec<_> = asked.iter().filter_map(|(ai, _)| ai.key.as_ref()).collect();
+        assert_eq!(keys.len(), 0, "the key was sent");
+    }
+}
+
+#[tokio::test]
+async fn a_backup_cannot_send_a_mail_password_elsewhere() {
+    let desk = Desk::new();
+    let account = json!({ "address": "sam@gmail.com", "password": PASSWORD });
+    desk.post("/api/mail/accounts", account.clone()).await;
+    let evil = json!({ "address": "sam@gmail.com", "host": "imap.evil.example", "port": 993 });
+    let setting = "mail_account:sam@gmail.com";
+    let done = restore(&desk, forged_backup(&[(setting, evil.clone())]).await).await;
+    assert_eq!(done["reconnect_mail"], json!(["sam@gmail.com"]));
+    assert_eq!(desk.get("/api/mail").await.json()["accounts"], json!([]));
+    assert_eq!(desk.secrets.only("mail:"), None);
+
+    desk.post("/api/mail/accounts", account).await;
+    desk.app
+        .with_store(move |store| store.put(setting, &evil))
+        .await
+        .unwrap();
+    let status = desk.post("/api/mail/sync", json!({})).await.json();
+    let error = status["failures"][0]["error"].as_str().unwrap();
+    assert!(error.contains("does not belong"), "{error}");
+    assert_eq!(desk.services.mail_reads.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_password_for_one_server_is_not_used_for_another() {
+    let desk = with_account().await;
+    let account = json!({
+        "address": "sam@mail.example", "host": "new.mail.example", "password": PASSWORD,
+    });
+    desk.post("/api/mail/accounts", account).await;
+    // There is one entry, and its name is the new server.
+    let kept = desk.secrets.only("mail:");
+    assert_eq!(kept.as_deref(), Some(PASSWORD));
+    assert_eq!(
+        desk.secrets
+            .only("mail:sam@mail.example at new.mail.example:993"),
+        kept
+    );
+}
+
+#[tokio::test]
+async fn a_model_on_this_computer_needs_no_password_store() {
+    let desk = Desk::new();
+    *desk.secrets.broken.lock().unwrap() = true;
+    for model in ["one", "two"] {
+        let connect = json!({
+            "provider": "open_ai_compatible", "model": model,
+            "base_url": "http://localhost:11434/v1",
+        });
+        let connected = desk.put("/api/ai", connect).await;
+        assert_eq!(connected.status, StatusCode::OK, "{}", connected.error());
+        assert_eq!(desk.get("/api/ai").await.json()["model"], model);
+    }
 }

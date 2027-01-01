@@ -56,6 +56,17 @@ impl FakeSecrets {
     }
 }
 
+impl FakeSecrets {
+    /// The only secret whose name starts like this. Names hold the destination.
+    pub fn only(&self, start: &str) -> Option<String> {
+        let kept = self.kept.lock().unwrap();
+        let mut found = kept.iter().filter(|(name, _)| name.starts_with(start));
+        let only = found.next().map(|(_, secret)| secret.clone());
+        assert!(found.next().is_none(), "an old entry stayed behind");
+        only
+    }
+}
+
 impl Secrets for FakeSecrets {
     fn get(&self, name: &str) -> Result<Option<Secret>, SecretsError> {
         self.check()?;

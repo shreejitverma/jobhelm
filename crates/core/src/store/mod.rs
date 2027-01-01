@@ -19,7 +19,7 @@ use std::{
 };
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, config::DbConfig, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use cvs::{CvAnswer, CvInfo};
@@ -111,6 +111,7 @@ impl Store {
 
     fn prepare(connection: Connection) -> Result<Self> {
         connection.busy_timeout(BUSY_TIMEOUT)?;
+        run_nothing(&connection)?;
         connection.pragma_update(None, "foreign_keys", true)?;
         // Check the version before WAL mode, which writes to the file.
         migrate(&connection, MIGRATIONS)?;
@@ -256,6 +257,25 @@ fn decode<T: DeserializeOwned>(key: &str, value: &str) -> Result<T> {
         key: key.to_owned(),
         source,
     })
+}
+
+/// Switches off everything in a database file that could run by itself. JobHelm
+/// uses no triggers and no views, so one that is there came from someone else.
+fn run_nothing(connection: &Connection) -> Result<()> {
+    for (part, allowed) in [
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+        (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+    ] {
+        connection.set_db_config(part, allowed)?;
+    }
+    Ok(())
+}
+
+/// The day it is, where the user is.
+fn local_today() -> jiff::civil::Date {
+    sql::local_day(Timestamp::now())
 }
 
 /// Refuses a change that was based on an older version of what is stored. The

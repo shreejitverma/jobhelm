@@ -475,6 +475,15 @@ impl Store {
         Ok(())
     }
 
+    /// Reads every posting, to find out whether that works.
+    pub(super) fn read_all_jobs(&self) -> Result<()> {
+        self.connection
+            .prepare(&format!("SELECT {COLUMNS} FROM {TABLES}"))?
+            .query_map([], job_from_row)?
+            .try_for_each(|job| job.map(drop))?;
+        Ok(())
+    }
+
     /// How many postings each board lists now, by board key.
     pub fn open_jobs(&self) -> Result<HashMap<String, u32>> {
         Ok(self

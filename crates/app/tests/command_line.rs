@@ -233,7 +233,10 @@ async fn mail_sync_reports_what_it_found() {
         .put("mail_account:sam@mail.example", &account)
         .unwrap();
     home.secrets
-        .set("mail:sam@mail.example", &Secret::new(PASSWORD))
+        .set(
+            "mail:sam@mail.example at imap.x:993",
+            &Secret::new(PASSWORD),
+        )
         .unwrap();
     *home.services.mail.lock().unwrap() = Ok(vec![FolderRead {
         folder: "INBOX".into(),
