@@ -976,6 +976,7 @@ mod tests {
             ("Selected Research Publications", Section::Publications),
             ("Student Volunteering", Section::Volunteering),
             ("Other Relevant Work Experience", Section::Experience),
+            ("Other Recent Relevant Work Experience", Section::Experience),
         ] {
             assert_eq!(kind_of(line), Some(kind), "{line}");
         }
@@ -1228,6 +1229,8 @@ mod tests {
     fn a_few_words_are_not_enough_to_judge_a_language() {
         // Nine unknown longer words could be anything, and ten could not.
         assert!(is_english(&"zzzzz ".repeat(9)));
+        // Names and short words do not count.
+        assert!(is_english(&"Zzzzz zz ".repeat(20)));
         assert!(!is_english(&"zzzzz ".repeat(10)));
         assert!(is_english(&format!(
             "{}{}",
