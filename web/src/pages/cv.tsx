@@ -1,6 +1,6 @@
 import { type FormEvent, useId, useState } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
-import { invalidate, useResource } from "../api/store.ts";
+import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
 import type {
   CvAnswer,
   CvFinding,
@@ -364,6 +364,12 @@ function Remember({ cv }: { cv: CvInfo }) {
   );
 }
 
+/**
+ * What was typed and not kept yet, and the version it is based on. So it is still there after
+ * looking at another page, and still cannot replace a newer note unseen.
+ */
+const unsaved = new Map<string, { text: string; based: string | null }>();
+
 function Question({
   cv,
   question,
@@ -373,8 +379,10 @@ function Question({
   question: CvQuestion;
   given: CvAnswer | undefined;
 }) {
-  const [text, setText] = useState(given?.answer ?? "");
-  const [based, setBased] = useState(given?.updated_at ?? null);
+  const draftKey = `${cv.id} ${question.ask}`;
+  const [start] = useState(() => unsaved.get(draftKey));
+  const [text, setText] = useState(start?.text ?? given?.answer ?? "");
+  const [based, setBased] = useState(start ? start.based : (given?.updated_at ?? null));
   const [kept, setKept] = useState(given?.answer ?? "");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -387,8 +395,18 @@ function Question({
       const change = { question: question.ask, answer: text, based_on: based };
       const saved = await api.setCvAnswer(cv.id, change);
       setBased(saved?.updated_at ?? null);
-      setKept(saved?.answer ?? "");
-      setText(saved?.answer ?? "");
+      // The list this came from has to know, or coming back here would show the old note.
+      const all = peekResource<CvAnswer[]>(`cv-answers?${cv.id}`) ?? [];
+      const others = all.filter((each) => each.question !== question.ask);
+      setResource(`cv-answers?${cv.id}`, saved ? [...others, saved] : others);
+      const now = saved?.answer ?? "";
+      setKept(now);
+      // Words typed while it was being saved stay.
+      setText((current) => (current === text ? now : current));
+      const since = unsaved.get(draftKey);
+      if (since && since.text !== text) {
+        unsaved.set(draftKey, { text: since.text, based: saved?.updated_at ?? null });
+      } else unsaved.delete(draftKey);
       void invalidate("cvs");
     } catch (failure) {
       setError(messageOf(failure));
@@ -412,7 +430,10 @@ function Question({
           value={text}
           hint={m.cv.starter(question.starter)}
           error={error}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value);
+            unsaved.set(draftKey, { text: event.target.value, based });
+          }}
         />
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <Button type="submit" size="small" busy={busy} disabled={text.trim() === kept}>

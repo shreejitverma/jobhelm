@@ -3,6 +3,7 @@ import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, Job, Person, PersonDraft } from "../api/types.ts";
 import { daysFromToday, formatDate, today } from "../lib/format.ts";
+import { useLatest } from "../lib/latest.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog } from "../ui/dialog.tsx";
@@ -36,9 +37,18 @@ export function PeopleHere({
   application: Application | null;
   job?: Job;
 }) {
+  const notify = useNotify();
   const at = usePeopleAt(company);
   const everyone = usePeople();
   const [editing, setEditing] = useState<Person | "new" | null>(null);
+  const link = async (person: number) => {
+    if (!application) return;
+    try {
+      await api.linkPerson(application.id, person);
+    } catch (error) {
+      notify.problem(messageOf(error));
+    }
+  };
   const linked = (person: Person) =>
     person.links.some((link) => link.application_id === application?.id);
   const here = at.data ?? [];
@@ -82,8 +92,8 @@ export function PeopleHere({
         <PersonDialog
           person={editing === "new" ? null : editing}
           start={{ company }}
-          onSaved={async (person) => {
-            if (editing === "new" && application) await api.linkPerson(application.id, person.id);
+          onAdded={async (person) => {
+            if (application) await link(person.id);
           }}
           onClose={() => setEditing(null)}
         />
@@ -137,6 +147,7 @@ function PersonHere({
   const [changing, setChanging] = useState(false);
   const link = person.links.find((each) => each.application_id === application?.id);
   const asked = link?.asked_on ?? null;
+  const [day, setDay] = useState(asked ?? today());
 
   const setAsked = async (day: string | null) => {
     setBusy(true);
@@ -167,25 +178,39 @@ function PersonHere({
             <button
               type="button"
               className="text-accent underline underline-offset-4"
-              onClick={() => setChanging(true)}
+              onClick={() => {
+                setDay(asked);
+                setChanging(true);
+              }}
             >
               {m.people.changeDate}
             </button>
           </p>
         )}
         {changing && (
-          <div className="mt-2 flex flex-wrap items-end gap-3">
+          // Typing a year gives a full date after every figure, so it is saved with a button.
+          <form
+            noValidate
+            className="mt-2 flex flex-wrap items-end gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (day) void setAsked(day);
+            }}
+          >
             <TextField
               label={m.people.askedDate}
               type="date"
               max={today()}
-              defaultValue={asked ?? today()}
-              onChange={(event) => event.target.value && void setAsked(event.target.value)}
+              value={day}
+              onChange={(event) => setDay(event.target.value)}
             />
+            <Button size="small" type="submit" busy={busy} disabled={!day || day > today()}>
+              {m.common.save}
+            </Button>
             <Button size="small" look="quiet" busy={busy} onClick={() => void setAsked(null)}>
               {m.people.notAsked}
             </Button>
-          </div>
+          </form>
         )}
       </div>
       <div className="flex items-center gap-1">
@@ -209,18 +234,23 @@ function PersonHere({
 export function PersonDialog({
   person,
   start = {},
-  onSaved,
+  onAdded,
   onClose,
 }: {
   person: Person | null;
   start?: Partial<PersonDraft>;
-  onSaved?: (person: Person) => Promise<void>;
+  /** Runs after a new person is stored. It reports its own problems. */
+  onAdded?: (person: Person) => Promise<void>;
   onClose: () => void;
 }) {
   const notify = useNotify();
   const formId = useId();
-  const [first] = useState<PersonDraft>(() => (person ? draftOf(person) : { ...EMPTY, ...start }));
+  const [saved, setSaved] = useState(person);
+  const [first, setFirst] = useState<PersonDraft>(() =>
+    person ? draftOf(person) : { ...EMPTY, ...start },
+  );
   const [draft, setDraft] = useState(first);
+  const latest = useLatest(draft);
   const [based, setBased] = useState(person?.updated_at ?? "");
   const [nameError, setNameError] = useState<string>();
   const [failure, setFailure] = useState<string>();
@@ -246,47 +276,52 @@ export function PersonDialog({
     setBusy(true);
     setFailure(undefined);
     try {
-      const saved = person
-        ? await api.updatePerson(person.id, { ...draft, based_on: based })
+      const stored = saved
+        ? await api.updatePerson(saved.id, { ...draft, based_on: based })
         : await api.addPerson(draft);
-      await onSaved?.(saved);
-      await peopleChanged();
-      notify.say(m.people.saved(saved.name));
-      onClose();
+      notify.say(m.people.saved(stored.name));
+      if (!saved) await onAdded?.(stored);
+      void peopleChanged();
+      if (latest.current === draft) {
+        onClose();
+        return;
+      }
+      // Something was typed in the meantime. It is a change to what is stored now.
+      setSaved(stored);
+      setFirst(draftOf(stored));
+      setBased(stored.updated_at);
     } catch (error) {
       setFailure(messageOf(error));
-      setBusy(false);
       // Changed in another window: saving again is then the user's own choice.
-      if (person && isConflict(error)) {
-        await rebase(person.id);
-      }
+      if (saved && isConflict(error)) await rebase(saved.id);
     }
+    setBusy(false);
   };
 
   const remove = async () => {
-    if (!person) return;
+    if (!saved) return;
     setBusy(true);
     try {
-      await api.deletePerson(person.id, based);
-      await peopleChanged();
-      notify.say(m.people.removed(person.name));
+      await api.deletePerson(saved.id, based);
+      notify.say(m.people.removed(saved.name));
       onClose();
+      void peopleChanged();
     } catch (error) {
       setAsking(null);
       setFailure(messageOf(error));
       setBusy(false);
-      if (isConflict(error)) await rebase(person.id);
+      if (isConflict(error)) await rebase(saved.id);
     }
   };
 
   return (
     <Dialog
       side
-      title={person ? person.name : m.people.addTitle}
+      title={saved ? saved.name : m.people.addTitle}
       onClose={() => (changed ? setAsking("leave") : onClose())}
       footer={
         <>
-          {person && (
+          {saved && (
             <Button
               look="quiet"
               icon="trash"
@@ -366,9 +401,9 @@ export function PersonDialog({
           onCancel={() => setAsking(null)}
         />
       )}
-      {asking === "delete" && person && (
+      {asking === "delete" && saved && (
         <ConfirmDialog
-          title={m.people.removeTitle(person.name)}
+          title={m.people.removeTitle(saved.name)}
           body={m.people.removeBody}
           confirm={m.common.remove}
           busy={busy}

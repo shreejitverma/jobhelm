@@ -1,6 +1,7 @@
 import { type FormEvent, useId, useState } from "react";
 import { ApiError, api, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
+import { useLatest } from "../lib/latest.ts";
 import { href, navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
@@ -39,7 +40,9 @@ export function AddJob({ onClose }: { onClose: () => void }) {
   const [leaving, setLeaving] = useState(false);
   // The title follows the text until the user types one.
   const shownTitle = title ?? titleIn(text);
-  const typed = [url, text, company, location].some((each) => each.trim());
+  const typed = [url, text, title ?? "", company, location].some((each) => each.trim());
+  const content = JSON.stringify([url, text, title, company, location]);
+  const latest = useLatest(content);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -57,7 +60,7 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       const added = await api.addJob(
         withText ? { url, text, title: shownTitle, company, location } : { url },
       );
-      await invalidate("jobs");
+      void invalidate("jobs");
       const { job, can_follow: board } = added;
       const message = added.is_new ? m.addJob.added(job.title) : m.addJob.known(job.title);
       if (board) {
@@ -76,6 +79,11 @@ export function AddJob({ onClose }: { onClose: () => void }) {
         });
       } else {
         notify.say(message);
+      }
+      // Something typed since then is not in the job yet. Adding it again brings the job up to date.
+      if (latest.current !== content) {
+        setBusy(false);
+        return;
       }
       onClose();
       navigate("jobs", { job: job.id });

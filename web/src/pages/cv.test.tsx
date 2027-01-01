@@ -228,6 +228,29 @@ describe("remembering achievements", () => {
     );
     expect(server.state.cvs[0]?.text).toBe(text);
   });
+
+  it("still shows kept and unkept notes after looking at other questions", async () => {
+    const server = useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.rememberOpen }));
+    const kind = await screen.findByLabelText(m.cv.workKind);
+    const open_ = async () => {
+      await user.selectOptions(kind, "care");
+      return screen.findByLabelText(/better for the people you cared for/);
+    };
+    await user.type(await open_(), "Fewer falls");
+    await user.click(screen.getAllByRole("button", { name: m.cv.keepNote })[0] as Element);
+    await screen.findByText(m.cv.noteKept);
+    await user.selectOptions(kind, "");
+    expect(await open_()).toHaveValue("Fewer falls");
+    await user.type(await open_(), " at night");
+    await user.selectOptions(kind, "");
+    expect(await open_()).toHaveValue("Fewer falls at night");
+    await user.click(screen.getAllByRole("button", { name: m.cv.keepNote })[0] as Element);
+    await waitFor(() =>
+      expect(server.state.answers.get(1)?.[0]?.answer).toBe("Fewer falls at night"),
+    );
+  });
 });
 
 describe("a word the user knows", () => {

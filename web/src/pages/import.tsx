@@ -1,6 +1,5 @@
 import { type ReactNode, useRef, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
-import { invalidate } from "../api/store.ts";
 import type {
   DateOrder,
   ImportDone,
@@ -10,7 +9,7 @@ import type {
   ImportRow,
   Stage,
 } from "../api/types.ts";
-import { useUndoImport } from "../app/imports.tsx";
+import { importChanged, useUndoImport } from "../app/imports.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
 import { ALL_STAGES } from "../lib/stages.ts";
@@ -80,7 +79,7 @@ export function ImportPage() {
     try {
       setDone(await api.runImport(request));
       setPreview(undefined);
-      await invalidate("applications", "overview", "suggestions", "import");
+      void importChanged();
     } catch (error) {
       setFailure(messageOf(error));
     } finally {

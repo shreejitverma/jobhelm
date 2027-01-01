@@ -8,6 +8,10 @@ import { Button, LinkButton } from "../ui/button.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { useLastImport } from "./data.ts";
 
+/** Everything that depends on the applications an import adds or takes away. */
+export const importChanged = () =>
+  invalidate("applications", "overview", "history", "suggestions", "import", "people", "jobs");
+
 /** Takes back a whole import, and says what was kept because the user had worked on it. */
 export function useUndoImport() {
   const notify = useNotify();
@@ -16,9 +20,9 @@ export function useUndoImport() {
     setBusy(true);
     try {
       const { removed, kept } = await api.undoImport(id);
-      await invalidate("applications", "overview", "suggestions", "import", "people");
       notify.say(m.importing.undone(removed, kept));
       navigate("settings", { section: "data" });
+      await importChanged();
     } catch (error) {
       notify.problem(messageOf(error));
     } finally {

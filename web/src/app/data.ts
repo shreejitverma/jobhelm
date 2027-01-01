@@ -52,7 +52,7 @@ export function isMailRead(mail: MailStatus): boolean {
 
 /** Everything that depends on an application. */
 export function applicationsChanged(): Promise<void> {
-  return invalidate("applications", "overview", "history", "jobs", "people", "cvs");
+  return invalidate("applications", "overview", "history", "jobs", "people", "cvs", "suggestions");
 }
 
 /** The fields that differ, as they are in `draft`. */

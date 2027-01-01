@@ -127,6 +127,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs something with several steps to its end, even when the browser goes
+/// away halfway, as it does when the page is reloaded.
+pub(crate) async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T, Problem>> + Send + 'static,
+) -> Result<T, Problem> {
+    tokio::spawn(work).await.map_err(|_| {
+        Problem::new(
+            Kind::Internal,
+            "Something went wrong inside JobHelm. Please try again.",
+        )
+    })?
+}
+
 /// Runs blocking work. A panic in it becomes a problem to report.
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,

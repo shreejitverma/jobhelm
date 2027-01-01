@@ -221,9 +221,12 @@ function Found({ name, boards }: { name: string; boards: BoardStatus[] }) {
     <Loaded resource={shown} rows={2}>
       {(entries) =>
         entries.length === 0 ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {m.boards.noneFound(asked)}
-          </p>
+          // While the next search runs, an old empty answer says nothing about it.
+          found.data && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {m.boards.noneFound(asked)}
+            </p>
+          )
         ) : (
           <ul aria-label={m.boards.found} className="grid gap-3 sm:grid-cols-2">
             {entries.map((entry) => (

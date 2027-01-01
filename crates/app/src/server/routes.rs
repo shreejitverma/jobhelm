@@ -34,6 +34,7 @@ use crate::{
     import::{self, ImportPreview, ImportRequest},
     jobs::{self, AddedJob, JobList, ListedJob, NewJob},
     mail::{self, MailStatus, NewMailAccount},
+    state::to_the_end,
 };
 
 /// The most a request can hold: long notes and a pasted description fit easily.
@@ -213,7 +214,8 @@ async fn list_jobs(
 }
 
 async fn add_job(State(app): State<App>, Body(new): Body<NewJob>) -> Answer<AddedJob> {
-    Ok(Json(jobs::add(&app, new).await?))
+    let added = to_the_end(async move { jobs::add(&app, new).await });
+    Ok(Json(added.await?))
 }
 
 async fn remove_job(State(app): State<App>, Part(id): Part<i64>, Based(based_on): Based) -> Done {
@@ -222,7 +224,8 @@ async fn remove_job(State(app): State<App>, Part(id): Part<i64>, Based(based_on)
 }
 
 async fn open_job(State(app): State<App>, Part(id): Part<i64>) -> Answer<ListedJob> {
-    Ok(Json(jobs::open(&app, id).await?))
+    let opened = to_the_end(async move { jobs::open(&app, id).await });
+    Ok(Json(opened.await?))
 }
 
 /// Reads the filters. Lists can be repeated (`levels=mid&levels=senior`) or
@@ -301,7 +304,8 @@ async fn list_boards(State(app): State<App>) -> Answer<Vec<BoardStatus>> {
 }
 
 async fn add_board(State(app): State<App>, Body(board): Body<NewBoard>) -> Answer<BoardStatus> {
-    Ok(Json(boards::add(&app, board).await?))
+    let added = to_the_end(async move { boards::add(&app, board).await });
+    Ok(Json(added.await?))
 }
 
 async fn remove_board(State(app): State<App>, Part(key): Part<String>) -> Done {
@@ -549,7 +553,8 @@ async fn inspect_backup(State(app): State<App>, body: Backup) -> Answer<BackupSu
 }
 
 async fn restore(State(app): State<App>, body: Backup) -> Answer<RestoreDone> {
-    Ok(Json(data::restore(&app, body.into_data_stream()).await?))
+    let done = to_the_end(async move { data::restore(&app, body.into_data_stream()).await });
+    Ok(Json(done.await?))
 }
 
 async fn licenses() -> String {

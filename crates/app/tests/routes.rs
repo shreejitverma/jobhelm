@@ -1892,3 +1892,27 @@ async fn the_server_ends_after_quitting() {
     let ended = tokio::time::timeout(Duration::from_secs(5), serving).await;
     ended.unwrap().unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn following_an_employer_goes_on_when_the_page_is_reloaded() {
+    let desk = Desk::new();
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    let gate: &Semaphore = &desk.services.gate;
+    let permits = gate.available_permits();
+    gate.forget_permits(permits);
+    let request = desk.post("/api/boards", json!({ "url": "greenhouse:acme" }));
+    // The browser goes away while the board is being read.
+    let gone = tokio::time::timeout(Duration::from_millis(50), request).await;
+    assert!(gone.is_err());
+    gate.add_permits(permits);
+    for _ in 0..200 {
+        if desk.get("/api/jobs").await.json()["total"] == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the read was dropped halfway");
+}

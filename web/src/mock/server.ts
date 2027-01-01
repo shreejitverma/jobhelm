@@ -321,8 +321,8 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     const pattern = named ? [area, first, second && "*"] : [area, first && "*", second];
     const at = `${method} /${pattern.filter(Boolean).join("/")}`;
     /** Refuses to remove something that is newer than what the page showed. */
-    const unchanged = (stored: string | null | undefined) => {
-      if (stored !== undefined && query.get("based_on") !== (stored ?? "")) {
+    const unchanged = (stored: string | null) => {
+      if (query.get("based_on") !== (stored ?? "")) {
         throw new Refusal(CHANGED, 409);
       }
     };
@@ -342,15 +342,24 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
             409,
           );
         }
-        if (known) return reply({ job: known, is_new: false, can_follow: null });
+        if (known && (known.source !== "added" || !text)) {
+          return reply({ job: known, is_new: false, can_follow: null });
+        }
         if (!text) {
           throw new Refusal(
             "This site does not allow apps to read its jobs. Copy the text of the job and paste it here, and JobHelm will keep it.",
             422,
           );
         }
-        if (!title || !company) throw new Refusal("Add the job title and the employer.");
+        if (!title?.trim() || !company?.trim()) {
+          throw new Refusal("Add the job title and the employer.");
+        }
         const now = new Date().toISOString();
+        if (known) {
+          const again = { ...known, title, company, description: text, described_at: now };
+          state.jobs = state.jobs.map((each) => (each === known ? again : each));
+          return reply({ job: again, is_new: false, can_follow: null });
+        }
         const job: Job = {
           id: nextId++,
           source: "added",
@@ -379,7 +388,14 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply({ job, is_new: true, can_follow: null });
       }
       case "DELETE /jobs/*":
-        unchanged(state.jobs.find((each) => each.id === id)?.described_at);
+        {
+          const job = state.jobs.find((each) => each.id === id && each.source === "added");
+          if (!job) throw new Refusal("That job is not here any more.", 404);
+          if (job.application_id !== null) {
+            throw new Refusal("You have an application for this job. Delete that first.", 409);
+          }
+          unchanged(job.described_at);
+        }
         state.jobs = state.jobs.filter((each) => each.id !== id);
         return done();
       case "GET /jobs/*": {
@@ -492,6 +508,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       }
       case "POST /people": {
         const draft = body as PersonDraft;
+        if (!draft.name.trim()) throw new Refusal("Add the person's name.");
         const person: Person = {
           ...draft,
           id: nextId++,
@@ -509,7 +526,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(person);
       }
       case "DELETE /people/*":
-        unchanged(state.people.find((each) => each.id === id)?.updated_at);
+        unchanged(personOf(id).updated_at);
         state.people = state.people.filter((each) => each.id !== id);
         return done();
 
@@ -614,6 +631,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       }
       case "PUT /cvs/*/name": {
         const { name } = body as CvName;
+        if (!name.trim()) throw new Refusal("Give the CV a name.");
         if (state.cvs.some((each) => each.name === name && each.id !== id)) {
           throw new Refusal(`You already have a CV called "${name}". Choose another name.`, 409);
         }
@@ -642,7 +660,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "GET /cv/words":
         return reply(state.words);
       case "POST /cv/words":
-        state.words.push((body as CvWord).word.toLowerCase());
+        state.words = [...new Set([...state.words, (body as CvWord).word.toLowerCase()])].sort();
         return done();
       case "DELETE /cv/words/*":
         state.words = state.words.filter((each) => each !== second);

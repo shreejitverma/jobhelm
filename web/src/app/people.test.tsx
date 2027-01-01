@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { addDays, formatDate, today } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { changes, open, useServer } from "../test/render.tsx";
@@ -91,6 +91,48 @@ describe("people", () => {
     expect(server.state.people[0]?.notes).toBe("New number");
     await remove();
     await waitFor(() => expect(server.state.people[0]?.name).not.toBe("Imani Clarke"));
+  });
+
+  it("keeps what is typed while a slow save is under way", async () => {
+    const server = useServer();
+    const { user } = open("#/people");
+    await user.click(await screen.findByRole("button", { name: "Imani Clarke" }));
+    const working = globalThis.fetch;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (init?.method === "PUT") await held;
+      return working(input, init);
+    });
+    const notes = screen.getByLabelText(new RegExp(m.people.notes));
+    await user.type(notes, "First");
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    await user.type(notes, ", second");
+    answer();
+    await screen.findByText(m.people.saved("Imani Clarke"));
+    expect(server.state.people[0]?.notes).toBe("First");
+    expect(notes).toHaveValue("First, second");
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.state.people[0]?.notes).toBe("First, second");
+  });
+
+  it("does not add someone twice when linking them fails", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Learning designer" }));
+    await user.click(await screen.findByRole("button", { name: m.people.addHere }));
+    const before = server.state.people.length;
+    await user.type(screen.getByLabelText(m.people.name), "Ana Example");
+    const application = server.state.applications.find((each) => each.role === "Learning designer");
+    server.failNext(`/applications/${application?.id}/people/1000`, 500, { error: "Not linked." });
+    const save = screen.getAllByRole("button", { name: m.common.save }).at(-1);
+    if (save) await user.click(save);
+    expect(await screen.findByText("Not linked.")).toBeVisible();
+    await waitFor(() => expect(screen.queryByLabelText(m.people.name)).toBeNull());
+    expect(server.state.people).toHaveLength(before + 1);
   });
 
   it("reminds once on Today", async () => {
