@@ -46,7 +46,11 @@ fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
 fn close_unlisted(&mut self, source: &str, since: Timestamp, now: Timestamp) -> Result<u32>; // for feeds: closes what no read has listed since
 fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
 fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
-fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job>;      // fetched on its own; an empty one from a later read does not replace it
+fn set_description(&mut self, job_id: i64, description: &str, now: Timestamp) -> Result<Job>; // fetched on its own; an empty one from a later read does not replace it
+fn claim_description(&mut self, job_id: i64, pause: SignedDuration, now: Timestamp) -> Result<bool>; // false when its service was asked less than `pause` ago
+fn add_job(&mut self, posting: &Posting, must_be_new: bool, now: Timestamp) -> Result<(Job, bool)>; // one the user added; no read of a board closes it
+fn delete_job(&mut self, job_id: i64, source: &str, based_on: Option<Timestamp>) -> Result<()>; // refused while it has an application
+fn locations(&self) -> Result<Vec<String>>;              // every location as published, to compare with the place the user typed
 // Applications. Every stage change is recorded in history.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
 fn update_application(&mut self, id: i64, update: &ApplicationUpdate, now: Timestamp) -> Result<Application>; // a draft and the updated_at it was made from
@@ -54,11 +58,36 @@ fn delete_application(&mut self, id: i64) -> Result<()>;
 fn applications(&self) -> Result<Vec<Application>>;
 fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
 fn overview(&self, today: Date) -> Result<Overview>;     // count per stage, funnel (furthest stage ever reached), rates, due actions, stale applications, weekly counts
+// Importing applications. All of them or none; `undo_import` keeps those the user has touched since.
+fn duplicates(&self, drafts: &[ApplicationDraft]) -> Result<Vec<bool>>;
+fn import(&mut self, file_name: &str, drafts: &[ApplicationDraft], now: Timestamp) -> Result<ImportDone>;
+fn last_import(&self) -> Result<Option<ImportRecord>>;
+fn undo_import(&mut self, id: i64) -> Result<ImportUndone>;
+// People the user knows. JobHelm never contacts them.
+fn people(&self) -> Result<Vec<Person>>;
+fn people_at(&self, company: &str) -> Result<Vec<Person>>;
+fn add_person(&mut self, draft: &PersonDraft, now: Timestamp) -> Result<Person>;
+fn update_person(&mut self, id: i64, draft: &PersonDraft, based_on: Timestamp, now: Timestamp) -> Result<Person>;
+fn delete_person(&mut self, id: i64, based_on: Timestamp) -> Result<()>;
+fn link_person(&mut self, person_id: i64, application_id: i64) -> Result<Person>;
+fn unlink_person(&mut self, person_id: i64, application_id: i64) -> Result<()>;
+fn set_asked(&mut self, person_id: i64, application_id: i64, asked_on: Option<Date>) -> Result<Person>; // asked for a referral
+fn finish_follow_up(&mut self, person_id: i64, application_id: i64) -> Result<()>; // the reminder does not come back
+// CVs. One is the main one. What a CV holds is the app's business; the store keeps it as JSON.
+fn cvs(&self) -> Result<Vec<CvInfo>>;
+fn cv<T: DeserializeOwned>(&self, id: Option<i64>) -> Result<Option<(CvInfo, T)>>; // None: the main one
+fn add_cv<T: Serialize>(&mut self, name: &str, file_name: &str, content: &T, now: Timestamp) -> Result<CvInfo>;
+fn replace_cv<T: Serialize>(&mut self, id: i64, file_name: &str, content: &T, based_on: Timestamp, now: Timestamp) -> Result<CvInfo>;
+fn rename_cv(&mut self, id: i64, name: &str) -> Result<CvInfo>;
+fn set_main_cv(&mut self, id: i64) -> Result<CvInfo>;
+fn delete_cv(&mut self, id: i64, based_on: Timestamp) -> Result<()>; // based on `changed_at`, which counts its notes too
+fn cv_answers(&self, id: i64) -> Result<Vec<CvAnswer>>;
+fn set_cv_answer(&mut self, id: i64, question: &str, answer: &str, based_on: Option<Timestamp>, now: Timestamp) -> Result<Option<CvAnswer>>;
 // Email. Inserting the same message twice is a no-op. Approving applies the stage in the same transaction.
 fn queue_replies(&mut self, replies: &[Reply], now: Timestamp) -> Result<usize>;
 fn suggestions(&self) -> Result<Vec<Suggestion>>;
 fn decide(&mut self, suggestion_id: i64, decision: Decision, now: Timestamp) -> Result<()>; // Approve { application_id, stage } | Dismiss
-// Settings, boards to watch, mail checkpoints, and the saved CV text, as typed JSON values by key.
+// Settings, boards to watch, mail checkpoints, and accepted words, as typed JSON values by key.
 fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>>;
 fn put<T: Serialize>(&mut self, key: &str, value: &T) -> Result<()>;
 fn remove(&mut self, key: &str) -> Result<()>;
@@ -66,6 +95,9 @@ fn list<T: DeserializeOwned>(&self, prefix: &str) -> Result<Vec<(String, T)>>; /
 fn job_by_url(&self, url: &str) -> Result<Option<Job>>;
 fn open_jobs(&self) -> Result<HashMap<String, u32>>;     // by board key
 fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
+fn inspect_backup(file: &Path, scratch: &Path) -> Result<BackupSummary>; // changes nothing
+fn restore(&mut self, file: &Path, folder: &Path, now: Timestamp) -> Result<Restored>;
+fn tidy_up(&mut self) -> Result<()>;                     // one file, before the program ends
 ```
 
 Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
@@ -79,6 +111,23 @@ A job can have one application.
 An update names the `updated_at` of the version the user was looking at.
 When the application has changed since, `update_application` saves nothing and answers with a conflict, so a page left open never overwrites newer data.
 The web app then keeps what was typed, shows what changed elsewhere, and asks which to keep.
+The same rule holds for people, CVs, and notes, and for removing a person, a CV, or an added job.
+Undo follows it too: it never replaces or removes something that changed in the meantime.
+
+A restore cannot end with neither the old data nor the new.
+The backup is opened read-only and checked first: it must be a JobHelm file, with exactly the tables that some version makes, and no damage.
+It is then copied and brought up to date, the current data is saved as a dated copy next to the database, and the new data goes into the open database as one transaction.
+`crates/core/src/store/restore.rs` has tests that kill a real process at each of these steps.
+
+Migrations are numbered by their place in `MIGRATIONS` in `store/mod.rs`: never reorder them, and only add to the end after a release.
+`crates/core/tests/fixtures/first-release.db` was made by the version before people and pay, and a test opens it.
+
+An application can say how the job was found.
+Insights compares those ways only when two of them have at least 10 applications with an outcome each, and names a best one only when the 95% ranges do not overlap.
+An application that is still waiting does not count against a way.
+
+Pay is what the source publishes in its own field, or else what the description says, word for word.
+JobHelm never converts or estimates it.
 
 `CompanyName` is the one way to compare a company's name: whole words, without case, punctuation, or an ending such as "Ltd".
 The mail filter and the matching both use it, so they recognise the same employers.
@@ -199,9 +248,20 @@ The rule against proxies covers job boards (`crates/sources`), where a proxy wou
 ### app: server and command line
 
 `jobhelm` with no arguments starts the server on `127.0.0.1:4627` and opens the browser.
-Commands: `refresh`, `mail sync`, `cv check FILE [--job URL_OR_FILE]`, `list`, `export`, `backup FILE`, `where`.
+Commands: `refresh`, `mail sync`, `cv check FILE [--job URL_OR_FILE]`, `list`, `export`, `backup FILE`, `restore FILE`, `shortcut [--remove]`, `where`, `licenses`.
 Options: `--data-dir FOLDER` (or `JOBHELM_DATA_DIR`), `--port`, `--no-open`.
 If JobHelm already has the port, a second start only opens the browser.
+
+`shortcut` adds JobHelm to the user's apps: `~/Applications/JobHelm.app` on macOS, a `.desktop` file on Linux, a Start menu link on Windows.
+It holds the path of the program, so running it again after a move repairs it, and it never touches an app that is not JobHelm's.
+It starts JobHelm with the hidden option `--background`, which starts a second process and returns.
+Otherwise macOS would take the app to be open already, and opening it again would do nothing.
+A problem is then shown in a window, because there is no terminal.
+`scripts/icons.sh` makes its icons from `web/public/favicon.svg`.
+
+Settings has Quit, since there is no window to close.
+It asks first when boards or mail are being read, then finishes the requests that are running, and leaves one tidy file.
+JobHelm never starts with the computer, and has no background service.
 
 The server binds to loopback only.
 It rejects requests whose `Host` is not loopback, and any state-changing request without the header `X-JobHelm: 1` or with a foreign `Origin`.
@@ -216,21 +276,30 @@ A folder that is moved needs its passwords again.
 Job boards, mail, and AI sit behind the `Services` trait in `crates/app/src/services.rs`, and `live.rs` is the only file that calls them.
 A board is read again only after `Board::min_interval`, or 15 minutes after a read that failed, whatever asks for it.
 The start of a read is saved first, so a second click or a second copy of JobHelm leaves the board alone.
+This includes reading a board for one pasted link, and an employer that turned out to be gone.
+A single description is fetched when the job is opened, again when it is a week old, and at most once a minute.
 Removing a board and adding it again does not get around that: its jobs close, and open again.
 A feed job closes when no read has listed it for 30 days.
+
+A pasted link is read only when it is on a board JobHelm may read.
+For any other site, JobHelm says why and asks for the text, and the job is kept under the source `added`.
+A CSV import is worked out on the server and shown first; `crates/app/src/import.rs` guesses the columns, the stages, and the order of dates.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
 | Route | Body or query | Returns |
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version }` |
-| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error | `Page<ListedJob>`: a `Job` with `service`, `from_feed`, and `description_error` |
+| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
+| `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new? }` | `AddedJob`; 422 when JobHelm needs the text |
+| `DELETE /jobs/{id}` | `based_on`, its `described_at` | 204; only for jobs the user added |
 | `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |
 | `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |
-| `GET /boards` | | `BoardStatus[]` (key, company, service, last read, next read, open jobs, error) |
-| `POST /boards` | `{ url, company? }`; `url` can also be a board key | `BoardStatus`, after a first read |
+| `GET /boards` | | `BoardStatus[]` (key, company, service, last read, next read, open jobs, error, question) |
+| `POST /boards` | `{ url, company? }`; `url` can also be a board key | `BoardStatus`, after a first read; 404 when the board is gone |
 | `DELETE /boards/{key}` | | 204 |
-| `GET /catalog` | | `CatalogEntry[]` |
+| `GET /catalog` | | `StarterBoard[]`, the feeds first |
+| `GET /employers` | `query` | `StarterBoard[]`, the 12 best matches by name |
 | `POST /refresh` | | 202 and `RefreshStatus`; progress through `GET /refresh` |
 | `GET /refresh` | | `RefreshStatus` (running, done, total, added, skipped, failures) |
 | `GET /applications` | | `Application[]` |
@@ -239,22 +308,42 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `DELETE /applications/{id}` | | 204 |
 | `GET /applications/{id}/history` | | `StageChange[]` |
 | `GET /overview` | | `Overview` |
+| `GET /people` | `company?` | `Person[]` |
+| `POST /people` | `PersonDraft` | `Person` |
+| `PUT /people/{id}` | `PersonDraft` with `based_on` | `Person`; 409 when it has changed since |
+| `DELETE /people/{id}` | `based_on` | 204 |
+| `PUT`, `DELETE /applications/{id}/people/{person}` | | `Person`, 204 |
+| `PUT /applications/{id}/people/{person}/asked` | `{ asked_on }`, `null` for not asked | `Person` |
+| `POST /applications/{id}/people/{person}/followed-up` | | 204 |
 | `GET /mail` | | `MailStatus` (accounts without passwords, last sync, failures) |
 | `POST /mail/accounts` | `{ address, host?, port?, password }` | `MailStatus` |
 | `DELETE /mail/accounts/{address}` | | 204 |
 | `POST /mail/sync` | | `MailStatus` |
 | `GET /suggestions` | | `Suggestion[]` |
 | `POST /suggestions/{id}` | `{ action: "approve", application_id, stage }` or `{ action: "dismiss" }` | 204 |
-| `GET /cv`, `PUT /cv` | `multipart/form-data` with one file, at most 10 MB, or `{ text }` | `{ file_name, text }`; `null` when there is no CV yet |
-| `POST /cv/review` | `{ job_id?, job_description? }` | `CvReview` |
+| `GET /cvs` | | `CvInfo[]` |
+| `POST /cvs` | `multipart/form-data` with one file, at most 10 MB, or `{ text }` | `SavedCv` |
+| `GET /cvs/{id}`, `PUT /cvs/{id}`, `DELETE /cvs/{id}` | `PUT` takes what `POST` takes; both changes need `based_on` in the address | `SavedCv`, 204 |
+| `PUT /cvs/{id}/name`, `POST /cvs/{id}/main` | `{ name }` | `CvInfo` |
+| `GET /cvs/{id}/answers`, `PUT /cvs/{id}/answers` | `{ question, answer, based_on }` | `CvAnswer[]`, `CvAnswer` or `null` |
+| `GET /cv/questions` | | `CvQuestionSet[]` |
+| `GET /cv/words`, `POST /cv/words`, `DELETE /cv/words/{word}` | `{ word }` | words the user said are right |
+| `POST /cv/review` | `{ cv_id?, job_id?, job_description? }` | `CvReview` |
 | `GET /ai`, `PUT /ai` | provider (`null` disconnects), model, base_url, key (left out keeps the saved one) | `AiStatus` (never the key) |
 | `GET /ai/models` | | `SuggestedModel[]` |
-| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text, warnings }` for the others |
+| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ cv_id?, job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text, warnings }` for the others |
 | `GET /export` | | CSV of applications |
+| `POST /import/preview`, `POST /import` | `ImportRequest` | `ImportPreview`, `ImportDone` |
+| `GET /import`, `DELETE /import/{id}` | | the last import or `null`, `ImportUndone` |
+| `GET /backup` | | the database as one file |
+| `POST /restore/check`, `POST /restore` | the file as the body | `BackupSummary`, `RestoreDone` |
+| `GET /licenses` | | the notices of others' data, as text |
+| `POST /quit` | `{ anyway? }` | 204; 409 when something is being read |
 
 ### web
 
 Pages: Today (what needs attention), Jobs, Pipeline (board and table), Inbox (suggestions to approve), CV, Insights, Settings.
+People is in the menu once someone is recorded, and details that pay off later are folded away until they hold something.
 First run is a short guided setup that can be skipped.
 
 The theme matches www.shreejitverma.com: Inter for text and JetBrains Mono for small labels, 8px corners, thin borders, dark by default with a light option.

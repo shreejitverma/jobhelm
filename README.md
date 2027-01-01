@@ -24,7 +24,9 @@ It is free, with no account, no ads, and no subscription.
 
 - **Finds jobs.** Follow the employers you care about. JobHelm reads their public job pages and shows what is new.
 - **Checks your CV.** Get a score with clear reasons and fixes, and see which words from a job description your CV already covers.
+- **Keeps any job.** Paste a link or the text of a job from anywhere, and it stays after the posting is gone. Bring your own spreadsheet along, too.
 - **Tracks every application.** Move each one from saved to offer, with notes and a next step, so nothing is forgotten.
+- **Remembers who you know.** Note the people who could help, and JobHelm reminds you when you apply where they work.
 - **Catches employer replies.** Connect your email, and JobHelm spots interviews, tests, offers, and rejections. It suggests an update, and you approve it.
 - **Shows how it is going.** See your response rate, where applications stall, and which ones have gone quiet.
 - **Helps with writing, if you want.** Connect an AI service, or a free model on your own computer, to improve your CV or draft a cover letter. It marks anything your CV does not back up, so you can check it.
@@ -50,6 +52,7 @@ Choose **More info**, then **Run anyway**.
 
 Then type `jobhelm`, or open the app.
 It opens in your browser, and a short setup guides you.
+To open it without a terminal from then on, type `jobhelm shortcut` once. To stop it, choose **Quit JobHelm** in Settings.
 
 <details>
 <summary>Build it yourself</summary>
@@ -86,13 +89,13 @@ A browser extension that fills in forms for you to check is planned.
 No. Finding jobs, checking your CV, reading replies, and tracking all work without it.
 
 **Can I add any employer?**
-Paste the link to its careers page in Settings.
+Search for it by name in Settings, or paste the link to its careers page.
 It works when the employer uses Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Recruitee, which many do.
-You can also add any application by hand.
+For any other, paste the text of the job.
 
 **What about LinkedIn and Indeed?**
 They do not allow apps to collect their jobs, so JobHelm does not.
-You can still track jobs you find there.
+You can still paste a job you found there, and track it.
 
 **Which email works?**
 Gmail, iCloud, Yahoo, Fastmail, and most others that offer app passwords.
