@@ -1,1 +1,16 @@
-//! See `docs/DESIGN.md`.
+//! Reads CVs and checks them, without AI and without the network.
+//!
+//! [`read`] turns an uploaded file into text. Uploads are untrusted: size, decompressed
+//! size, pages, and time are limited, and a parser that panics or hangs gives an error.
+//! [`review`] checks that text. The same CV always gets the same review.
+//! The checks and their weights are listed in `docs/CV_CHECKS.md`.
+
+mod model;
+mod read;
+mod review;
+pub mod terms;
+mod words;
+
+pub use model::*;
+pub use read::{CvError, MAX_FILE_BYTES, MAX_PAGES, MAX_TEXT_CHARS, from_text, read};
+pub use review::{Check, checks, review};

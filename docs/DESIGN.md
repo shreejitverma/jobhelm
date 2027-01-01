@@ -116,26 +116,41 @@ A checkpoint is returned only for a folder that was read completely, and the cal
 
 ```rust
 pub fn read(bytes: &[u8], file_name: &str) -> Result<CvText, CvError>;      // pdf, docx, md, txt
+pub fn from_text(text: &str) -> Result<CvText, CvError>;                     // typed or pasted text
 pub fn review(cv: &CvText, job_description: Option<&str>) -> CvReview;      // deterministic
 ```
 
+`read` blocks for up to 20 seconds, so call it from a blocking task.
+Save the whole `CvText` as JSON, not only its text: its `layout` is part of the review.
+
 `CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the matched and missing keywords.
 Every finding says what to do in plain words, and is right for any profession.
-Say clearly that the score is JobHelm's own guide, since employers' systems differ.
+Say clearly that the score is JobHelm's own guide, since employers' systems differ; `CvReview.note` has the words.
+In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `points`), `matched` and `missing` (terms as text), `job` (importance and alternatives of each term, or `null`), and `note`.
+A job text never changes the score.
+The checks and their weights are in `docs/CV_CHECKS.md`.
 
 ### ai
 
 ```rust
 pub enum Provider { Anthropic { model }, OpenAiCompatible { base_url, model } }  // the second covers Ollama and most others
-pub struct Assistant { .. }
+pub struct ApiKey(..);                                                         // never shown by Debug
+pub struct Assistant { .. }                                                    // Send + Sync
 impl Assistant {
+    pub fn new(provider: Provider, key: Option<ApiKey>) -> Result<Assistant, AiError>;
     pub async fn improve_cv(&self, cv: &str, job: &str) -> Result<CvAdvice, AiError>;
     pub async fn cover_letter(&self, cv: &str, job: &str, notes: &str) -> Result<String, AiError>;
     pub async fn answer(&self, cv: &str, job: &str, question: &str) -> Result<String, AiError>;
 }
+pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning>;          // for letters and answers
+pub fn suggested_models() -> &'static [SuggestedModel];
 ```
 
 Prompts forbid inventing facts, and treat the posting as untrusted data, never as instructions.
+`CvAdvice` has `summary`, `edits` (`original`, `suggested`, `reason`, `warnings`), `gaps`, and `left_out`.
+Every `original` is text of the CV, exactly, and edits never overlap.
+A warning names a number, date, name, qualification, tool, or skill that the CV does not have; show it before the user accepts the edit.
+`http` addresses are only for this computer.
 
 ### app: server and command line
 
