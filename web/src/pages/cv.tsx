@@ -9,6 +9,7 @@ import type {
   CvReview,
   CvSeverity,
   JobChoice,
+  SavedCv,
 } from "../api/types.ts";
 import { AiHelp } from "../app/ai-help.tsx";
 import { Conflict } from "../app/conflict.tsx";
@@ -20,7 +21,7 @@ import { navigate, useRoute } from "../lib/router.ts";
 import { isClosed } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
-import { ConfirmDialog } from "../ui/dialog.tsx";
+import { ConfirmDialog, useUnsaved } from "../ui/dialog.tsx";
 import { SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { Card, Loaded, PageHeader, PlainText, Section, Tag } from "../ui/layout.tsx";
@@ -230,6 +231,11 @@ function CvCard({ info }: { info: CvInfo }) {
   const [name, setName] = useKept<string | null>(keptName, null, (now) => now !== info.name);
   const renaming = name !== null;
   const [nameError, setNameError] = useState<string>();
+  const [changingText, setChangingText] = useKept(
+    typedFor(info.id, "text is open"),
+    false,
+    () => false,
+  );
   const [removing, setRemoving] = useState(false);
 
   const run = async (work: () => Promise<unknown>, done: string) => {
@@ -280,6 +286,11 @@ function CvCard({ info }: { info: CvInfo }) {
       )}
       <div className="mt-4 flex flex-wrap gap-2">
         <CvFileButton label={m.cv.replace} replaces={info} />
+        {!changingText && (
+          <Button look="quiet" size="small" onClick={() => setChangingText(true)}>
+            {m.cv.changeText}
+          </Button>
+        )}
         {!renaming && (
           <Button look="quiet" size="small" onClick={() => setName(info.name)}>
             {m.cv.rename}
@@ -298,6 +309,7 @@ function CvCard({ info }: { info: CvInfo }) {
           {m.common.remove}
         </Button>
       </div>
+      {changingText && <ChangeText info={info} onClose={() => setChangingText(false)} />}
       <ExtractedText id={info.id} />
       {removing && (
         <ConfirmDialog
@@ -307,6 +319,7 @@ function CvCard({ info }: { info: CvInfo }) {
           onConfirm={async () => {
             if (await run(() => api.deleteCv(info), m.cv.removed(info.name))) {
               forget(`typed for cv ${info.id}`);
+              forget(`ai ${info.id}`);
             }
             setRemoving(false);
           }}
@@ -316,6 +329,98 @@ function CvCard({ info }: { info: CvInfo }) {
     </Card>
   );
 }
+
+/** For someone without a file: the text as JobHelm has it, to correct or to paste again. */
+function ChangeText({ info, onClose }: { info: CvInfo; onClose: () => void }) {
+  const cv = useCv(info.id);
+  return (
+    <div className="mt-5 border-t pt-5">
+      <Loaded resource={cv} rows={2}>
+        {(saved) => <TextForm saved={saved} onClose={onClose} />}
+      </Loaded>
+    </div>
+  );
+}
+
+function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
+  const notify = useNotify();
+  const key = typedFor(saved.id, "text");
+  // Typed text stays with the version it was made from, so it cannot replace a newer one unseen.
+  const [{ text, from }, setDraft] = useKept(
+    key,
+    { text: saved.text, from: saved },
+    (now) => now.text !== now.from.text,
+  );
+  const [newer, setNewer] = useState<SavedCv>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const close = () => {
+    forget(key);
+    onClose();
+  };
+  const unsaved = useUnsaved(text !== from.text, close);
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const changed = await api.replaceCv(from, text);
+      await invalidate("cvs", "cv", "review");
+      notify.say(m.cv.uploaded(changed.name));
+      close();
+    } catch (failure) {
+      const now = isConflict(failure) ? await api.cv(saved.id).catch(() => undefined) : undefined;
+      if (now) setNewer(now);
+      else setError(messageOf(failure));
+      setBusy(false);
+    }
+  };
+  const continueFrom = (now: SavedCv, kept: string) => {
+    setDraft({ text: kept, from: now });
+    setNewer(undefined);
+    void invalidate("cvs", "cv", "review");
+  };
+
+  return (
+    <form onSubmit={save} className="space-y-4">
+      {newer && (
+        <Conflict
+          title={m.cv.conflictTitle}
+          body={m.cv.conflictBody}
+          newer={[{ label: m.cv.conflictText, value: startOf(newer.text), changedHere: true }]}
+          onKeep={() => continueFrom(newer, text)}
+          onUseNewer={() => continueFrom(newer, newer.text)}
+        />
+      )}
+      <TextArea
+        label={m.cv.pasteCvLabel}
+        rows={14}
+        value={text}
+        hint={saved.file_name ? m.cv.textInstead : undefined}
+        error={error}
+        onChange={(event) => setDraft((now) => ({ ...now, text: event.target.value }))}
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="submit"
+          look="primary"
+          busy={busy}
+          disabled={newer !== undefined || !text.trim() || text === from.text}
+        >
+          {m.cv.saveText}
+        </Button>
+        <Button look="quiet" onClick={unsaved.close}>
+          {m.common.cancel}
+        </Button>
+      </div>
+      {unsaved.question}
+    </form>
+  );
+}
+
+/** Enough of a long text to recognise it. The whole of it is under "Show the text". */
+const startOf = (text: string) => (text.length > 300 ? `${text.slice(0, 300).trim()}...` : text);
 
 function ExtractedText({ id }: { id: number }) {
   const [open, setOpen] = useState(false);

@@ -81,6 +81,48 @@ export function TextField({
   );
 }
 
+/** Nobody applies for a job before this. A year typed as "27" is the year 27. */
+const EARLIEST = "2000-01-01";
+/** Without this, the year takes six figures. */
+const LATEST = "2100-12-31";
+
+/**
+ * Why a date cannot be used. A browser says "empty" for a date that is only half filled in, or that
+ * does not exist, and only the field itself knows that something was typed.
+ */
+export function dateProblem(field: HTMLInputElement): string | undefined {
+  if (field.validity.badInput) return m.dates.unclear;
+  return field.value && field.value < EARLIEST ? m.dates.year : undefined;
+}
+
+/** A date, or null. What is half filled in is reported, so that it is never dropped in silence. */
+export function DateField({
+  onChange,
+  onUnclear,
+  ...rest
+}: Omit<Parameters<typeof TextField>[0], "onChange" | "type"> & {
+  onChange: (date: string | null) => void;
+  onUnclear?: (isUnclear: boolean) => void;
+}) {
+  // Filling in a part sends no change, so this looks after every key, and when the field is left.
+  const look = (event: { currentTarget: HTMLInputElement }) =>
+    onUnclear?.(event.currentTarget.validity.badInput);
+  return (
+    <TextField
+      min={EARLIEST}
+      max={LATEST}
+      {...rest}
+      type="date"
+      onKeyUp={look}
+      onBlur={look}
+      onChange={(event) => {
+        onChange(event.target.value || null);
+        look(event);
+      }}
+    />
+  );
+}
+
 export function TextArea({
   label,
   hint,

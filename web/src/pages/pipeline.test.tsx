@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Application } from "../api/types.ts";
 import { m } from "../messages.ts";
 import type { MockServer } from "../mock/server.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, halfFill, open, useServer } from "../test/render.tsx";
 
 const column = (stage: string) => {
   const found = document.querySelector<HTMLElement>(`[data-stage="${stage}"]`);
@@ -362,6 +362,61 @@ describe("the application panel", () => {
     const question = screen.getByRole("alertdialog", { name: m.application.discardTitle });
     await user.click(within(question).getByRole("button", { name: m.application.keepEditing }));
     expect(screen.getByLabelText(/^Notes/)).toHaveValue("x");
+  });
+
+  it("does not save a date that is only half filled in", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Learning designer" }));
+    const save = () => user.click(screen.getByRole("button", { name: m.application.save }));
+    await user.type(screen.getByLabelText(/^What to do next/), "Call the office");
+    const day = screen.getByLabelText(m.application.nextActionOn);
+    halfFill(day);
+    await save();
+    expect(day).toHaveAccessibleDescription(m.dates.unclear);
+    expect(day).toHaveFocus();
+    expect(changes(server)).toEqual([]);
+
+    halfFill(day, false);
+    fireEvent.change(day, { target: { value: "2030-01-15" } });
+    await save();
+    await screen.findByText(m.application.saved);
+    expect(
+      server.state.applications.find((each) => each.role === "Learning designer"),
+    ).toMatchObject({ next_action: "Call the office", next_action_on: "2030-01-15" });
+  });
+
+  it("asks before it closes with a date that is only half filled in", async () => {
+    useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Learning designer" }));
+    halfFill(screen.getByLabelText(m.application.appliedOn));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog", { name: m.application.discardTitle })).toBeVisible();
+  });
+
+  it("does not take a year of two digits for a date", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: m.pipeline.add }));
+    await user.type(screen.getByLabelText(m.application.company), "Acme");
+    await user.type(screen.getByLabelText(m.application.role), "Nurse");
+    const day = screen.getByLabelText(m.application.appliedOn);
+    fireEvent.change(day, { target: { value: "0027-01-05" } });
+    const panel = within(screen.getByRole("dialog"));
+    await user.click(panel.getByRole("button", { name: m.application.create }));
+    expect(day).toHaveAccessibleDescription(m.dates.year);
+    expect(changes(server)).toEqual([]);
+  });
+
+  it("gives the focus back to the card when it closes", async () => {
+    useServer();
+    const { user } = open("#/pipeline");
+    const card = await screen.findByRole("button", { name: "Learning designer" });
+    await user.click(card);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(card).toHaveFocus();
   });
 
   it("deletes only after a question", async () => {

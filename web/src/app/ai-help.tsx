@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import type { AiStatus, AiText, CvAdvice, CvInfo, FactWarning, JobChoice } from "../api/types.ts";
-import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
+import { keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -71,7 +71,7 @@ export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
                 <div hidden={tool !== "improve"}>
                   <Improve
                     key={jobKey}
-                    about={`improve ${jobKey}`}
+                    about={`${cv.id} improve ${jobKey}`}
                     version={cv.updated_at}
                     job={last}
                   />
@@ -79,7 +79,7 @@ export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
                 <div hidden={tool !== "letter"}>
                   <Writer
                     key={jobKey}
-                    about={`letter ${jobKey}`}
+                    about={`${cv.id} letter ${jobKey}`}
                     version={cv.updated_at}
                     label={m.cv.letterNotes}
                     placeholder={m.cv.letterNotesPlaceholder}
@@ -93,7 +93,7 @@ export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
                 <div hidden={tool !== "question"}>
                   <Writer
                     key={jobKey}
-                    about={`answer ${jobKey}`}
+                    about={`${cv.id} answer ${jobKey}`}
                     version={cv.updated_at}
                     label={m.cv.question}
                     placeholder={m.cv.questionPlaceholder}
@@ -116,7 +116,7 @@ type Request<T> = {
   busy: boolean;
   error?: string;
   result?: T;
-  /** The version of the CV that was sent. What was written about an older one does not fit it. */
+  /** The version of the CV that was sent. */
   version: string;
   /** Tells this try from a later one. */
   turn: number;
@@ -125,36 +125,32 @@ let turns = 0;
 
 /**
  * Runs one request at a time. Its answer is kept even when the page was left while it was being
- * written, and until the CV is replaced.
+ * written. `isOlder` says that the CV was replaced since.
  */
 function useRequest<T>(key: string, version: string) {
   const none: Request<T> = { busy: false, version, turn: 0 };
-  const isText = (now: Request<T>) => now.result !== undefined && now.version === version;
-  const [kept] = useKept<Request<T>>(key, none, isText);
-  const isCurrent = kept.version === version;
-  useEffect(() => {
-    if (!isCurrent) forget(key);
-  }, [isCurrent, key]);
+  const [kept] = useKept<Request<T>>(key, none);
 
   const run = async (request: () => Promise<T>) => {
     turns += 1;
     const turn = turns;
     // The earlier result stays until there is a new one.
-    const before = isCurrent && kept.result !== undefined ? { result: kept.result } : {};
+    const before =
+      kept.result === undefined ? { version } : { result: kept.result, version: kept.version };
     const show = (next: Partial<Request<T>>) => {
-      const all = { ...before, busy: false, version, turn, ...next };
+      const all = { ...before, busy: false, turn, ...next };
       keep(key, all, all.result !== undefined);
     };
     show({ busy: true });
     const isLatest = () => keptValue<Request<T>>(key)?.turn === turn;
     try {
       const result = await request();
-      if (isLatest()) show({ result });
+      if (isLatest()) show({ result, version });
     } catch (error) {
       if (isLatest()) show({ error: messageOf(error) });
     }
   };
-  return { ...(isCurrent ? kept : none), run };
+  return { ...kept, isOlder: kept.version !== version, run };
 }
 
 function Progress({ busy, error }: { busy: boolean; error: string | undefined }) {
@@ -173,7 +169,7 @@ function Progress({ busy, error }: { busy: boolean; error: string | undefined })
 }
 
 function Improve({ about, version, job }: { about: string; version: string; job: JobChoice }) {
-  const { busy, error, result, run } = useRequest<CvAdvice>(`ai ${about}`, version);
+  const { busy, error, result, isOlder, run } = useRequest<CvAdvice>(`ai ${about}`, version);
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -187,7 +183,8 @@ function Improve({ about, version, job }: { about: string; version: string; job:
         <p className="text-sm text-muted-foreground">{m.cv.improveHint}</p>
       </div>
       <Progress busy={busy} error={error} />
-      {result && <Advice advice={result} />}
+      {result && isOlder && <OlderCv />}
+      {result && <Advice advice={result} isOlder={isOlder} />}
     </div>
   );
 }
@@ -231,7 +228,12 @@ function FactsToCheck({ warnings }: { warnings: FactWarning[] }) {
   );
 }
 
-export function Advice({ advice }: { advice: CvAdvice }) {
+/** The draft may still be wanted, so it stays, and says what it was made from. */
+function OlderCv() {
+  return <Note tone="warn">{m.cv.olderCv}</Note>;
+}
+
+export function Advice({ advice, isOlder = false }: { advice: CvAdvice; isOlder?: boolean }) {
   return (
     <div className="space-y-5">
       {advice.summary && <PlainText text={advice.summary} className="text-sm" />}
@@ -251,7 +253,7 @@ export function Advice({ advice }: { advice: CvAdvice }) {
             <div className="grid sm:grid-cols-2 sm:divide-x">
               <div className="p-5 max-sm:border-b">
                 <p className="mb-2 text-[0.8125rem] font-medium text-muted-foreground">
-                  {m.cv.before}
+                  {isOlder ? m.cv.beforeOlder : m.cv.before}
                 </p>
                 <PlainText text={edit.original} className="text-sm text-muted-foreground" />
               </div>
@@ -335,7 +337,7 @@ function Writer({
   write: (input: string) => Promise<AiText>;
 }) {
   const [needed, setNeeded] = useState(false);
-  const { busy, error, result, run } = useRequest<AiText>(`ai ${about}`, version);
+  const { busy, error, result, isOlder, run } = useRequest<AiText>(`ai ${about}`, version);
   return (
     <form
       className="space-y-5"
@@ -359,6 +361,7 @@ function Writer({
         {button}
       </Button>
       <Progress busy={busy} error={error} />
+      {result && isOlder && <OlderCv />}
       {result && (
         <Card>
           <div className="mb-4 flex items-start justify-between gap-4">

@@ -127,7 +127,7 @@ const NEW_ACCOUNT: NewAccount = {
   port: "",
 };
 
-export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
+export function ConnectMail() {
   const notify = useNotify();
   const [form, setForm] = useKept("mail account", NEW_ACCOUNT, (now) =>
     [now.address, now.password, now.host, now.port].some(Boolean),
@@ -176,7 +176,6 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
         host: clearIfSent(host)(now.host),
         port: clearIfSent(port)(now.port),
       }));
-      onConnected?.();
     } catch (failure) {
       setProblems({ request: messageOf(failure) });
     } finally {

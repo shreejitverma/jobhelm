@@ -7,7 +7,8 @@ import { ALL_STAGES, draftOf, emptyDraft, isSent, withStage } from "../lib/stage
 import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
-import { Checkbox, SelectField, TextArea, TextField } from "../ui/form.tsx";
+import { Checkbox, DateField, dateProblem, SelectField, TextArea, TextField } from "../ui/form.tsx";
+import { Icon } from "../ui/icons.tsx";
 import { Loaded, Note, StageDot } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { Conflict, differences, type Newer } from "./conflict.tsx";
@@ -23,7 +24,10 @@ import {
 } from "./data.ts";
 import { PeopleHere } from "./people.tsx";
 
-type Errors = { company?: string; role?: string; url?: string; next_action?: string };
+const DATES = ["applied_on", "next_action_on"] as const;
+type DateName = (typeof DATES)[number];
+const CHECKED = ["company", "role", "applied_on", "url", "next_action", "next_action_on"] as const;
+type Errors = Partial<Record<(typeof CHECKED)[number], string>>;
 
 function check(draft: ApplicationDraft): Errors {
   const errors: Errors = {};
@@ -49,6 +53,19 @@ function tidy(draft: ApplicationDraft): ApplicationDraft {
   };
 }
 
+/** What is wrong with the dates. One that was stored before is left alone. */
+function checkDates(form: HTMLFormElement, draft: ApplicationDraft, start: ApplicationDraft) {
+  const errors: Errors = {};
+  for (const name of DATES) {
+    const field = form.elements.namedItem(name);
+    if (!(field instanceof HTMLInputElement)) continue;
+    const isStored = draft[name] !== null && draft[name] === start[name];
+    const problem = isStored ? undefined : dateProblem(field);
+    if (problem) errors[name] = problem;
+  }
+  return errors;
+}
+
 /** The form's state: the draft, its problems, and how to send it. */
 function useDraft(
   start: ApplicationDraft,
@@ -61,12 +78,19 @@ function useDraft(
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [unclear, setUnclear] = useState<readonly DateName[]>([]);
+  /** A date that is half filled in is not in the draft, and counts as a change all the same. */
+  const markUnclear = (name: DateName, isUnclear: boolean) => {
+    if (unclear.includes(name) === isUnclear) return;
+    setUnclear(isUnclear ? [...unclear, name] : unclear.filter((each) => each !== name));
+  };
+  const changed = unclear.length > 0 || Object.keys(differences(draft, start)).length > 0;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const found = check(draft);
+    const found = { ...check(draft), ...checkDates(event.currentTarget, draft, start) };
     setErrors(found);
-    const first = (["company", "role", "url", "next_action"] as const).find((name) => found[name]);
+    const first = CHECKED.find((name) => found[name]);
     if (first) {
       event.currentTarget.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
       return;
@@ -82,11 +106,22 @@ function useDraft(
     }
   };
 
-  return { draft, setDraft, filled, setFilled, errors, failure, busy, submit };
+  return {
+    draft,
+    setDraft,
+    filled,
+    setFilled,
+    errors,
+    failure,
+    busy,
+    submit,
+    changed,
+    markUnclear,
+  };
 }
 
 function Fields({
-  form: { draft, setDraft, filled, setFilled, errors, busy },
+  form: { draft, setDraft, filled, setFilled, errors, busy, markUnclear },
   wasSent,
 }: {
   form: ReturnType<typeof useDraft>;
@@ -132,13 +167,15 @@ function Fields({
             </option>
           ))}
         </SelectField>
-        <TextField
+        <DateField
           label={m.application.appliedOn}
-          type="date"
+          name="applied_on"
           value={draft.applied_on ?? ""}
-          onChange={(event) => {
+          error={errors.applied_on}
+          onUnclear={(isUnclear) => markUnclear("applied_on", isUnclear)}
+          onChange={(applied_on) => {
             setFilled(null);
-            set({ applied_on: event.target.value || null });
+            set({ applied_on });
           }}
         />
       </div>
@@ -163,11 +200,13 @@ function Fields({
           placeholder={m.application.nextActionPlaceholder}
           onChange={(event) => set({ next_action: event.target.value })}
         />
-        <TextField
+        <DateField
           label={m.application.nextActionOn}
-          type="date"
+          name="next_action_on"
           value={draft.next_action_on ?? ""}
-          onChange={(event) => set({ next_action_on: event.target.value || null })}
+          error={errors.next_action_on}
+          onUnclear={(isUnclear) => markUnclear("next_action_on", isUnclear)}
+          onChange={(next_action_on) => set({ next_action_on })}
         />
       </div>
       <TextArea
@@ -197,8 +236,9 @@ function More({
     () => draft.found_through !== null || draft.worked_there_before || draft.cv_id !== null,
   );
   return (
-    <details open={open} className="border-t pt-4">
-      <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+    <details open={open} className="group border-t pt-4">
+      <summary className="inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-accent underline-offset-4 hover:underline">
+        <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
         {m.application.more}
       </summary>
       <div className="mt-4 space-y-5">
@@ -268,7 +308,7 @@ export function AddApplication({
     onClose();
     void applicationsChanged();
   });
-  const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
+  const { changed } = form;
   const unsaved = useUnsaved(changed, onClose);
 
   return (
@@ -357,7 +397,7 @@ function EditApplication({
     form.setDraft({ ...draftOf(now), ...kept });
     setNewer(undefined);
   };
-  const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
+  const { changed } = form;
   const unsaved = useUnsaved(changed, onClose);
 
   const remove = async () => {

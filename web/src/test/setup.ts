@@ -28,6 +28,8 @@ HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogEle
 };
 HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
   this.removeAttribute("open");
+  // A browser only gives the focus back when the dialog is still in the page as it closes.
+  if (!this.isConnected) return;
   const before = focusedBefore.get(this);
   if (before instanceof HTMLElement && before.isConnected) before.focus();
 };

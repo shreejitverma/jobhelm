@@ -219,6 +219,31 @@ describe("the Jobs page", () => {
     expect(within(detail).queryByText(m.jobs.openPosting)).toBeNull();
   });
 
+  it("does not claim that a job is gone when its board is no longer watched", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=boards");
+    await user.click(
+      await screen.findByRole("button", { name: m.boards.remove("Copperline Electric") }),
+    );
+    await user.click(screen.getByRole("button", { name: m.boards.removeConfirm }));
+    await screen.findByText(m.boards.removed("Copperline Electric"));
+    const job = server.state.jobs.find((each) => each.title === "Electrician");
+    expect(job?.closed_at).not.toBeNull();
+
+    window.location.hash = `#/jobs?job=${job?.id}`;
+    const detail = within(await screen.findByRole("article", { name: m.jobs.detailLabel }));
+    expect(await detail.findByText(m.jobs.closedHint)).toBeVisible();
+    // The posting can still be there, so the words must fit that too.
+    expect(`${m.jobs.closed} ${m.jobs.closedHint}`).not.toMatch(/no longer on|has closed|is gone/);
+    expect(m.jobs.closed).not.toBe("Closed");
+    expect(detail.getByRole("link", { name: new RegExp(m.jobs.openPosting) })).toBeVisible();
+  });
+
+  it("calls the shortest date filter what it is", () => {
+    // The server answers it with everything dated yesterday or today.
+    expect(m.jobs.postedOptions["1"]).toBe("Since yesterday");
+  });
+
   it("opens a job that the list does not show, such as a closed one", async () => {
     const server = useServer();
     const closed = server.state.jobs.find((job) => job.closed_at);

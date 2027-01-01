@@ -124,8 +124,9 @@ export function UploadArea() {
         onFile={(file) => void upload(file)}
       />
       <p className="mt-3 hidden text-sm text-muted-foreground sm:block">{m.cv.drop}</p>
-      <details open={pasting} className="mt-3 w-full max-w-md">
-        <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+      <details open={pasting} className="group mt-3 w-full max-w-md">
+        <summary className="inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-accent underline-offset-4 hover:underline">
+          <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
           {m.cv.pasteInstead}
         </summary>
         <form

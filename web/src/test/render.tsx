@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "../app/app.tsx";
@@ -37,4 +37,16 @@ export function open(hash: string) {
 /** The requests that changed something. */
 export function changes(server: MockServer) {
   return server.requests.filter((request) => request.method !== "GET");
+}
+
+/**
+ * Fills in a part of a date, as in Chrome: no input event, an empty value, and only the field itself
+ * knows that something is there. jsdom has no such dates, so this stands in for one.
+ */
+export function halfFill(field: HTMLElement, isHalf = true) {
+  Object.defineProperty(field, "validity", {
+    configurable: true,
+    value: { badInput: isHalf, valid: !isHalf },
+  });
+  fireEvent.keyUp(field);
 }

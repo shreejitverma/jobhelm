@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Icon } from "./icons.tsx";
 
-export type MenuOption<T extends string> = { value: T; label: string; note?: string };
+export type MenuOption<T extends string> = { value: T; label: string };
 
 const EDGE = 8;
 

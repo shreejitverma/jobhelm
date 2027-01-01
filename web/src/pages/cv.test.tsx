@@ -131,6 +131,43 @@ describe("a CV without a file", () => {
   });
 });
 
+describe("the text of a CV", () => {
+  it("can be corrected after it was pasted", async () => {
+    const server = useServer();
+    const before = server.state.cvs[0]?.text ?? "";
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.changeText }));
+    const text = await screen.findByLabelText(m.cv.pasteCvLabel);
+    expect(text).toHaveValue(before);
+    await user.type(text, "More");
+    await user.click(screen.getByRole("button", { name: m.cv.saveText }));
+    await waitFor(() => expect(screen.queryByLabelText(m.cv.pasteCvLabel)).toBeNull());
+    expect(server.state.cvs).toHaveLength(1);
+    expect(server.state.cvs[0]?.text).toBe(`${before}More`);
+  });
+
+  it("does not replace a version from another window unseen", async () => {
+    const server = useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.changeText }));
+    const text = await screen.findByLabelText(m.cv.pasteCvLabel);
+    await user.clear(text);
+    await user.type(text, "Mine");
+    Object.assign(server.state.cvs[0] ?? {}, {
+      text: "Theirs",
+      updated_at: "2030-01-01T00:00:00Z",
+    });
+    const save = screen.getByRole("button", { name: m.cv.saveText });
+    await user.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Theirs");
+    expect(save).toBeDisabled();
+    expect(server.state.cvs[0]?.text).toBe("Theirs");
+    await user.click(screen.getByRole("button", { name: m.conflict.keepMine }));
+    await user.click(save);
+    await waitFor(() => expect(server.state.cvs[0]?.text).toBe("Mine"));
+  });
+});
+
 describe("AI help", () => {
   it("is optional and says so when it is off", async () => {
     useServer();
@@ -322,16 +359,31 @@ describe("what was typed and not saved", () => {
 });
 
 describe("a CV page that stays open", () => {
-  it("drops advice about a CV that was replaced", async () => {
+  it("keeps drafts from a CV that was replaced, and says so", async () => {
     const server = useServer();
     connectAi(server);
     const { user } = open("#/cv?job=2");
     await user.click(await screen.findByRole("button", { name: m.cv.improveButton }));
-    expect(await screen.findByText(m.cv.editTitle(1, 3))).toBeVisible();
+    await screen.findByText(m.cv.editTitle(1, 3));
+    await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.letter }));
+    // This one is still being written when the CV is replaced.
+    const release = holdBack((path) => path === "/api/ai/cover-letter");
+    await user.click(screen.getByRole("button", { name: m.cv.letterButton }));
     const input = screen.getByLabelText(m.cv.replace, { selector: "input" });
     await user.upload(input, new File(["A new CV with SQL"], "new.txt"));
-    await waitFor(() => expect(screen.queryByText(m.cv.editTitle(1, 3))).toBeNull());
-    expect(screen.getByRole("button", { name: m.cv.improveButton })).toBeVisible();
+    await screen.findByText("new.txt");
+    release();
+    await screen.findByText(m.cv.draftHint);
+    expect(
+      screen.getAllByText(m.cv.olderCv).filter((each) => each.closest("[hidden]") === null),
+    ).toHaveLength(1);
+
+    await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.improve }));
+    expect(screen.getByText(m.cv.editTitle(1, 3))).toBeVisible();
+    expect(screen.queryAllByText(m.cv.before)).toEqual([]);
+    expect(screen.getAllByText(m.cv.beforeOlder)).toHaveLength(3);
+    await user.click(screen.getByRole("button", { name: m.cv.improveAgain }));
+    await waitFor(() => expect(screen.getAllByText(m.cv.before)).toHaveLength(3));
   });
 
   it("compares with another job when the address names one", async () => {

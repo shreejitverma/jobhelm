@@ -168,6 +168,9 @@ const sent = (content: CvContent): Options =>
 const basedOn = (seen: string | null) => `?${new URLSearchParams({ based_on: seen ?? "" })}`;
 
 export const api = {
+  /** The cheapest question there is, to find out whether JobHelm answers. */
+  health: () => empty("GET", "/health"),
+
   jobs: (query: Partial<JobSearch>, signal?: AbortSignal) =>
     json<JobList>("GET", `/jobs${jobQueryString(query)}`, { signal }),
   /** With its description, which some boards only give one job at a time. */

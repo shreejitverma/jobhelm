@@ -2,8 +2,6 @@
 @import "@fontsource-variable/inter/wght.css";
 @import "@fontsource-variable/jetbrains-mono/wght.css";
 
-@custom-variant light (&:where([data-theme="light"] *));
-
 /* The exact tokens from docs/DESIGN.md. */
 :root {
   color-scheme: dark;

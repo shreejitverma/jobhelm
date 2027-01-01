@@ -27,6 +27,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // West of UTC and with summer time, because in UTC a wrong date calculation goes unnoticed.
+    env: { TZ: "America/Los_Angeles" },
     setupFiles: ["src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     css: false,

@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { addDays, formatDate, today } from "../lib/format.ts";
 import { m } from "../messages.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, halfFill, open, useServer } from "../test/render.tsx";
 
 const pages = () =>
   within(screen.getAllByRole("navigation", { name: m.app.mainNav })[0] as HTMLElement);
@@ -140,6 +140,28 @@ describe("people", () => {
     expect(screen.getByLabelText(new RegExp(m.people.notes))).toHaveValue("New number");
     await remove();
     await waitFor(() => expect(server.state.people[0]?.name).not.toBe("Imani Clarke"));
+  });
+
+  it("does not change the day someone was asked to one that is half filled in", async () => {
+    const server = useServer();
+    const person = server.state.people[0];
+    const application = server.state.applications.find((each) => each.role === "Electrician");
+    if (!person || !application) throw new Error("nobody to ask");
+    person.links = [{ application_id: application.id, asked_on: addDays(today(), -3) }];
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Electrician" }));
+    await user.click(await screen.findByRole("button", { name: m.people.changeDate }));
+    const day = screen.getByLabelText(m.people.askedDate);
+    const save = () => user.click(screen.getByRole("button", { name: m.common.save }));
+    halfFill(day);
+    await save();
+    expect(day).toHaveAccessibleDescription(m.dates.unclear);
+    halfFill(day, false);
+    fireEvent.change(day, { target: { value: addDays(today(), 2) } });
+    await save();
+    expect(day).toHaveAccessibleDescription(m.dates.future);
+    expect(changes(server)).toEqual([]);
+    expect(person.links[0]?.asked_on).toBe(addDays(today(), -3));
   });
 
   it("does not add someone twice when linking them fails", async () => {

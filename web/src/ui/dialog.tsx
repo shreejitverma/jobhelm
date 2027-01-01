@@ -3,8 +3,8 @@ import {
   type MouseEvent,
   type ReactNode,
   type SyntheticEvent,
-  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -20,7 +20,9 @@ import { Button, IconButton } from "./button.tsx";
  */
 function useModal(onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // Closing has to come before the dialog leaves the page, or the browser does not give the focus
+  // back to what opened it. The cleanup of a plain effect runs too late for that.
+  useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     dialog.showModal();
@@ -161,7 +163,12 @@ export function ConfirmDialog({
 export function useUnsaved(changed: boolean, close: () => void) {
   const [next, setNext] = useState<() => void>();
   useAskBeforeClosing(changed);
-  const leave = (go: () => void) => (changed ? setNext(() => go) : go());
+  // A date that is half filled in is known only to its field.
+  const hasHalfDate = () =>
+    [...document.querySelectorAll<HTMLInputElement>("dialog[open] input[type=date]")].some(
+      (field) => field.validity.badInput,
+    );
+  const leave = (go: () => void) => (changed || hasHalfDate() ? setNext(() => go) : go());
   return {
     close: () => leave(close),
     /** What a link to another page needs. One that opens in a new tab leaves the form alone. */

@@ -135,6 +135,12 @@ export const m = {
     at: (role: string, company: string) => `${role} at ${company}`,
   },
 
+  dates: {
+    unclear: "This is not a whole date. Fill in the day, the month, and the year, or clear it.",
+    year: "Check the year. Type all four figures.",
+    future: "This day is still to come.",
+  },
+
   errors: {
     unreachable: "JobHelm did not answer. Check that it is still running, then try again.",
     server: "Something went wrong inside JobHelm. Try again in a moment.",
@@ -231,7 +237,7 @@ export const m = {
     posted: "Posted",
     postedOptions: {
       any: "Any time",
-      "1": "Last 24 hours",
+      "1": "Since yesterday",
       "7": "Last 7 days",
       "14": "Last 2 weeks",
       "30": "Last 30 days",
@@ -249,7 +255,7 @@ export const m = {
     addedByYou: "Added by you",
     removedToast: (title: string) => `Removed ${title}.`,
     includeHidden: "Show hidden jobs",
-    includeClosed: "Show closed jobs",
+    includeClosed: "Show jobs that may be closed",
     clear: "Clear filters",
     found: (n: number) => `${count(n, "job", "jobs")} found`,
     alsoUnclear: (n: number) =>
@@ -273,8 +279,8 @@ export const m = {
     openPosting: "Open posting",
     checkCv: "Check my CV against this job",
     viewApplication: "View application",
-    closed: "Closed",
-    closedHint: "This job is no longer on the employer's board.",
+    closed: "May be closed",
+    closedHint: "JobHelm no longer sees this job. Open the posting to check it.",
     hiddenBadge: "Hidden",
     postedOn: (when: string) => `Posted ${when}`,
     firstSeen: (when: string) => `First seen ${when}`,
@@ -356,7 +362,7 @@ export const m = {
     linkChoose: "Choose a person",
     nameAt: (name: string, company: string) => `${name} (${company})`,
     asked: "I asked for a referral",
-    askedLabel: (name: string) => `I asked ${name} for a referral`,
+    askedLabel: (name: string) => `I asked for a referral: ${name}`,
     askedOn: (date: string) => `Asked on ${date}`,
     askedDate: "When did you ask?",
     askedRecently: "You asked for a referral this month",
@@ -662,6 +668,13 @@ export const m = {
     noteConflictBody: "It changed in another window after you opened it here.",
     noteKept: "Kept",
     replace: "Replace the file",
+    changeText: "Change the text",
+    saveText: "Save this text",
+    textInstead:
+      "JobHelm then uses this text in place of your file. The file on your computer stays as it is.",
+    conflictTitle: "This CV changed somewhere else",
+    conflictBody: "It changed in another window after you opened it here.",
+    conflictText: "Its text",
     uploading: "Reading your CV...",
     uploaded: (name: string) => `Read ${name}.`,
     wrongType: "Use a PDF, Word (.docx), Markdown, or text file.",
@@ -722,6 +735,9 @@ export const m = {
     improveNone: "No changes suggested. Your CV already fits this job well.",
     improveNoEdits: "No changes to the wording are suggested.",
     before: "Your CV now",
+    beforeOlder: "Your earlier CV",
+    olderCv:
+      "This was made from the CV you have replaced since, and its facts were checked against that one.",
     after: "Suggested",
     checkFacts: "Check these facts",
     leftOut: (n: number) =>

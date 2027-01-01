@@ -7,7 +7,7 @@ import { forget, useKept } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
-import { SelectField, TextArea, TextField } from "../ui/form.tsx";
+import { DateField, dateProblem, SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Facts, Loaded, Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { Conflict, differences, type Newer } from "./conflict.tsx";
@@ -165,10 +165,13 @@ function PersonHere({
   const notify = useNotify();
   const tracker = useTracker();
   const [busy, setBusy] = useState(false);
-  const [changing, setChanging] = useState(false);
   const link = person.links.find((each) => each.application_id === application?.id);
   const asked = link?.asked_on ?? null;
-  const [day, setDay] = useState(asked ?? today());
+  // Null while it is not being changed. A day that was typed stays when this is left.
+  const keptAs = `asked ${application?.id} ${person.id}`;
+  const [day, setDay] = useKept<string | null>(keptAs, null, (now) => now !== asked);
+  const changing = day !== null;
+  const [dayError, setDayError] = useState<string>();
 
   const setAsked = async (day: string | null) => {
     setBusy(true);
@@ -178,7 +181,7 @@ function PersonHere({
       if (id === undefined) return;
       await api.setAsked(id, person.id, { asked_on: day });
       await peopleChanged();
-      setChanging(false);
+      forget(keptAs);
       notify.say(day ? m.people.askedToast(person.name) : m.common.saved);
     } catch (error) {
       notify.problem(messageOf(error));
@@ -201,7 +204,6 @@ function PersonHere({
               className="text-accent underline underline-offset-4"
               onClick={() => {
                 setDay(asked);
-                setChanging(true);
               }}
             >
               {m.people.changeDate}
@@ -215,17 +217,25 @@ function PersonHere({
             className="mt-2 flex flex-wrap items-end gap-3"
             onSubmit={(event) => {
               event.preventDefault();
-              if (day) void setAsked(day);
+              const field = event.currentTarget.elements.namedItem("asked_on");
+              if (!(field instanceof HTMLInputElement)) return;
+              const problem =
+                dateProblem(field) ??
+                (day ? (day > today() ? m.dates.future : undefined) : m.dates.unclear);
+              setDayError(problem);
+              if (problem) field.focus();
+              else if (day) void setAsked(day);
             }}
           >
-            <TextField
+            <DateField
               label={m.people.askedDate}
-              type="date"
+              name="asked_on"
               max={today()}
               value={day}
-              onChange={(event) => setDay(event.target.value)}
+              error={dayError}
+              onChange={(next) => setDay(next ?? "")}
             />
-            <Button size="small" type="submit" busy={busy} disabled={!day || day > today()}>
+            <Button size="small" type="submit" busy={busy}>
               {m.common.save}
             </Button>
             <Button size="small" look="quiet" busy={busy} onClick={() => void setAsked(null)}>

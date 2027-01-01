@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetStore } from "../api/store.ts";
 import { addDays, formatFullDay, formatRelativeDay, today } from "../lib/format.ts";
+import { setPreference } from "../lib/preferences.ts";
 import { m } from "../messages.ts";
 import { changes, holdBack, open, useServer } from "../test/render.tsx";
 
@@ -66,6 +67,19 @@ describe("the first visit", () => {
     await user.type(await screen.findByLabelText(m.looking.text), "nurse");
     await user.click(screen.getByRole("button", { name: m.setup.skipAll }));
     expect(await screen.findByText(new RegExp(m.today.newJobsHint("nurse")))).toBeVisible();
+  });
+
+  it("forgets the old words when they are cleared in a second setup", async () => {
+    useServer();
+    setPreference("lookingFor", { text: "nurse", place: "", levels: [], workplaces: [] });
+    const { user } = open("#/setup");
+    const text = await screen.findByLabelText(m.looking.text);
+    expect(text).toHaveValue("nurse");
+    await user.clear(text);
+    await user.click(screen.getByRole("button", { name: m.setup.skipAll }));
+    await screen.findByText(m.today.newJobsTitle);
+    expect(screen.queryByText(new RegExp(m.today.newJobsHint("nurse")))).toBeNull();
+    expect(localStorage.getItem("jobhelm.lookingFor")).toBe("null");
   });
 
   it("does not interrupt someone who already has data", async () => {
@@ -246,6 +260,30 @@ it("says when JobHelm stops answering, and recovers", async () => {
   if (!notice) throw new Error("no notice");
   await user.click(within(notice).getByRole("button", { name: m.common.retry }));
   expect(await screen.findByText(m.insights.funnelTitle)).toBeVisible();
+  await waitFor(() => expect(screen.queryByText(m.app.unreachable)).toBeNull());
+});
+
+it("asks JobHelm again when nothing on the page is waiting for an answer", async () => {
+  const server = useServer();
+  const working = globalThis.fetch;
+  const { user } = open("#/settings?section=look");
+  await screen.findByRole("radio", { name: m.look.light });
+  await waitFor(() => expect(server.requests.length).toBeGreaterThan(3));
+  vi.stubGlobal("fetch", async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  window.location.hash = "#/insights";
+  await screen.findByText(m.app.unreachable);
+  window.location.hash = "#/settings?section=look";
+  await screen.findByRole("radio", { name: m.look.light });
+  const retry = () =>
+    within(screen.getByText(m.app.unreachable).parentElement as HTMLElement).getByRole("button", {
+      name: m.common.retry,
+    });
+  await user.click(retry());
+  expect(screen.getByText(m.app.unreachable)).toBeVisible();
+  vi.stubGlobal("fetch", working);
+  await user.click(retry());
   await waitFor(() => expect(screen.queryByText(m.app.unreachable)).toBeNull());
 });
 

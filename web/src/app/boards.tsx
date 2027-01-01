@@ -267,8 +267,9 @@ export function FindEmployers() {
           </Loaded>
         )}
       </div>
-      <details open={linkOpen} className="mt-6 border-t pt-4">
-        <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+      <details open={linkOpen} className="group mt-6 border-t pt-4">
+        <summary className="inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-accent underline-offset-4 hover:underline">
+          <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
           {m.boards.notFound}
         </summary>
         <div className="mt-4">

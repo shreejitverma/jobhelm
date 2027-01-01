@@ -307,6 +307,8 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     const jobs = makeJobs().filter((job) => job.source === key);
     const known = new Set(state.jobs.map((job) => job.id));
     state.jobs.push(...jobs.filter((job) => !known.has(job.id)));
+    const listed = new Set(jobs.filter((job) => !job.closed_at).map((job) => job.id));
+    for (const job of state.jobs) if (listed.has(job.id)) job.closed_at = null;
     const board = {
       key,
       company,
@@ -343,6 +345,8 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     };
 
     switch (at) {
+      case "GET /health":
+        return reply({ app: "jobhelm", version: "0.0.0" });
       case "GET /jobs":
         for (const name of query.keys()) {
           if (!FILTERS.includes(name)) throw new Refusal(`There is no filter called ${name}.`);
@@ -446,7 +450,10 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       }
       case "DELETE /boards/*":
         state.boards = state.boards.filter((board) => board.key !== first);
-        state.jobs = state.jobs.filter((job) => job.source !== first || job.application_id);
+        // Its jobs stay and count as closed, since nobody looks at them any more.
+        for (const job of state.jobs) {
+          if (job.source === first) job.closed_at ??= new Date().toISOString();
+        }
         return done();
       case "GET /catalog":
         return reply(EMPLOYERS.map(starter));

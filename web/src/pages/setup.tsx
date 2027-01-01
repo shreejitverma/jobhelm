@@ -40,7 +40,8 @@ export function SetupPage() {
   }, [index]);
 
   const keepLooking = () => {
-    if (filled.looking) setPreference("lookingFor", looking);
+    // Words that were cleared are gone too, or Today would still filter by them.
+    setPreference("lookingFor", filled.looking ? looking : null);
     forget(LOOKING);
   };
   const finish = () => {

@@ -224,7 +224,7 @@ function ConnectionNotice() {
               {reachable ? m.app.offline : m.app.unreachable}
             </p>
             {!reachable && (
-              <Button size="small" icon="refresh" onClick={retryFailed}>
+              <Button size="small" icon="refresh" onClick={() => void retryFailed()}>
                 {m.common.retry}
               </Button>
             )}
