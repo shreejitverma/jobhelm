@@ -78,6 +78,7 @@ pub(crate) fn unescape(escaped: &str) -> String {
 fn tokenize(html: &str, format: bool) -> String {
     let sink = Sink {
         out: RefCell::new(String::with_capacity(html.len())),
+        item_starts: Cell::new(false),
         skipping: Cell::new(false),
         format,
     };
@@ -92,6 +93,8 @@ fn tokenize(html: &str, format: bool) -> String {
 
 struct Sink {
     out: RefCell<String>,
+    /// Only spaces were written since the dash of a list item.
+    item_starts: Cell<bool>,
     /// Inside `<script>`, `<style>`, or another element nobody reads.
     skipping: Cell<bool>,
     /// Write line breaks for block elements.
@@ -118,11 +121,12 @@ impl Sink {
             return TokenSinkResult::Continue;
         }
         if self.format {
-            let mut out = self.out.borrow_mut();
             // `<li><p>` is one list item, not a bullet and then a paragraph.
-            if start && out.trim_end_matches(' ').ends_with("\n-") {
+            if start && self.item_starts.get() {
                 return TokenSinkResult::Continue;
             }
+            let mut out = self.out.borrow_mut();
+            let before = out.len();
             match name {
                 "li" if start => out.push_str("\n- "),
                 "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "table" | "hr"
@@ -130,6 +134,11 @@ impl Sink {
                 "br" | "div" | "tr" | "dt" | "dd" | "header" | "footer" => out.push('\n'),
                 "td" | "th" => out.push(' '),
                 _ => {}
+            }
+            if name == "li" && start {
+                self.item_starts.set(true);
+            } else if out[before..].contains('\n') {
+                self.item_starts.set(false);
             }
         }
         TokenSinkResult::Continue
@@ -142,6 +151,11 @@ impl TokenSink for Sink {
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
         match token {
             Token::CharacterTokens(text) if !self.skipping.get() => {
+                let words = text.trim_end_matches([' ', '\n', '\r', '\t']);
+                if !words.is_empty() {
+                    let is_dash = words == "-" && self.out.borrow().ends_with('\n');
+                    self.item_starts.set(is_dash);
+                }
                 if self.format {
                     // Line breaks in HTML source are only spaces.
                     self.out.borrow_mut().extend(text.chars().map(|c| {
@@ -174,6 +188,14 @@ mod tests {
             from_html(html),
             "About us\n\nWe care for people & pets daily.\n\n- Warm heart\n- Clean licence\n\n- Own car\n\nApply\nsoon \u{2013} now"
         );
+    }
+
+    #[test]
+    fn many_spaces_and_tags_are_read_quickly() {
+        let html = format!("{}{}end", " ".repeat(500_000), "<b>".repeat(500_000));
+        let start = std::time::Instant::now();
+        assert_eq!(from_html(&html), "end");
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

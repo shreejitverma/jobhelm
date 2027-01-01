@@ -685,7 +685,8 @@ impl<'a> Document<'a> {
         }
     }
 
-    /// The line of a job that starts a year or more after everything before it had ended.
+    /// The line of a job that starts a year or more after an earlier job, and everything else
+    /// before it, had ended.
     /// Study, volunteering, and a break that is written down all fill the time between.
     pub(super) fn gap(&self) -> Option<usize> {
         let mut spans: Vec<(i32, i32, usize)> = self
@@ -696,11 +697,13 @@ impl<'a> Document<'a> {
             .collect();
         spans.sort_unstable();
         let mut until: Option<i32> = None;
+        let mut had_job = false;
         for (start, end, line) in spans {
             let is_job = self.section_of(line) == Section::Experience;
-            if is_job && until.is_some_and(|until| start - until > 12) {
+            if is_job && had_job && until.is_some_and(|until| start - until > 12) {
                 return Some(line);
             }
+            had_job |= is_job;
             until = Some(until.map_or(end, |until| until.max(end)));
         }
         None
@@ -1077,6 +1080,21 @@ mod tests {
         };
         assert_eq!(gap("March 2020"), None);
         assert_eq!(gap("February 2020"), Some(3));
+    }
+
+    #[test]
+    fn a_gap_is_between_two_jobs() {
+        let gap = |text: &str| {
+            let cv = crate::from_text(&format!("Ana Ruiz\n\n{text}")).unwrap();
+            Document::new(&cv, 2026).gap()
+        };
+        let study = "Education\nBSc Biology, 2010 - 2014";
+        let job = "Experience\nBaker, 2018 - 2020";
+        assert_eq!(gap(&format!("{job}\n\n{study}")), None);
+        assert_eq!(
+            gap(&format!("{job}\nCook, 2008 - 2010\n\n{study}")),
+            Some(3)
+        );
     }
 
     #[test]

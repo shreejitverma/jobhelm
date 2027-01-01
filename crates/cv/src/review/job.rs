@@ -1,10 +1,12 @@
 //! Comparing a CV with a job text.
 
 use super::checks::{Found, JOB_TERMS_MISSING, JOB_TEXT_UNCLEAR};
-use super::posting::{Ask, asks};
-use crate::model::{CvConfidence, CvImportance, CvJobMatch, CvKeyword, CvText};
+use super::document::{Document, Section};
+use super::posting::{Ask, asks, fields_of_study, sentences};
+use super::posting_words::FIELDS;
+use crate::model::{CvConfidence, CvImportance, CvJobMatch, CvKeyword};
 use crate::terms;
-use crate::words::{phrases, tokens};
+use crate::words::{fold, key, phrases, tokens};
 use std::collections::{BTreeSet, HashSet};
 
 /// Below this share of the terms, in percent, a finding points to the lists. The usual share is
@@ -12,7 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 const LOW_COVERAGE: u32 = 20;
 
 /// Compares the two, and adds a finding when there is something to do.
-pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
+pub(super) fn compare(document: &Document<'_>, job: &str) -> (CvJobMatch, Option<Found>) {
+    let cv = document.cv;
     let wanted = asks(job);
     if wanted.is_empty() {
         let found = Found::new(
@@ -34,12 +37,17 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
     phrases(&text, &tokens(&text), |key, _, _| {
         written.insert(key.to_owned());
     });
+    let studied = studied(document);
     let has = |term: &Ask| match &term.known {
+        _ if term.is_field => studied.contains(&term.key),
         Some(asked) => known.iter().any(|term| term.shows(asked)),
         None => written.contains(&term.key),
     };
     let general = |term: &Ask| {
-        let asked = term.known.as_ref().filter(|_| !has(term))?;
+        let asked = term
+            .known
+            .as_ref()
+            .filter(|_| !term.is_field && !has(term))?;
         let said = known.iter().find(|said| asked.shows(said))?;
         let words: Vec<&str> = text[said.start..said.end].split_whitespace().collect();
         Some(words.join(" "))
@@ -77,6 +85,60 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
         )
     });
     summarise(keywords)
+}
+
+/// The subjects of the degrees in the CV. A heading such as "Education" is none, and neither are
+/// "communication skills" or English at school.
+fn studied(document: &Document<'_>) -> HashSet<String> {
+    const DEGREES: &[&str] = &["bachelor's degree", "master's degree", "doctorate"];
+    const BEFORE_DEGREES: &[&str] = &[
+        "GCSEs",
+        "A levels",
+        "GED",
+        "BTEC",
+        "NVQ",
+        "high school diploma",
+    ];
+    let mut out = HashSet::new();
+    for (index, line) in document.lines.iter().enumerate() {
+        let text = match line.text.split_once(':') {
+            Some((_, rest)) if line.heading => rest,
+            _ if line.heading => continue,
+            _ => line.text,
+        };
+        for sentence in sentences(text) {
+            let known = terms::find(&sentence);
+            let names = |list: &[&str]| known.iter().any(|term| list.contains(&term.name));
+            let tokens = tokens(&sentence);
+            if document.section_of(index) == Section::Education {
+                if !names(BEFORE_DEGREES) {
+                    phrases(&sentence, &tokens, |key, _, _| {
+                        out.insert(key.to_owned());
+                    });
+                }
+                continue;
+            }
+            let word = |at: usize| fold(&sentence[tokens[at].start..tokens[at].end]);
+            let degree = (0..tokens.len())
+                .find(|&at| matches!(word(at).as_str(), "degree" | "diploma" | "graduate"));
+            if degree.is_none() && !names(DEGREES) {
+                continue;
+            }
+            out.extend(
+                fields_of_study(&sentence, &tokens)
+                    .into_iter()
+                    .map(|(start, end)| key(&sentence[start..end])),
+            );
+            // "Biology degree"
+            if let Some(degree) = degree {
+                let before = (degree.saturating_sub(3)..degree)
+                    .map(|first| &sentence[tokens[first].start..tokens[degree - 1].end])
+                    .find(|phrase| FIELDS.contains(&fold(phrase).as_str()));
+                out.extend(before.map(key));
+            }
+        }
+    }
+    out
 }
 
 /// The share of clear terms the CV has, and what to do about the rest.
@@ -145,6 +207,11 @@ fn stress(keyword: &CvKeyword) -> u32 {
 mod tests {
     use super::*;
     use crate::from_text;
+    use crate::model::CvText;
+
+    fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
+        super::compare(&Document::new(cv, 2026), job)
+    }
 
     fn lists(cv: &str, job: &str) -> (Vec<String>, Vec<String>) {
         let (comparison, _) = compare(&from_text(cv).unwrap(), job);
@@ -157,6 +224,54 @@ mod tests {
                 .collect()
         };
         (terms(true), terms(false))
+    }
+
+    #[test]
+    fn a_field_of_study_needs_a_degree_or_the_education_section() {
+        let asks = |field: &str| format!("Requirements\n- Bachelor's degree in {field}\n");
+        let has = |cv: &str, field: &str| {
+            let (matched, _) = lists(cv, &asks(field));
+            matched.iter().any(|term| term.eq_ignore_ascii_case(field))
+        };
+        for (cv, field) in [
+            (
+                "Ana Ruiz\n\nEducation\nLeeds High School, 2010",
+                "Education",
+            ),
+            ("Ana Ruiz\n\nWork History\nCook, Acme", "History"),
+            (
+                "Ana Ruiz\n\nSkills\nStrong communication skills",
+                "Communication",
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nMarketing assistant, film studio",
+                "Marketing",
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nGCSEs in English and Maths",
+                "English",
+            ),
+        ] {
+            assert!(!has(cv, field), "{field}: {cv}");
+        }
+        for (cv, field) in [
+            ("Ana Ruiz\nBA in Education, 2010", "Education"),
+            (
+                "Ana Ruiz\n\nEducation\nHistory, University of Leeds, 2010",
+                "History",
+            ),
+            ("Ana Ruiz\n\nEducation: BA English, 2010", "English"),
+            ("Ana Ruiz\nI have a biology degree.", "Biology"),
+        ] {
+            assert!(has(cv, field), "{field}: {cv}");
+        }
+        // A heading is no answer to a choice either.
+        let (matched, missing) = lists(
+            "Ana Ruiz\n\nEducation\nLeeds High School, 2010",
+            "Requirements\n- Degree in education, psychology or sociology\n",
+        );
+        assert_eq!(matched, Vec::<String>::new());
+        assert_eq!(missing, ["education", "psychology", "sociology"]);
     }
 
     #[test]

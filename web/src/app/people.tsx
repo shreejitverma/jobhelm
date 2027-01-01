@@ -126,28 +126,40 @@ export function PeopleHere({
 /** For someone who can help although they work elsewhere, such as a former colleague. */
 function LinkSomeone({ application, people }: { application: Application; people: Person[] }) {
   const notify = useNotify();
+  const [chosen, setChosen] = useState("");
+  const [busy, setBusy] = useState(false);
   if (people.length === 0) return null;
+  const link = async () => {
+    setBusy(true);
+    try {
+      await api.linkPerson(application.id, Number(chosen));
+      await peopleChanged();
+      setChosen("");
+    } catch (error) {
+      notify.problem(messageOf(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <SelectField
-      label={m.people.linkOther}
-      className="w-56"
-      value=""
-      onChange={async (event) => {
-        try {
-          await api.linkPerson(application.id, Number(event.target.value));
-          await peopleChanged();
-        } catch (error) {
-          notify.problem(messageOf(error));
-        }
-      }}
-    >
-      <option value="">{m.people.linkChoose}</option>
-      {people.map((person) => (
-        <option key={person.id} value={person.id}>
-          {person.company ? m.people.nameAt(person.name, person.company) : person.name}
-        </option>
-      ))}
-    </SelectField>
+    <>
+      <SelectField
+        label={m.people.linkOther}
+        className="w-56"
+        value={chosen}
+        onChange={(event) => setChosen(event.target.value)}
+      >
+        <option value="">{m.people.linkChoose}</option>
+        {people.map((person) => (
+          <option key={person.id} value={person.id}>
+            {person.company ? m.people.nameAt(person.name, person.company) : person.name}
+          </option>
+        ))}
+      </SelectField>
+      <Button size="small" busy={busy} disabled={!chosen} onClick={() => void link()}>
+        {m.people.link}
+      </Button>
+    </>
   );
 }
 
@@ -186,6 +198,32 @@ function PersonHere({
       if (!day) notify.say(m.common.saved);
       else if (reminder) notify.say(m.people.askedToast(person.name, formatDate(reminder)));
       else notify.say(m.people.askedNoReminder(person.name));
+    } catch (error) {
+      notify.problem(messageOf(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unlink = async () => {
+    if (!application) return;
+    setBusy(true);
+    try {
+      await api.unlinkPerson(application.id, person.id);
+      forget(keptAs);
+      await peopleChanged();
+      notify.say(m.people.unlinked(person.name), {
+        label: m.common.undo,
+        run: async () => {
+          try {
+            if (asked) await api.setAsked(application.id, person.id, { asked_on: asked });
+            else await api.linkPerson(application.id, person.id);
+            await peopleChanged();
+          } catch (error) {
+            notify.problem(messageOf(error));
+          }
+        },
+      });
     } catch (error) {
       notify.problem(messageOf(error));
     } finally {
@@ -245,6 +283,18 @@ function PersonHere({
               {m.people.notAsked}
             </Button>
           </form>
+        )}
+        {link && (
+          <Button
+            size="small"
+            look="quiet"
+            className="mt-1 -ml-2.5"
+            busy={busy}
+            aria-label={m.people.unlinkLabel(person.name)}
+            onClick={() => void unlink()}
+          >
+            {m.people.unlink}
+          </Button>
         )}
       </div>
       <div className="flex items-center gap-1">

@@ -67,7 +67,7 @@ Used for reading job locations (`crates/sources/data/places.tsv.gz`).
   - of each city, its name, country, region, and rounded population are kept, with its Latin-script spellings in other languages when it has 50,000 people or more;
   - names are also stored without case, accents, and punctuation, and the whole is sorted and compressed.
 
-Abbreviations such as `ON` and `NSW`, country names in other languages, and areas such as "EMEA" are JobHelm's own additions, in `crates/sources/src/place/tables.rs`.
+Abbreviations such as `ON` and `NSW`, country names in other languages, the names of counties in the United Kingdom and Ireland, and areas such as "EMEA" are JobHelm's own additions, in `crates/sources/src/place/tables.rs`.
 
 ## Rebuilding the tables
 

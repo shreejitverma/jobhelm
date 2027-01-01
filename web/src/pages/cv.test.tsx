@@ -1,6 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { invalidate } from "../api/store.ts";
 import { Advice } from "../app/ai-help.tsx";
 import { m } from "../messages.ts";
 import { changes, holdBack, open, useServer } from "../test/render.tsx";
@@ -18,6 +19,55 @@ const connectAi = (server: ReturnType<typeof useServer>) => {
     has_key: true,
   };
 };
+
+describe("the CV page", () => {
+  it("still names the job it compares with when that leaves the pipeline", async () => {
+    const server = useServer();
+    const job = server.state.applications.find(
+      (each) => each.job_id !== null && each.stage === "applied",
+    );
+    if (!job) throw new Error("no application");
+    const name = m.common.at(job.role, job.company);
+    const { user } = open("#/cv");
+    const source = await screen.findByLabelText(m.cv.matchSource);
+    await waitFor(() => expect(within(source).getByText(name)).toBeInTheDocument());
+    await user.selectOptions(source, name);
+    job.stage = "rejected";
+    window.location.hash = "#/insights";
+    await screen.findByText(m.insights.funnelTitle);
+    await act(() => invalidate("applications"));
+    window.location.hash = "#/cv";
+    const again = await screen.findByLabelText(m.cv.matchSource);
+    await waitFor(() => expect(again).toHaveDisplayValue(name));
+    await user.selectOptions(again, m.cv.matchNone);
+    expect(again).toHaveDisplayValue(m.cv.matchNone);
+    expect(screen.queryByText(m.cv.matched)).toBeNull();
+  });
+
+  it("keeps the text open when a letter is typed and taken back", async () => {
+    useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.changeText }));
+    const field = await screen.findByLabelText(m.cv.pasteCvLabel);
+    await user.type(field, "x");
+    await user.type(field, "{Backspace}");
+    expect(screen.getByLabelText(m.cv.pasteCvLabel)).toBeVisible();
+  });
+
+  it("removes a CV once, however often the button is pressed", async () => {
+    const server = useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.common.remove }));
+    const question = within(await screen.findByRole("alertdialog"));
+    const release = holdBack((_, method) => method === "DELETE");
+    const confirm = question.getByRole("button", { name: m.common.remove });
+    await user.click(confirm);
+    await user.click(confirm);
+    release();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(changes(server).filter((each) => each.method === "DELETE")).toHaveLength(1);
+  });
+});
 
 describe("the CV check", () => {
   it("shows the score, how it adds up, and what to do about each finding", async () => {

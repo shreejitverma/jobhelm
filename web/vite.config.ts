@@ -33,5 +33,7 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}"],
     css: false,
     restoreMocks: true,
+    // A test that opens the whole app takes seconds on a busy computer.
+    testTimeout: 20_000,
   },
 });

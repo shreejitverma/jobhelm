@@ -10,6 +10,7 @@
 #   =      only with exactly these capitals
 #
 # When in doubt, use a bar or a line of its own. A comma claims that someone who has one has the other.
+# BS, BA, and MD count only where the words around make them degrees: see `is_degree` in terms.rs.
 # Plurals, hyphens, spaces, and accents are handled by the code, so they are not listed.
 
 # Education
@@ -27,7 +28,7 @@ q|City and Guilds, city & guilds
 
 # Driving and transport
 q|driving licence, driver's licence, driver's license, driver license, driver licence, driving license|full driving licence, full driving license|full uk licence, full uk driving licence
-q|HGV licence, =HGV, =LGV, lgv licence, hgv license|=Class 1, hgv class 1, class 1 licence|=Class 2, hgv class 2, class 2 licence
+q|HGV licence, lgv licence, hgv license|hgv class 1, lgv class 1, class 1 licence|hgv class 2, lgv class 2, class 2 licence
 q|CDL, =CDL, commercial driver's license, commercial driving licence|class a cdl, cdl class a|class b cdl, cdl class b
 q|CPC, =CPC|driver cpc
 q|forklift licence, forklift license, forklift certificate, forklift certification, =FLT licence
@@ -124,7 +125,7 @@ q|IPAF, =IPAF
 q|PASMA, =PASMA
 q|Gas Safe, gas safe registered, gas safe registration
 q|electrician's licence, electrical license, electrical licence, electrician's license|journeyman electrician, journeyman license, journeyman licence, journeyman card|master electrician, master electrician license
-q|OSHA certification, =OSHA|=OSHA 10, osha 10 hour|=OSHA 30, osha 30 hour
+q|OSHA certification, osha certified|=OSHA 10, osha 10 hour|=OSHA 30, osha 30 hour
 q|IOSH, =IOSH|iosh managing safely
 q|NEBOSH, =NEBOSH
 q|F-gas, f gas certification
@@ -395,7 +396,7 @@ q|CompTIA, =CompTIA|=CompTIA A+|=Security+, =CompTIA Security+|=Network+, =CompT
 q|CCNA, =CCNA
 q|CISSP, =CISSP
 q|ITIL, =ITIL
-q|scrum certification|=CSM, certified scrum master|=PSM, professional scrum master|=CSPO, certified scrum product owner
+q|scrum certification|certified scrum master, =CSM certification|=PSM, professional scrum master|=CSPO, certified scrum product owner
 s|CI/CD|=CI, continuous integration|continuous delivery|continuous deployment
 s|microservices, micro services
 s|distributed systems

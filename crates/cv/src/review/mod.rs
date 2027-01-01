@@ -14,6 +14,7 @@ use crate::model::{
 };
 pub use checks::{Check, Evidence, checks};
 use document::Document;
+pub(crate) use posting_words::FIELDS;
 
 const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and easy to read your CV is, not how good you are at your job. Employers use different systems and people, so no score can promise an interview.";
 
@@ -40,7 +41,7 @@ pub fn review(
     let job = job_description
         .filter(|text| !text.trim().is_empty())
         .map(|text| {
-            let (comparison, finding) = job::compare(cv, text);
+            let (comparison, finding) = job::compare(&document, text);
             found.extend(finding);
             comparison
         });

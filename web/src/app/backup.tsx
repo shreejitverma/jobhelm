@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, messageOf } from "../api/client.ts";
 import type { BackupSummary, RestoreDone } from "../api/types.ts";
-import { formatMoment, today } from "../lib/format.ts";
+import { formatFullMoment, today } from "../lib/format.ts";
 import { href, navigate } from "../lib/router.ts";
 import { saveFile } from "../lib/save-file.ts";
 import { m } from "../messages.ts";
@@ -34,14 +34,22 @@ export function SaveBackup() {
   );
 }
 
-/** What a restored backup could not bring, until it is connected again. */
+const AI = "ai";
+
+/**
+ * What a restored backup could not bring, until it is connected again. `again` has the address of
+ * each mail account, and `ai`.
+ */
 export function Reconnect({ again }: { again: string | null }) {
   const mail = useMail().data;
   const ai = useAi().data;
-  const missing = [
-    mail?.accounts.length === 0 && ("mail" as const),
-    ai?.provider === null && ("ai" as const),
-  ].filter((each) => each !== false && (again ?? "").split(",").includes(each));
+  const connected = mail?.accounts.map(({ address }) => address.toLowerCase());
+  const missing = (again ?? "")
+    .split(",")
+    .filter(Boolean)
+    .filter((each) =>
+      each === AI ? ai?.provider === null : connected && !connected.includes(each.toLowerCase()),
+    );
   if (missing.length === 0) return null;
   return (
     <section aria-label={m.backup.reconnectTitle}>
@@ -50,11 +58,11 @@ export function Reconnect({ again }: { again: string | null }) {
         <span className="mt-3 flex flex-wrap gap-3">
           {missing.map((each) => (
             <LinkButton
-              key={String(each)}
+              key={each}
               size="small"
-              href={href("settings", { section: String(each), again })}
+              href={href("settings", { section: each === AI ? "ai" : "mail", again })}
             >
-              {m.settings.sections[each === "mail" ? "mail" : "ai"]}
+              {each === AI ? m.settings.sections.ai : each}
             </LinkButton>
           ))}
         </span>
@@ -63,13 +71,36 @@ export function Reconnect({ again }: { again: string | null }) {
   );
 }
 
+let restored: RestoreDone | null = null;
+const listeners = new Set<() => void>();
+
+function setRestored(next: RestoreDone | null): void {
+  restored = next;
+  for (const listener of listeners) listener();
+}
+
+/** For tests only. */
+export const resetRestored = () => setRestored(null);
+
+/** Shows how a restore ended on any page, since the user may have moved on from Settings. */
+export function RestoreResult() {
+  const done = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => restored,
+  );
+  return done && <Restored done={done} />;
+}
+
 /** The end of a restore: what is back, what has to be connected again, and why. */
 function Restored({ done }: { done: RestoreDone }) {
   // Every page shows old data now, so each way on is a fresh start.
   const carryOn = (section?: "mail" | "ai") => {
     if (section) {
-      const again = [done.reconnect_mail.length > 0 && "mail", done.reconnect_ai && "ai"];
-      navigate("settings", { section, again: again.filter(Boolean).join(",") });
+      const again = [...done.reconnect_mail, ...(done.reconnect_ai ? [AI] : [])];
+      navigate("settings", { section, again: again.join(",") });
     }
     window.location.reload();
   };
@@ -132,7 +163,14 @@ const holds = (summary: BackupSummary) =>
 export function RestoreBackup() {
   const [file, setFile] = useState<File>();
   const [summary, setSummary] = useState<BackupSummary>();
-  const [done, setDone] = useState<RestoreDone>();
+  const notify = useNotify();
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -155,10 +193,11 @@ export function RestoreBackup() {
     setBusy(true);
     setFailure(undefined);
     try {
-      setDone(await api.restore(file));
+      setRestored(await api.restore(file));
       setSummary(undefined);
     } catch (error) {
-      setFailure(messageOf(error));
+      if (isShown.current) setFailure(messageOf(error));
+      else notify.problem(messageOf(error));
     } finally {
       setBusy(false);
     }
@@ -183,7 +222,9 @@ export function RestoreBackup() {
         <ConfirmDialog
           title={m.backup.confirmTitle}
           body={`${holds(summary)} ${
-            summary.last_change ? `${m.backup.lastChange(formatMoment(summary.last_change))} ` : ""
+            summary.last_change
+              ? `${m.backup.lastChange(formatFullMoment(summary.last_change))} `
+              : ""
           }${m.backup.confirmBody}`}
           confirm={m.backup.restore}
           busy={busy}
@@ -192,7 +233,6 @@ export function RestoreBackup() {
           onCancel={() => setSummary(undefined)}
         />
       )}
-      {done && <Restored done={done} />}
     </>
   );
 }

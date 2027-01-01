@@ -24,6 +24,17 @@ pub struct Target {
     pub options: Vec<String>,
 }
 
+/// Where the user's own things are, as the system says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    /// The home folder.
+    pub home: PathBuf,
+    /// Where apps keep their data: `XDG_DATA_HOME` on Linux, Roaming on Windows.
+    pub data: PathBuf,
+    /// The same for what stays on this computer.
+    pub local: PathBuf,
+}
+
 fn failed(error: &io::Error) -> Problem {
     Problem::new(
         Kind::Internal,
@@ -32,27 +43,27 @@ fn failed(error: &io::Error) -> Problem {
 }
 
 /// Makes the shortcut, or brings it up to date, and says where it is.
-pub fn create(target: &Target, home: &Path) -> Result<&'static str, Problem> {
+pub fn create(target: &Target, folders: &Folders) -> Result<&'static str, Problem> {
     if cfg!(target_os = "macos") {
-        mac::create(target, home)?;
+        mac::create(target, &folders.home)?;
         Ok("JobHelm is in your Applications folder. Open it from there, or search for JobHelm.")
     } else if cfg!(windows) {
-        windows::create(target, home)?;
+        windows::create(target, folders)?;
         Ok("JobHelm is in your Start menu.")
     } else {
-        linux::create(target, home)?;
+        linux::create(target, &folders.data)?;
         Ok("JobHelm is in your applications menu.")
     }
 }
 
 /// Takes the shortcut away. Fine when there is none.
-pub fn remove(home: &Path) -> Result<&'static str, Problem> {
+pub fn remove(folders: &Folders) -> Result<&'static str, Problem> {
     let removed = if cfg!(target_os = "macos") {
-        mac::remove(home)?
+        mac::remove(&folders.home)?
     } else if cfg!(windows) {
-        windows::remove(home)?
+        windows::remove(folders)?
     } else {
-        linux::remove(home)?
+        linux::remove(&folders.data)?
     };
     Ok(if removed {
         "The shortcut is gone. Your data and the program are still there."
@@ -132,14 +143,23 @@ fn write(path: &Path, content: &[u8]) -> io::Result<()> {
     fs::write(path, content)
 }
 
+fn not_ours(other: &Path) -> Problem {
+    Problem::new(
+        Kind::Conflict,
+        format!(
+            "There is another app at {}. Move it away first.",
+            other.display()
+        ),
+    )
+}
+
 /// A word for the shell, whatever is in it.
 fn shell_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 mod mac {
-    use super::{ID, Path, PathBuf, Problem, Target, failed, fs, io, shell_word, write};
-    use crate::Kind;
+    use super::{ID, Path, PathBuf, Problem, Target, failed, fs, io, not_ours, shell_word, write};
 
     const ICON: &[u8] = include_bytes!("../icons/jobhelm.icns");
 
@@ -180,16 +200,6 @@ mod mac {
     fn is_ours(bundle: &Path) -> bool {
         fs::read_to_string(bundle.join("Contents/Info.plist"))
             .is_ok_and(|info| info.contains(&format!("<string>{ID}</string>")))
-    }
-
-    fn not_ours(bundle: &Path) -> Problem {
-        Problem::new(
-            Kind::Conflict,
-            format!(
-                "There is another app at {}. Move it away first.",
-                bundle.display()
-            ),
-        )
     }
 
     fn build(target: &Target, bundle: &Path) -> io::Result<()> {
@@ -255,27 +265,22 @@ mod linux {
 
     const ICON: &[u8] = include_bytes!("../icons/jobhelm.png");
 
-    fn files(home: &Path) -> (PathBuf, PathBuf) {
-        // Where the desktop looks, unless the user moved it.
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|folder| folder.is_absolute() && folder.starts_with(home))
-            .unwrap_or_else(|| home.join(".local/share"));
+    fn files(data: &Path) -> (PathBuf, PathBuf) {
         (
             data.join(format!("applications/{ID}.desktop")),
             data.join(format!("icons/hicolor/512x512/apps/{ID}.png")),
         )
     }
 
-    pub(super) fn create(target: &Target, home: &Path) -> Result<(), Problem> {
-        let (entry, icon) = files(home);
+    pub(super) fn create(target: &Target, data: &Path) -> Result<(), Problem> {
+        let (entry, icon) = files(data);
         write(&icon, ICON)
             .and_then(|()| write(&entry, desktop_entry(target, &icon).as_bytes()))
             .map_err(|error| failed(&error))
     }
 
-    pub(super) fn remove(home: &Path) -> Result<bool, Problem> {
-        let (entry, icon) = files(home);
+    pub(super) fn remove(data: &Path) -> Result<bool, Problem> {
+        let (entry, icon) = files(data);
         let found = entry.exists();
         for file in [entry, icon] {
             if file.exists() {
@@ -328,7 +333,9 @@ mod linux {
 }
 
 mod windows {
-    use super::{Command, Path, PathBuf, Problem, Target, failed, fs, io, write};
+    use super::{
+        Command, Folders, Path, PathBuf, Problem, Target, failed, fs, io, not_ours, write,
+    };
 
     const ICON: &[u8] = include_bytes!("../icons/jobhelm.ico");
 
@@ -340,19 +347,45 @@ mod windows {
          $s.Arguments = $env:JOBHELM_ARGUMENTS; \
          $s.IconLocation = $env:JOBHELM_ICON; \
          $s.WindowStyle = 7; \
-         $s.Description = 'Your whole job search in one free, private app'; \
+         $s.Description = $env:JOBHELM_ABOUT; \
          $s.Save()";
 
-    fn files(home: &Path) -> (PathBuf, PathBuf) {
-        let data = home.join("AppData");
+    /// Prints what the shortcut that is there says about itself.
+    const READ: &str = "$ErrorActionPreference = 'Stop'; \
+         (New-Object -ComObject WScript.Shell).CreateShortcut($env:JOBHELM_LINK).Description";
+
+    /// What JobHelm's own shortcut says about itself.
+    const ABOUT: &str = "Your whole job search in one free, private app";
+
+    fn files(folders: &Folders) -> (PathBuf, PathBuf) {
         (
-            data.join("Roaming/Microsoft/Windows/Start Menu/Programs/JobHelm.lnk"),
-            data.join("Local/JobHelm/jobhelm.ico"),
+            folders
+                .data
+                .join("Microsoft/Windows/Start Menu/Programs/JobHelm.lnk"),
+            folders.local.join("JobHelm/jobhelm.ico"),
         )
     }
 
-    pub(super) fn create(target: &Target, home: &Path) -> Result<(), Problem> {
-        let (link, icon) = files(home);
+    /// Refuses a shortcut of that name that something else made.
+    fn check_ours(link: &Path) -> Result<(), Problem> {
+        if !link.exists() {
+            return Ok(());
+        }
+        let read = Command::new(super::powershell())
+            .args(["-NoProfile", "-NonInteractive", "-Command", READ])
+            .env("JOBHELM_LINK", link)
+            .output()
+            .map_err(|error| failed(&error))?;
+        if String::from_utf8_lossy(&read.stdout).trim() == ABOUT {
+            Ok(())
+        } else {
+            Err(not_ours(link))
+        }
+    }
+
+    pub(super) fn create(target: &Target, folders: &Folders) -> Result<(), Problem> {
+        let (link, icon) = files(folders);
+        check_ours(&link)?;
         let make = || -> io::Result<()> {
             write(&icon, ICON)?;
             if let Some(folder) = link.parent() {
@@ -361,6 +394,7 @@ mod windows {
             let done = Command::new(super::powershell())
                 .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
                 .env("JOBHELM_LINK", &link)
+                .env("JOBHELM_ABOUT", ABOUT)
                 .env("JOBHELM_PROGRAM", &target.program)
                 .env("JOBHELM_ARGUMENTS", arguments(target))
                 .env("JOBHELM_ICON", &icon)
@@ -376,8 +410,9 @@ mod windows {
         make().map_err(|error| failed(&error))
     }
 
-    pub(super) fn remove(home: &Path) -> Result<bool, Problem> {
-        let (link, icon) = files(home);
+    pub(super) fn remove(folders: &Folders) -> Result<bool, Problem> {
+        let (link, icon) = files(folders);
+        check_ours(&link)?;
         let found = link.exists();
         for file in [link, icon] {
             if file.exists() {
@@ -434,46 +469,69 @@ mod tests {
         );
     }
 
+    /// Folders that the user moved out of the home folder.
+    fn folders(home: &Path) -> Folders {
+        Folders {
+            home: home.join("home"),
+            data: home.join("elsewhere/data"),
+            local: home.join("elsewhere/local"),
+        }
+    }
+
+    #[test]
+    fn a_linux_entry_goes_where_the_desktop_looks() {
+        let home = tempfile::tempdir().unwrap();
+        let data = folders(home.path()).data;
+        linux::create(&target(), &data).unwrap();
+        let entry = data.join(format!("applications/{ID}.desktop"));
+        assert!(entry.exists());
+        assert!(linux::remove(&data).unwrap());
+        assert!(!entry.exists());
+    }
+
     #[test]
     fn a_shortcut_is_made_moved_and_removed() {
-        let home = tempfile::tempdir().unwrap();
+        let place = tempfile::tempdir().unwrap();
+        let folders = folders(place.path());
+        let home = &folders.home;
         let first = Target {
-            program: home.path().join("old/jobhelm"),
+            program: home.join("old/jobhelm"),
             options: Vec::new(),
         };
         let second = Target {
-            program: home.path().join("new/jobhelm"),
+            program: home.join("new/jobhelm"),
             options: Vec::new(),
         };
-        create(&first, home.path()).unwrap();
-        create(&second, home.path()).unwrap();
-        create(&second, home.path()).unwrap();
+        create(&first, &folders).unwrap();
+        create(&second, &folders).unwrap();
+        create(&second, &folders).unwrap();
         if cfg!(target_os = "macos") {
-            let app = home.path().join("Applications/JobHelm.app/Contents");
+            let app = home.join("Applications/JobHelm.app/Contents");
             let script = fs::read_to_string(app.join("MacOS/start-jobhelm")).unwrap();
             assert!(script.contains("new/jobhelm") && !script.contains("old/jobhelm"));
             let info = fs::read_to_string(app.join("Info.plist")).unwrap();
             assert!(info.contains(env!("CARGO_PKG_VERSION")));
             assert!(app.join("Resources/jobhelm.icns").exists());
-            let beside = fs::read_dir(home.path().join("Applications")).unwrap();
+            let beside = fs::read_dir(home.join("Applications")).unwrap();
             assert_eq!(beside.count(), 1, "nothing is left over");
         }
-        assert!(remove(home.path()).unwrap().contains("gone"));
-        assert!(remove(home.path()).unwrap().contains("no shortcut"));
+        assert!(remove(&folders).unwrap().contains("gone"));
+        assert!(remove(&folders).unwrap().contains("no shortcut"));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn another_app_with_the_same_name_is_left_alone() {
-        let home = tempfile::tempdir().unwrap();
-        let other = home.path().join("Applications/JobHelm.app/Contents");
+        let place = tempfile::tempdir().unwrap();
+        let folders = folders(place.path());
+        let other = folders.home.join("Applications/JobHelm.app/Contents");
         write(
             &other.join("Info.plist"),
             b"<string>com.example.other</string>",
         )
         .unwrap();
-        assert!(create(&target(), home.path()).is_err());
-        assert!(remove(home.path()).is_err());
+        assert!(create(&target(), &folders).is_err());
+        assert!(remove(&folders).is_err());
         assert!(other.join("Info.plist").exists());
     }
 }

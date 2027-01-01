@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::position::Position;
 use super::{Draft, MAX_PAGES, Source, day, join, raw_id};
-use crate::{BoardRead, SourceError, text};
+use crate::{BoardRead, CountryCode, SourceError, text};
 
 const HOST: &str = "api.smartrecruiters.com";
 
@@ -50,6 +50,7 @@ struct Company {
 struct Location {
     city: Option<String>,
     region: Option<String>,
+    country: Option<String>,
     full_location: Option<String>,
     remote: Option<bool>,
     hybrid: Option<bool>,
@@ -136,8 +137,10 @@ fn draft(source: &Source<'_>, job: Job) -> Draft {
         title: job.name,
         location: full.unwrap_or_else(|| {
             join(
-                place.map_or([None, None], |place| {
-                    [place.city.as_deref(), place.region.as_deref()]
+                place.map_or([None; 3], |place| {
+                    let country = place.country.as_deref().and_then(CountryCode::new);
+                    let country = country.map(CountryCode::name);
+                    [place.city.as_deref(), place.region.as_deref(), country]
                 }),
                 ", ",
             )

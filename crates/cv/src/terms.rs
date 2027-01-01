@@ -4,6 +4,7 @@
 //! [`FoundTerm::shows`]. `terms.txt` says how the list is written.
 
 use crate::dictionary::is_common;
+use crate::review::FIELDS;
 use crate::words::{Token, fold, key, phrases, tokens};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -157,6 +158,7 @@ const EVERYDAY: &[&str] = &[
     "Procreate",
     "Ashby",
     "Looker",
+    "Polish",
 ];
 
 /// Finds the known terms in a text, in order, longest first where they overlap.
@@ -173,6 +175,8 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
         for spelling in spellings {
             let fits = spelling.exact.is_none_or(|exact| {
                 same_capitals(written, exact)
+                    && (!matches!(exact, "BS" | "BA" | "MD") || is_degree(text, &tokens, first))
+                    && (exact != "Spring" || !is_season(text, &tokens, first))
                     && (!EVERYDAY.contains(&exact)
                         || !text[end..].starts_with('-') && !is_everyday(text, start, end))
                     && (exact.len() > 1 || is_language(text, &tokens, first))
@@ -249,6 +253,12 @@ fn is_everyday(text: &str, start: usize, end: usize) -> bool {
         "administrator",
         "administration",
         "dashboards",
+        "language",
+        "speaker",
+        "speakers",
+        "speaking",
+        "translator",
+        "interpreter",
     ];
     let before = text[..start]
         .trim_end_matches([' ', '\t'])
@@ -277,10 +287,96 @@ fn is_everyday(text: &str, start: usize, end: usize) -> bool {
     !names_a_tool
 }
 
+/// True when "Spring" is the time of the year, as in "Intern, Acme, Spring 2021".
+fn is_season(text: &str, tokens: &[Token], index: usize) -> bool {
+    let near = Nearby::new(text, tokens, index);
+    let next = near.word(1).unwrap_or_default();
+    let is_year = next.len() == 4
+        && (next.starts_with("19") || next.starts_with("20"))
+        && next.bytes().all(|byte| byte.is_ascii_digit());
+    is_year
+        || matches!(
+            fold(next).as_str(),
+            "autumn" | "break" | "fall" | "of" | "season" | "semester" | "summer" | "term"
+        )
+}
+
+/// Short names of degrees, which stand together: "BA or BS", "MD/PhD".
+const DEGREES: &[&str] = &[
+    "AB", "BA", "BEng", "BFA", "BS", "BSc", "DO", "MA", "MBA", "MD", "MS", "MSc", "PhD",
+];
+
+/// True when the words around `BS`, `BA`, or `MD` make it a degree. A British Standard, a
+/// business analyst, and the state of Maryland are written the same way.
+fn is_degree(text: &str, tokens: &[Token], index: usize) -> bool {
+    /// Words before a job or a standard: "Senior BA", "fitted to BS".
+    const BEFORE_OTHERS: &[&str] = &[
+        "agile",
+        "as",
+        "business",
+        "digital",
+        "experienced",
+        "it",
+        "junior",
+        "lead",
+        "principal",
+        "senior",
+        "technical",
+        "the",
+        "to",
+    ];
+    let near = Nearby::new(text, tokens, index);
+    let word = |steps: isize| near.word(steps).unwrap_or_default();
+    let (previous, next) = (fold(word(-1)), fold(word(1)));
+    let joins = |between: &str| matches!(between, "or" | "and");
+    let beside_a_degree = near.gap(0).trim() == "/" && DEGREES.contains(&word(1))
+        || near.gap(-1).trim() == "/" && DEGREES.contains(&word(-1))
+        || joins(&next) && DEGREES.contains(&word(2))
+        || joins(&previous) && DEGREES.contains(&word(-2));
+    if beside_a_degree || matches!(next.as_str(), "degree" | "degrees") {
+        return true;
+    }
+    if BEFORE_OTHERS.contains(&previous.as_str()) || next.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return false;
+    }
+    let opens = previous.is_empty() || matches!(previous.as_str(), "a" | "an");
+    // "Baltimore, MD" and "Ana Ruiz, MD" look the same.
+    if word(0) == "MD" && !opens {
+        return false;
+    }
+    let is_field = |from: isize| {
+        (1..=3).any(|count| {
+            let words: Vec<&str> = (from..from + count).map(word).collect();
+            FIELDS.contains(&fold(&words.join(" ")).as_str())
+        })
+    };
+    let names_a_school = || {
+        let places = [
+            "college",
+            "institute",
+            "polytechnic",
+            "school",
+            "university",
+        ];
+        near.line()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| places.contains(&fold(word).as_str()))
+    };
+    match next.as_str() {
+        "hons" | "honours" | "honors" | "from" | "required" | "preferred" => true,
+        "in" => word(2).starts_with(char::is_uppercase) || is_field(2),
+        _ => {
+            is_field(1)
+                || near.gap(0).contains([',', '-', '\u{2013}', '(', '|']) && names_a_school()
+        }
+    }
+}
+
 /// True when a single letter, `C` or `R`, can be the language: not a grade or a class, not
 /// an initial in a name, and not a part of something else, such as `C-suite` and `20 °C`.
 fn is_language(text: &str, tokens: &[Token], index: usize) -> bool {
-    let letter = Letter::new(text, tokens, index);
+    let letter = Nearby::new(text, tokens, index);
     !letter.is_part_of_something() && !letter.is_grade() && !letter.is_initial()
 }
 
@@ -348,8 +444,8 @@ const SUBJECTS: &[&str] = &[
     "spanish",
 ];
 
-/// One letter and the words of its line around it.
-struct Letter<'a> {
+/// A letter or a short word, and the words of its line around it.
+struct Nearby<'a> {
     text: &'a str,
     tokens: &'a [Token],
     index: usize,
@@ -357,7 +453,7 @@ struct Letter<'a> {
     line: (usize, usize),
 }
 
-impl<'a> Letter<'a> {
+impl<'a> Nearby<'a> {
     fn new(text: &'a str, tokens: &'a [Token], index: usize) -> Self {
         // Only the words nearby matter, and a line can be as long as the text.
         const NEAR: usize = 200;
@@ -385,6 +481,11 @@ impl<'a> Letter<'a> {
         let token = self.tokens.get(self.index.checked_add_signed(steps)?)?;
         (token.start >= self.line.0 && token.end <= self.line.1)
             .then(|| &self.text[token.start..token.end])
+    }
+
+    /// The part of its line that is near enough to matter.
+    fn line(&self) -> &'a str {
+        &self.text[self.line.0..self.line.1]
     }
 
     /// What stands between that word and the next.
@@ -613,7 +714,7 @@ mod tests {
             ("OSHA 10", "OSHA 30"),
             ("secret clearance", "top secret clearance"),
             ("ArcGIS", "QGIS"),
-            ("CSM", "PSM"),
+            ("Certified Scrum Master", "PSM"),
             ("Security+", "Network+"),
             ("CDL Class B", "CDL Class A"),
             ("FNP", "PMHNP"),
@@ -714,6 +815,76 @@ mod tests {
         }
         assert_eq!(names("Languages: Go, R, C"), ["Go", "R", "C"]);
         assert_eq!(names("Skills\nExcel\nWord"), ["Excel", "Microsoft Word"]);
+    }
+
+    #[test]
+    fn short_degrees_need_words_that_make_them_one() {
+        for text in [
+            "Installed fire alarms to BS 5839",
+            "Fitted cables to BS EN 1090",
+            "Senior BA",
+            "Senior BA, Acme Bank",
+            "Worked as a BA on a payments project",
+            "BA in a product team",
+            "Ward nurse, Baltimore, MD",
+            "Baltimore MD 21201",
+            "University of Maryland, Baltimore, MD",
+            "Ana Ruiz, MD",
+        ] {
+            let found = names(text);
+            assert!(
+                !found.iter().any(|name| name.ends_with("degree")),
+                "{text}: {found:?}"
+            );
+        }
+        for (text, name) in [
+            ("BS in Computer Science", "bachelor's degree"),
+            ("BS Biology, 2014", "bachelor's degree"),
+            ("BS in nursing", "bachelor's degree"),
+            ("BA History, First Class, 2011", "bachelor's degree"),
+            ("BA (Hons) Fine Art", "bachelor's degree"),
+            ("BA, University of Leeds", "bachelor's degree"),
+            ("BA/BS required", "bachelor's degree"),
+            ("a BA or BS", "bachelor's degree"),
+            ("B.A. 2011", "bachelor's degree"),
+            ("MD required", "medical degree"),
+            ("MD or DO", "medical degree"),
+            ("MD, Johns Hopkins University", "medical degree"),
+            ("M.D.", "medical degree"),
+        ] {
+            assert!(names(text).contains(&name), "{text}: {:?}", names(text));
+        }
+    }
+
+    #[test]
+    fn a_trade_or_a_role_is_no_certificate() {
+        for (text, asked) in [
+            ("HGV mechanic", "HGV licence"),
+            ("LGV fitter", "HGV licence"),
+            ("Class 1 listed buildings", "HGV Class 1"),
+            ("Class 2 medical devices", "HGV Class 2"),
+            ("Followed OSHA rules", "OSHA certification"),
+            ("CSM for 40 accounts", "scrum certification"),
+        ] {
+            assert!(!shows(text, asked), "{text} does not show {asked}");
+        }
+        assert!(shows("Class 1 licence", "HGV licence"));
+        assert!(shows("Certified Scrum Master", "scrum certification"));
+    }
+
+    #[test]
+    fn a_season_and_a_verb_are_no_skills() {
+        for text in [
+            "Software Intern, Acme, Spring 2021",
+            "Teaching assistant, Spring term",
+            "- Polish glassware and cutlery",
+        ] {
+            assert_eq!(names(text), Vec::<&str>::new(), "{text}");
+        }
+        assert_eq!(names("Java, Spring, SQL"), ["Java", "Spring", "SQL"]);
+        assert_eq!(names("Fluent in Polish"), ["Polish"]);
+        assert_eq!(names("- Polish and German"), ["Polish", "German"]);
+        assert_eq!(names("- Polish speaker"), ["Polish"]);
     }
 
     #[test]

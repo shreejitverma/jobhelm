@@ -2,6 +2,7 @@ import { type FormEvent, useId, useState } from "react";
 import { ApiError, api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { NewJob } from "../api/types.ts";
+import { forget, useKept } from "../lib/kept.ts";
 import { href, navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
@@ -14,6 +15,27 @@ const NEEDS_TEXT = 422;
 
 /** What to do when a job like this one is there already. */
 type Choice = Pick<NewJob, "replace" | "keep_both">;
+
+const KEPT_AS = "add job";
+type Typed = {
+  url: string;
+  text: string;
+  /** Undefined until the user types one. */
+  title: string | undefined;
+  company: string;
+  location: string;
+  withText: boolean;
+};
+const NOTHING: Typed = {
+  url: "",
+  text: "",
+  title: undefined,
+  company: "",
+  location: "",
+  withText: false,
+};
+const isTyped = ({ url, text, title = "", company, location }: Typed) =>
+  [url, text, title, company, location].some((each) => each.trim());
 
 /** The first line of a posting is nearly always its title. */
 function titleIn(text: string): string {
@@ -31,12 +53,10 @@ function titleIn(text: string): string {
 export function AddJob({ onClose }: { onClose: () => void }) {
   const notify = useNotify();
   const formId = useId();
-  const [url, setUrl] = useState("");
-  const [text, setText] = useState("");
-  const [title, setTitle] = useState<string>();
-  const [company, setCompany] = useState("");
-  const [location, setLocation] = useState("");
-  const [withText, setWithText] = useState(false);
+  // A pasted posting stays when the page behind this is left with Back.
+  const [form, setForm] = useKept(KEPT_AS, NOTHING, isTyped);
+  const { url, text, title, company, location, withText } = form;
+  const set = (change: Partial<Typed>) => setForm((now) => ({ ...now, ...change }));
   const [reason, setReason] = useState<string>();
   const [failure, setFailure] = useState<string>();
   /** Asked when a job like this one is there already. */
@@ -44,8 +64,11 @@ export function AddJob({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   // The title follows the text until the user types one.
   const shownTitle = title ?? titleIn(text);
-  const typed = [url, text, title ?? "", company, location].some((each) => each.trim());
-  const unsaved = useUnsaved(typed, onClose);
+  const close = () => {
+    forget(KEPT_AS);
+    onClose();
+  };
+  const unsaved = useUnsaved(isTyped(form), close);
 
   const save = async (event: FormEvent | null, choice: Choice = {}) => {
     event?.preventDefault();
@@ -65,7 +88,11 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       );
       void invalidate("jobs");
       const { job, can_follow: board } = added;
-      const message = added.is_new ? m.addJob.added(job.title) : m.addJob.known(job.title);
+      const message = added.is_new
+        ? m.addJob.added(job.title)
+        : choice.replace
+          ? m.addJob.replaced(job.title)
+          : m.addJob.known(job.title);
       if (board) {
         notify.say(m.addJob.addedFollow(message, job.company), {
           label: m.addJob.follow,
@@ -83,12 +110,12 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       } else {
         notify.say(message);
       }
-      onClose();
+      close();
       navigate("jobs", { job: job.id });
     } catch (error) {
       if (error instanceof ApiError && error.status === NEEDS_TEXT) {
         setReason(error.message);
-        setWithText(true);
+        set({ withText: true });
       } else if (isConflict(error) && !choice.replace && !choice.keep_both) {
         setQuestion(messageOf(error));
       } else {
@@ -129,7 +156,7 @@ export function AddJob({ onClose }: { onClose: () => void }) {
             optional={withText}
             placeholder="https://"
             value={url}
-            onChange={(event) => setUrl(event.target.value)}
+            onChange={(event) => set({ url: event.target.value })}
           />
           {reason && (
             <div role="status">
@@ -143,32 +170,32 @@ export function AddJob({ onClose }: { onClose: () => void }) {
                 rows={10}
                 value={text}
                 hint={m.addJob.textHint}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => set({ text: event.target.value })}
               />
               <TextField
                 label={m.addJob.jobTitle}
                 value={shownTitle}
                 autoComplete="off"
-                onChange={(event) => setTitle(event.target.value)}
+                onChange={(event) => set({ title: event.target.value })}
               />
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                 <TextField
                   label={m.addJob.company}
                   value={company}
                   autoComplete="off"
-                  onChange={(event) => setCompany(event.target.value)}
+                  onChange={(event) => set({ company: event.target.value })}
                 />
                 <TextField
                   label={m.addJob.location}
                   optional
                   value={location}
                   autoComplete="off"
-                  onChange={(event) => setLocation(event.target.value)}
+                  onChange={(event) => set({ location: event.target.value })}
                 />
               </div>
             </>
           ) : (
-            <Button look="quiet" size="small" onClick={() => setWithText(true)}>
+            <Button look="quiet" size="small" onClick={() => set({ withText: true })}>
               {m.addJob.noLink}
             </Button>
           )}

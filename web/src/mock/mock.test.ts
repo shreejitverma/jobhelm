@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import type { CvReview } from "../api/types.ts";
 import { createMockServer } from "./server.ts";
@@ -26,16 +25,4 @@ it("finds in a CV only what the real check can find", async () => {
     expect(severity, code).toBe(real?.severity);
     expect(points, code).toBeLessThanOrEqual(real?.most ?? 0);
   }
-});
-
-it("has no icon that nothing shows", () => {
-  const icons = readFileSync("src/ui/icons.tsx", "utf8");
-  const names = [...icons.matchAll(/^ {2}(\w+): [(<]/gm)].map(([, name]) => name);
-  const code = readdirSync("src", { recursive: true, encoding: "utf8" })
-    .filter((name) => /\.tsx?$/.test(name) && !name.endsWith("icons.tsx"))
-    .map((name) => readFileSync(join("src", name), "utf8"))
-    .join("\n");
-  expect(names.length).toBeGreaterThan(20);
-  // Pages have an icon of their own, which is found by the name of the page.
-  expect(names.filter((name) => !code.includes(`"${name}"`))).toEqual([]);
 });

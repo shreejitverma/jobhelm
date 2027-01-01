@@ -1813,6 +1813,67 @@ fn a_file_from_the_first_version_keeps_everything() {
 }
 
 #[test]
+fn a_file_from_the_first_version_can_be_backed_up_and_restored() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    std::fs::copy("tests/fixtures/first-release.db", at("jobhelm.db")).unwrap();
+    let mut store = Store::open(&at("jobhelm.db")).unwrap();
+    let before = (
+        store.applications().unwrap(),
+        store.jobs(&JobQuery::default()).unwrap(),
+        store.history(1).unwrap(),
+        store.suggestions().unwrap(),
+    );
+    store.backup(&at("backup.db")).unwrap();
+    let newer = store
+        .add_application(&draft("Beta", "Cook", Stage::Saved), days_ago(0))
+        .unwrap();
+
+    let mut as_is = |_: &mut Store| Ok(());
+    let done = store
+        .restore(&at("backup.db"), directory.path(), &mut as_is, days_ago(0))
+        .unwrap();
+    let after = (
+        store.applications().unwrap(),
+        store.jobs(&JobQuery::default()).unwrap(),
+        store.history(1).unwrap(),
+        store.suggestions().unwrap(),
+    );
+    assert_eq!(after, before);
+
+    store
+        .restore(&done.previous, directory.path(), &mut as_is, days_ago(0))
+        .unwrap();
+    assert!(store.applications().unwrap().contains(&newer));
+}
+
+#[test]
+fn a_file_from_the_first_version_never_uses_an_id_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("jobhelm.db");
+    std::fs::copy("tests/fixtures/first-release.db", &path).unwrap();
+    let mut store = Store::open(&path).unwrap();
+    let nurse = store.applications().unwrap().remove(0);
+    store
+        .delete_application(nurse.id, nurse.updated_at)
+        .unwrap();
+    let next = store
+        .add_application(&draft("Beta", "Cook", Stage::Saved), days_ago(0))
+        .unwrap();
+    assert_ne!(next.id, nurse.id);
+
+    let mine = Posting {
+        source: "added".into(),
+        ..posting("1", "Cashier")
+    };
+    let (first, _) = store.add_job(&mine, days_ago(1)).unwrap();
+    let described_at = first.described_at;
+    store.delete_job(first.id, "added", described_at).unwrap();
+    let (second, _) = store.add_job(&mine, days_ago(0)).unwrap();
+    assert_ne!(second.id, first.id);
+}
+
+#[test]
 fn notes_stay_with_their_cv() {
     let mut store = Store::in_memory().unwrap();
     let cv = store.add_cv("Ward", "", &"x", days_ago(9)).unwrap().id;

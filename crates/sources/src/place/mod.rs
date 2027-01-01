@@ -105,6 +105,8 @@ pub fn countries() -> Vec<Country> {
 pub struct Spot {
     /// The city's usual English name.
     pub city: Option<&'static str>,
+    /// The county or other part of the region, when the location names it.
+    pub area: Option<&'static str>,
     /// The state, province, or other first division of the country.
     pub region: Option<&'static str>,
     /// The country.
@@ -167,15 +169,15 @@ pub fn matches(place: &Place, wanted: &Place) -> Match {
     let wanted_spots = wanted
         .spots
         .iter()
-        .map(|spot| (spot.country, spot.region, spot.city));
+        .map(|spot| (spot.country, [spot.region, spot.area, spot.city]));
     wanted_spots
-        .chain(whole_countries.map(|code| (*code, None, None)))
-        .map(|(country, region, city)| covers(place, country, region, city))
+        .chain(whole_countries.map(|code| (*code, [None; 3])))
+        .map(|(country, wanted)| covers(place, country, wanted))
         .max()
         .unwrap_or(Match::No)
 }
 
-fn covers(place: &Place, country: CountryCode, region: Option<&str>, city: Option<&str>) -> Match {
+fn covers(place: &Place, country: CountryCode, [region, area, city]: [Option<&str>; 3]) -> Match {
     // Remote work in a country or region reaches every city in it. Otherwise
     // what the job does not say is unknown.
     let unsaid = if place.remote {
@@ -194,7 +196,16 @@ fn covers(place: &Place, country: CountryCode, region: Option<&str>, city: Optio
     let here = place.spots.iter().filter(|spot| spot.country == country);
     let named = here
         .map(|spot| {
-            let fit = agree(spot.region, region).min(agree(spot.city, city));
+            let in_area = match (spot.area, area) {
+                // In the same city, the county adds nothing.
+                _ if city.is_some() && spot.city == city => Match::Yes,
+                // "Silicon Valley" and "Bay Area" can be the same place.
+                (Some(given), Some(wanted)) if given != wanted => Match::Maybe,
+                (given, wanted) => agree(given, wanted),
+            };
+            let fit = agree(spot.region, region)
+                .min(agree(spot.city, city))
+                .min(in_area);
             if spot.certain {
                 fit
             } else {
@@ -205,7 +216,7 @@ fn covers(place: &Place, country: CountryCode, region: Option<&str>, city: Optio
     // An area such as "EMEA" gives the country without a spot.
     named.unwrap_or_else(|| {
         if place.countries.contains(&country) {
-            agree(None, region.or(city))
+            agree(None, region.or(area).or(city))
         } else {
             Match::No
         }

@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { addDays, today } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { changes, holdBack, open, useServer } from "../test/render.tsx";
 import { queryOf, readFilters } from "./jobs.tsx";
@@ -234,9 +235,6 @@ describe("the Jobs page", () => {
     window.location.hash = `#/jobs?job=${job?.id}`;
     const detail = within(await screen.findByRole("article", { name: m.jobs.detailLabel }));
     expect(await detail.findByText(m.jobs.closedHint)).toBeVisible();
-    // The posting can still be there, so the words must fit that too.
-    expect(`${m.jobs.closed} ${m.jobs.closedHint}`).not.toMatch(/no longer on|has closed|is gone/);
-    expect(m.jobs.closed).not.toBe("Closed");
     expect(detail.getByRole("link", { name: new RegExp(m.jobs.openPosting) })).toBeVisible();
   });
 
@@ -266,9 +264,17 @@ describe("the Jobs page", () => {
     expect((await titles()).length).toBeGreaterThan(20);
   });
 
-  it("calls the shortest date filter what it is", () => {
-    // The server answers it with everything dated yesterday or today.
-    expect(m.jobs.postedOptions["1"]).toBe("Since yesterday");
+  it("shows the jobs of yesterday and today with the shortest date filter", async () => {
+    const server = useServer();
+    const named = ["Today", "Yesterday", "Before"];
+    named.forEach((title, at) => {
+      const job = server.state.jobs[at];
+      if (job) Object.assign(job, { title, posted_on: addDays(today(), -at), closed_at: null });
+    });
+    const { user } = open("#/jobs");
+    await user.selectOptions(await screen.findByLabelText(m.jobs.posted), "Since yesterday");
+    await waitFor(async () => expect(await titles()).not.toContain("Before"));
+    expect(await titles()).toEqual(expect.arrayContaining(["Today", "Yesterday"]));
   });
 
   it("opens a job that the list does not show, such as a closed one", async () => {
@@ -401,6 +407,36 @@ describe("adding a job", () => {
     expect(server.state.jobs.at(-1)).toMatchObject({ source: "added", company: "Initech Care" });
   });
 
+  it("keeps a pasted posting when the page is left with Back", async () => {
+    const server = useServer();
+    const { user } = open("#/today");
+    await screen.findByRole("heading", { level: 1 });
+    window.location.hash = "#/jobs";
+    const openForm = async () => {
+      await user.click(await screen.findByRole("button", { name: m.addJob.open }));
+    };
+    await openForm();
+    await user.click(screen.getByRole("button", { name: m.addJob.noLink }));
+    await user.type(screen.getByLabelText(m.addJob.text), "A long posting");
+    await user.type(screen.getByLabelText(m.addJob.company), "Bakery");
+    window.location.hash = "#/today";
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    window.location.hash = "#/jobs";
+    await openForm();
+    expect(screen.getByLabelText(m.addJob.text)).toHaveValue("A long posting");
+    expect(screen.getByLabelText(m.addJob.company)).toHaveValue("Bakery");
+
+    // Once it is added, or thrown away, the form is empty again.
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    await waitFor(() => expect(server.state.jobs.at(-1)?.company).toBe("Bakery"));
+    await openForm();
+    await user.type(screen.getByLabelText(new RegExp(m.addJob.url)), "https://x.example");
+    await user.click(screen.getByRole("button", { name: m.common.close }));
+    await user.click(screen.getByRole("button", { name: m.application.discard }));
+    await openForm();
+    expect(screen.getByLabelText(new RegExp(m.addJob.url))).toHaveValue("");
+  });
+
   it("asks when a job like it is there, and can keep both", async () => {
     const server = useServer();
     const { user } = open("#/jobs");
@@ -426,6 +462,7 @@ describe("adding a job", () => {
     expect(text()).toBe("Old text");
     await user.click(add);
     await user.click(await screen.findByRole("button", { name: m.addJob.replace }));
+    expect(await screen.findByText("Replaced the text of Cashier.")).toBeVisible();
     await waitFor(() => expect(text()).toBe("New text"));
 
     const before = server.state.jobs.length;

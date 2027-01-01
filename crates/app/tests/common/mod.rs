@@ -110,6 +110,8 @@ pub struct FakeServices {
     pub min_interval: Mutex<Duration>,
     /// Permits to read a board, for tests that look at a refresh in progress.
     pub gate: Semaphore,
+    /// Permits to read mail, for tests that look at a check in progress.
+    pub mail_gate: Semaphore,
     /// What reading mail answers.
     pub mail: Mutex<Result<Vec<FolderRead>, MailError>>,
     /// What each mail read was asked.
@@ -126,6 +128,7 @@ impl Default for FakeServices {
             board_reads: Mutex::default(),
             min_interval: Mutex::default(),
             gate: Semaphore::new(Semaphore::MAX_PERMITS),
+            mail_gate: Semaphore::new(Semaphore::MAX_PERMITS),
             mail: Mutex::new(Ok(Vec::new())),
             mail_reads: Mutex::default(),
             asked: Mutex::default(),
@@ -208,6 +211,7 @@ impl Services for FakeServices {
             unread_since,
             password: password.expose().to_owned(),
         });
+        self.mail_gate.acquire().await.unwrap().forget();
         self.mail.lock().unwrap().clone()
     }
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {

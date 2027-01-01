@@ -100,7 +100,7 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
         interpret_page(page, &mut context, &mut collector);
         glyphs_left = collector.glyphs_left;
 
-        let rows = rows(collector.glyphs);
+        let rows = rows(collector.glyphs, deadline)?;
         let gutter = gutter(&rows, width, deadline)?;
         layout.columns |= gutter.is_some();
         layout.unreadable_characters += collector.unreadable;
@@ -625,7 +625,7 @@ struct Row {
 }
 
 /// Groups glyphs by baseline, and joins neighbours into runs with their spaces.
-fn rows(mut glyphs: Vec<Piece>) -> Vec<Row> {
+fn rows(mut glyphs: Vec<Piece>, deadline: &Deadline) -> Result<Vec<Row>, CvError> {
     glyphs.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
     let mut lines: Vec<Vec<Piece>> = Vec::new();
     for glyph in glyphs {
@@ -645,12 +645,12 @@ fn rows(mut glyphs: Vec<Piece>) -> Vec<Row> {
     for line in &mut lines {
         line.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
-    join_raised(&mut lines);
+    join_raised(&mut lines, deadline)?;
     let from_right = left > right;
-    lines
+    Ok(lines
         .into_iter()
         .filter_map(|line| row(line, from_right))
-        .collect()
+        .collect())
 }
 
 /// A run while its glyphs are put together, from left to right.
@@ -769,7 +769,7 @@ const SMALLER: f64 = 0.85;
 
 /// Puts raised endings, as in "18th", back into the line they belong to. They stand on a line of
 /// their own, a little higher, and each one touches a larger letter.
-fn join_raised(lines: &mut [Vec<Piece>]) {
+fn join_raised(lines: &mut [Vec<Piece>], deadline: &Deadline) -> Result<(), CvError> {
     /// Lines away that are looked at. Another column can have a line in between.
     const NEAR: usize = 4;
     /// Letters in one raised piece.
@@ -781,6 +781,7 @@ fn join_raised(lines: &mut [Vec<Piece>]) {
         let mut cluster: Vec<Piece> = Vec::new();
         let mut glyphs = small.into_iter().peekable();
         while let Some(glyph) = glyphs.next() {
+            deadline.check()?;
             let (end, size) = (glyph.end, glyph.size);
             let is_space = glyph.text.trim().is_empty();
             cluster.push(glyph);
@@ -805,10 +806,12 @@ fn join_raised(lines: &mut [Vec<Piece>]) {
         }
         lines[index] = kept;
         for (other, glyph) in moved {
+            deadline.check()?;
             let at = lines[other].partition_point(|one| one.start <= glyph.start);
             lines[other].insert(at, glyph);
         }
     }
+    Ok(())
 }
 
 /// True when a small piece stands right after or before a larger letter of the line, and a little
@@ -1455,6 +1458,20 @@ mod tests {
             mark_bullets(&mut rows, &dots, &soon()),
             Err(CvError::TimedOut)
         );
+        let letter = |at: u32, size: f64, height: f64| Piece {
+            baseline: height,
+            size,
+            ..piece(
+                "a",
+                f64::from(at) * 20.0 + height,
+                f64::from(at) * 20.0 + height + 4.0,
+            )
+        };
+        let mut lines = [
+            (0..wide).map(|at| letter(at, 10.0, 0.0)).collect(),
+            (0..wide).map(|at| letter(at, 7.0, 4.0)).collect(),
+        ];
+        assert_eq!(join_raised(&mut lines, &soon()), Err(CvError::TimedOut));
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "{:?}",

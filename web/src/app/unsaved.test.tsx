@@ -84,6 +84,8 @@ it("asks before quitting loses what was typed", async () => {
   expect(changes(server)).toEqual([]);
   await user.click(screen.getByRole("button", { name: m.quit.anyway }));
   await waitFor(() => expect(screen.getByText(m.quit.stopped)).toBeVisible());
+  expect(screen.getByText(/What you had typed and not saved is gone/)).toBeVisible();
+  expect(screen.queryByText(m.quit.saved)).toBeNull();
   // The page now says that the tab can be closed, so the browser must not ask.
   expect(asksBeforeClosing()).toBe(false);
 });

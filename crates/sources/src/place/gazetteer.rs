@@ -39,6 +39,8 @@ pub(super) struct City {
     pub(super) thousands: u32,
     /// Found by its own name, not by an old or foreign one.
     pub(super) own_name: bool,
+    /// The county or other area that the location names with it.
+    pub(super) area: Option<&'static str>,
 }
 
 /// Words for a region that people leave out.
@@ -125,8 +127,12 @@ impl Gazetteer {
             };
             gazetteer.regions.insert((country, code), region);
             let folded = fold(name);
-            // "State of Berlin" and "Lima region" are also just Berlin and Lima.
-            let plain = KINDS.iter().find_map(|kind| {
+            // "State of Berlin" and "Lima region" are also just Berlin and Lima, but
+            // Columbia is not the district.
+            let kinds = KINDS
+                .iter()
+                .filter(|_| (country.as_str(), code) != ("US", "DC"));
+            let plain = kinds.into_iter().find_map(|kind| {
                 let rest = folded
                     .strip_prefix(&format!("{kind} of "))
                     .or_else(|| folded.strip_suffix(&format!(" {kind}")));
@@ -187,6 +193,7 @@ pub(super) fn cities_named(folded: &str) -> Vec<City> {
                 region,
                 thousands,
                 own_name: fold(name) == folded,
+                area: None,
             })
         })
         .collect();

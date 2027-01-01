@@ -372,6 +372,10 @@ export const m = {
     addAnother: "Add someone else",
     linkOther: "Someone you already added",
     linkChoose: "Choose a person",
+    link: "Add to this application",
+    unlink: "Remove from this application",
+    unlinkLabel: (name: string) => `Remove from this application: ${name}`,
+    unlinked: (name: string) => `${name} is not part of this application any more.`,
     nameAt: (name: string, company: string) => `${name} (${company})`,
     asked: "I asked for a referral",
     askedLabel: (name: string) => `I asked for a referral: ${name}`,
@@ -422,6 +426,7 @@ export const m = {
     needsAll: "Add the text, the job title, and the employer.",
     added: (title: string) => `Added ${title}.`,
     known: (title: string) => `${title} was here already.`,
+    replaced: (title: string) => `Replaced the text of ${title}.`,
     addedFollow: (message: string, company: string) =>
       `${message} Do you want to see new jobs at ${company} too?`,
     follow: "Follow",
@@ -438,6 +443,7 @@ export const m = {
     unreadable:
       "This file could not be read. If it is kept online, download it first. Then choose it again.",
     waiting: "JobHelm is waiting for your answer",
+    unchecked: "JobHelm has not checked your last change, so nothing can be added yet.",
     answer: "Go to the question",
     hasNames: "Does the first row have the names of the columns?",
     firstRow: (cells: string) => `The first row: ${cells}`,
@@ -488,7 +494,7 @@ export const m = {
       `Last time: ${count(n, "application", "applications")} from ${file}, ${when}`,
     undone: (removed: number, kept: number) =>
       kept > 0
-        ? `Took back ${figure.format(removed)}. ${count(kept, "application", "applications")} stayed, because you changed them since.`
+        ? `Took back ${figure.format(removed)}. ${count(kept, "application", "applications")} stayed, because you changed ${kept === 1 ? "it" : "them"} since.`
         : `Took back ${count(removed, "application", "applications")}.`,
   },
 
@@ -501,6 +507,8 @@ export const m = {
       "Something you typed is not saved yet, and it is lost when JobHelm stops. Go back to the page where you typed it to save it.",
     stopped: "JobHelm has stopped",
     saved: "Everything is saved. You can close this tab.",
+    savedNotTyped:
+      "What you had typed and not saved is gone. Everything else is saved. You can close this tab.",
     againTitle: "To open it again",
     again:
       "Open JobHelm from your apps. If it is not there, type jobhelm in a terminal. Then reload this page, or let JobHelm open a new one.",

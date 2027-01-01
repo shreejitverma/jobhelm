@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { invalidate } from "../api/store.ts";
 import { addDays, formatDate, today } from "../lib/format.ts";
+import { forget, keep, keptValue } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { changes, halfFill, open, useServer } from "../test/render.tsx";
 
@@ -55,6 +56,38 @@ describe("people", () => {
     );
     expect(await here.findByText("Ben Osei")).toBeVisible();
     expect(server.state.people.at(-1)?.links[0]?.application_id).toBe(application.id);
+  });
+
+  it("links someone with a button, and can take that back", async () => {
+    const server = useServer();
+    const application = server.state.applications[0];
+    const person = server.state.people[0];
+    if (!application || !person) throw new Error("nothing to link");
+    person.company = "Somewhere Else";
+    person.links = [];
+    const isLinked = () =>
+      server.state.people[0]?.links.some((link) => link.application_id === application.id);
+    const { user } = open("#/pipeline");
+    await user.click(
+      (await screen.findAllByRole("button", { name: new RegExp(application.role) }))[0] as Element,
+    );
+    const here = within(await screen.findByRole("region", { name: m.people.here }));
+    await user.selectOptions(await here.findByLabelText(m.people.linkOther), String(person.id));
+    expect(isLinked()).toBe(false);
+    await user.click(here.getByRole("button", { name: m.people.link }));
+    const unlink = { name: m.people.unlinkLabel(person.name) };
+    await user.click(await here.findByRole("button", unlink));
+    await waitFor(() => expect(isLinked()).toBe(false));
+    await waitFor(() => expect(here.queryByRole("button", unlink)).toBeNull());
+    await user.click(await screen.findByRole("button", { name: m.common.undo }));
+    expect(await here.findByRole("button", unlink)).toBeVisible();
+    expect(isLinked()).toBe(true);
+  });
+
+  it("keeps a person typed for one employer when another with a longer name is closed", async () => {
+    keep("person new at Acme Health", { base: null, draft: {} });
+    forget("person new at Acme");
+    expect(keptValue("person new at Acme Health")).toBeDefined();
   });
 
   describe("when a person changed in another window", () => {

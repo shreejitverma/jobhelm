@@ -7,16 +7,18 @@ import { ConfirmDialog } from "../ui/dialog.tsx";
 import { Logo } from "../ui/icons.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
-let stopped = false;
+/** What became of the page's own text when JobHelm stopped. */
+type Ending = "saved" | "typed text lost";
+let stopped: Ending | null = null;
 const listeners = new Set<() => void>();
 
-function setStopped(next: boolean): void {
+function setStopped(next: Ending | null): void {
   stopped = next;
   for (const listener of listeners) listener();
 }
 
-/** True once the user has quit. Nothing on the page can work after that. */
-export function useStopped(): boolean {
+/** Set once the user has quit. Nothing on the page can work after that. */
+export function useStopped(): Ending | null {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
@@ -27,7 +29,7 @@ export function useStopped(): boolean {
 }
 
 /** For tests only. */
-export const resetStopped = () => setStopped(false);
+export const resetStopped = () => setStopped(null);
 
 /** JobHelm has no window to close, so this is how to stop it. */
 export function QuitButton() {
@@ -47,9 +49,10 @@ export function QuitButton() {
     setBusy(true);
     try {
       await api.quit(anyway);
+      const ending = hasUnsaved() ? "typed text lost" : "saved";
       // Nothing can be saved now, so the browser must not ask when the tab is closed.
       forgetAll();
-      setStopped(true);
+      setStopped(ending);
     } catch (error) {
       if (!anyway && isConflict(error)) {
         setReason(messageOf(error));
@@ -83,7 +86,7 @@ export function QuitButton() {
 }
 
 /** All there is after quitting: that it worked, and the way back. */
-export function Stopped() {
+export function Stopped({ ending }: { ending: Ending }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     document.title = m.app.title(m.quit.stopped);
@@ -99,7 +102,9 @@ export function Stopped() {
       >
         {m.quit.stopped}
       </h1>
-      <p className="mt-3 text-muted-foreground">{m.quit.saved}</p>
+      <p className="mt-3 text-muted-foreground">
+        {ending === "saved" ? m.quit.saved : m.quit.savedNotTyped}
+      </p>
       <h2 className="mt-8 font-bold">{m.quit.againTitle}</h2>
       <p className="mt-1 text-muted-foreground">{m.quit.again}</p>
     </main>

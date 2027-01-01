@@ -165,6 +165,8 @@ pub struct RefreshStatus {
     pub done: u32,
     /// Boards to read.
     pub total: u32,
+    /// Boards that answered with their jobs, or with some of them.
+    pub read: u32,
     /// New jobs found so far.
     pub added: u32,
     /// Boards left alone, because they were read a short while ago.
@@ -247,11 +249,22 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
         .ok_or_else(|| Problem::from(StoreError::NotFound("board")))
 }
 
-/// Takes back following a board that turned out not to be there. How the read
-/// went stays, so that trying again does not ask the service too often.
+/// Takes back following a board that turned out not to be there.
 async fn forget(app: &App, key: String) -> Result<(), Problem> {
-    app.with_store(move |store| store.remove(&format!("{WATCHED}{key}")))
+    app.with_store(move |store| store.at_once(|store| unfollow(store, &key)))
         .await
+}
+
+/// Stops following a board and closes its jobs. What is kept about it stops a
+/// board that is added again from being read too often.
+fn unfollow(store: &mut Store, key: &str) -> Result<(), StoreError> {
+    let now = Timestamp::now();
+    store.close_board(key, now)?;
+    let log_key = format!("{LOG}{key}");
+    let mut log: Log = store.get(&log_key)?.unwrap_or_default();
+    log.removed_at = Some(now);
+    store.put(&log_key, &log)?;
+    store.remove(&format!("{WATCHED}{key}"))
 }
 
 pub(crate) async fn is_watched(app: &App, key: &str) -> Result<bool, Problem> {
@@ -310,18 +323,10 @@ fn starter(entry: &CatalogEntry) -> StarterBoard {
 pub async fn remove(app: &App, key: String) -> Result<(), Problem> {
     app.with_store(move |store| {
         store.at_once(|store| {
-            let setting = format!("{WATCHED}{key}");
-            if store.get::<Watched>(&setting)?.is_none() {
+            if store.get::<Watched>(&format!("{WATCHED}{key}"))?.is_none() {
                 return Err(StoreError::NotFound("board"));
             }
-            let now = Timestamp::now();
-            store.close_board(&key, now)?;
-            // What is kept stops a board that is added again from being read too often.
-            let log_key = format!("{LOG}{key}");
-            let mut log: Log = store.get(&log_key)?.unwrap_or_default();
-            log.removed_at = Some(now);
-            store.put(&log_key, &log)?;
-            store.remove(&setting)
+            unfollow(store, &key)
         })
     })
     .await
@@ -378,6 +383,7 @@ async fn read_all(app: App, boards: Vec<BoardStatus>) {
                     Ok(Ok(read)) => {
                         let mut state = app.refresh_state();
                         state.added += read.outcome.added;
+                        state.read += u32::from(read.has_answered);
                         state.skipped += u32::from(read.too_soon_until.is_some());
                         read.error
                     }
@@ -401,6 +407,8 @@ async fn read_all(app: App, boards: Vec<BoardStatus>) {
 #[derive(Debug, Default)]
 pub(crate) struct Read {
     outcome: BoardOutcome,
+    /// It listed its jobs, or some of them.
+    has_answered: bool,
     /// When it may be read, if it was left alone because that is not now.
     pub(crate) too_soon_until: Option<Timestamp>,
     /// There is no such board.
@@ -488,6 +496,7 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
                 .as_ref()
                 .map_or_else(Some, |board| board.problem.as_ref());
             log.wait_for(refusal, now);
+            let has_answered = board.is_ok();
             let outcome = match board {
                 Ok(board) => {
                     // A feed is never complete, and that is no failure.
@@ -524,6 +533,7 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
             store.put(&log_key, &log)?;
             Ok(Read {
                 outcome,
+                has_answered,
                 too_soon_until: None,
                 is_gone: log.is_gone,
                 error: log.error,

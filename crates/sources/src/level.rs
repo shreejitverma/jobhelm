@@ -126,7 +126,15 @@ const APPRENTICES: &[&str] = &[
     "traineeprogramma",
 ];
 
-/// What follows "stage" when it is the English word, as in "Stage Manager".
+/// Words in a title that starts with "stage" when its employer writes French,
+/// Dutch, or Italian. Without one it is the English word, as in "Stage Rigger".
+const NOT_ENGLISH: &[&str] = &[
+    "aupres", "bij", "chez", "dans", "de", "des", "di", "du", "een", "en", "et", "h", "het", "la",
+    "le", "les", "maanden", "mesi", "mois", "per", "pour", "presso", "v", "van", "voor",
+];
+
+/// What follows "stage" when it is the English word even so, as in "Stage
+/// Manager (H/F)".
 const ENGLISH_STAGE: &[&str] = &[
     "carpenter",
     "crew",
@@ -148,7 +156,50 @@ const ENGLISH_STAGE: &[&str] = &[
     "technician",
 ];
 
-/// The same after "graduate", which also names a part of a university.
+/// Words before "placement" when it is about finding work or homes for others.
+const PLACES_OTHERS: &[&str] = &[
+    "adoption",
+    "career",
+    "child",
+    "direct",
+    "executive",
+    "foster",
+    "job",
+    "perm",
+    "permanent",
+    "staff",
+    "temp",
+    "temporary",
+];
+
+/// What follows "Co-op" when it is the name of the employer.
+const CO_OP_NAMES: &[&str] = &[
+    "academies",
+    "academy",
+    "bank",
+    "food",
+    "foods",
+    "funeralcare",
+    "group",
+    "insurance",
+    "legal",
+    "store",
+    "stores",
+    "supermarket",
+];
+
+/// Words of a title that has the employer after a dash: "Team Member - Co-op".
+const CO_OP_JOBS: &[&str] = &[
+    "cashier", "funeral", "member", "shop", "store", "teacher", "teaching",
+];
+
+/// Inns are called "The Kings Head" and the like.
+const INN_HEADS: &[&str] = &[
+    "bears", "boars", "bulls", "dukes", "horses", "kings", "lambs", "nags", "queens", "saracens",
+    "stags", "turks",
+];
+
+/// What follows "graduate" when it names a part of a university.
 const GRADUATE_SUBJECTS: &[&str] = &[
     "admissions",
     "affairs",
@@ -168,7 +219,7 @@ const BREAK: &str = "|";
 
 /// The version of [`level_of`]. Raise it with every change to what it answers,
 /// so that stored jobs are looked at again.
-pub const LEVEL_RULE: u32 = 2;
+pub const LEVEL_RULE: u32 = 3;
 
 /// Judges a role's level from its title, or `None` when the title does not say.
 ///
@@ -207,10 +258,13 @@ pub fn level_of(title: &str) -> Option<Level> {
 /// A title as lower-case words, with [`BREAK`] between its parts.
 struct Title {
     words: Vec<String>,
+    /// It has letters that English does not.
+    is_accented: bool,
 }
 
 impl Title {
     fn new(title: &str) -> Self {
+        let is_accented = title.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
         let title = title
             .to_lowercase()
             .replace(['\'', '\u{2019}', '.'], "")
@@ -241,7 +295,7 @@ impl Title {
         {
             words.truncate(to);
         }
-        Self { words }
+        Self { words, is_accented }
     }
 
     fn any(&self, test: impl Fn(&Self, usize) -> bool) -> bool {
@@ -298,6 +352,26 @@ impl Title {
         })
     }
 
+    /// "Director of Student Placement" looks after the placements.
+    fn is_in_charge_of(&self, i: usize) -> bool {
+        let words = &self.words[..i.min(self.words.len())];
+        let of = words.iter().rposition(|word| word == "of");
+        of.is_some_and(|of| !words[of..].iter().any(|word| word == BREAK) && self.is_led_before(i))
+    }
+
+    /// "Co-op", whose last word is before `end`, is the employer and not a job
+    /// for students.
+    fn is_co_op_name(&self, i: usize, end: usize) -> bool {
+        CO_OP_NAMES.contains(&self.at(end))
+            || (self.starts_at(i) && self.ends_at(end) && self.has(CO_OP_JOBS))
+    }
+
+    /// "Head" is the end of a name such as "The Kings Head".
+    fn is_inn(&self, i: usize) -> bool {
+        let part = self.words[..i].iter().rposition(|word| word == BREAK);
+        INN_HEADS.contains(&self.before(i)) || self.at(part.map_or(0, |part| part + 1)) == "the"
+    }
+
     /// The word starts its part of the title.
     fn starts_at(&self, i: usize) -> bool {
         matches!(self.before(i), "" | BREAK)
@@ -317,8 +391,11 @@ impl Title {
             "interns" | "internships" | "externships" | "placements" => {
                 !self.is_led_before(i) && !self.is_topic(i, i + 1, RUNS_PROGRAMMES)
             }
-            "internship" | "externship" | "coop" => !self.is_topic(i, i + 1, RUNS_PROGRAMMES),
-            "co" if next == "op" || next == "ops" => !self.is_topic(i, i + 2, RUNS_PROGRAMMES),
+            "internship" | "externship" => !self.is_topic(i, i + 1, RUNS_PROGRAMMES),
+            "coop" => !self.is_topic(i, i + 1, RUNS_PROGRAMMES) && !self.is_co_op_name(i, i + 1),
+            "co" if next == "op" || next == "ops" => {
+                !self.is_topic(i, i + 2, RUNS_PROGRAMMES) && !self.is_co_op_name(i, i + 2)
+            }
             "working" => matches!(next, "student" | "students"),
             // Banks call their internships this.
             "summer" if matches!(next, "analyst" | "associate" | "student") => {
@@ -328,16 +405,24 @@ impl Title {
             | "year"
                 if next == "placement" =>
             {
-                !self.is_topic(i, i + 2, RUNS_PROGRAMMES)
+                !self.is_topic(i, i + 2, RUNS_PROGRAMMES) && !self.is_in_charge_of(i)
             }
             "placement" if matches!(next, "student" | "year") => true,
-            "placement" => i > 0 && (self.ends_at(i + 1) || next.starts_with("20")),
+            "placement" => {
+                i > 0
+                    && (self.ends_at(i + 1) || next.starts_with("20"))
+                    && !PLACES_OTHERS.contains(&before)
+                    && !self.is_in_charge_of(i)
+            }
             // French and Dutch for internship, where their employers write it.
             "stage" if self.starts_at(i) => {
                 // "Stage 6 mois" lasts six months; "Stage 2" is a step.
                 let numbered = next.starts_with(|c: char| c.is_ascii_digit());
                 let months = matches!(self.at(i + 2), "mois" | "mesi" | "months" | "maanden");
-                !ENGLISH_STAGE.contains(&next) && (!numbered || months)
+                let foreign = self.is_accented || self.has(NOT_ENGLISH);
+                !ENGLISH_STAGE.contains(&next)
+                    && (self.ends_at(i + 1) || foreign)
+                    && (!numbered || months)
             }
             // Also at the end of a French "(H/F) STAGE".
             "stage" => matches!(
@@ -416,7 +501,7 @@ impl Title {
                 "generation" | "gen" | "qualification" | "abatement" | "paint" | "time" | "hazard"
             ),
             "head" => {
-                self.ends_at(i + 1)
+                (self.ends_at(i + 1) && !self.is_inn(i))
                     || matches!(
                         next,
                         "of" | "chef"
@@ -559,6 +644,10 @@ mod tests {
             ("Chargé de recrutement F/H - Stage 6 mois", Some(Intern)),
             ("Receptionist turnante M/F STAGE", Some(Intern)),
             ("Opportunità di Stage", Some(Intern)),
+            ("Stage Assistant RH (H/F)", Some(Intern)),
+            ("Stage Développeur Web", Some(Intern)),
+            ("Stage Marketing bij een bank", Some(Intern)),
+            ("Data Analyst - Co-op", Some(Intern)),
             ("Stagiair Online Marketing", Some(Intern)),
             ("HR stagiair(e)", Some(Intern)),
             ("Estudiante en prácticas - Logística", Some(Intern)),
@@ -649,6 +738,12 @@ mod tests {
                 Some(Lead),
             ),
             ("Stage Manager", Some(Lead)),
+            ("Stage Operations Manager", Some(Lead)),
+            ("Director of Job Placement", Some(Lead)),
+            ("Director of Student Placement", Some(Lead)),
+            ("Talent Manager, Permanent Placement", Some(Lead)),
+            ("Operations Head", Some(Lead)),
+            ("Assistant Manager - The Nags Head", Some(Lead)),
             // The title does not say.
             ("Recruitment and Internship Coordinator", None),
             ("Coordinator, Internship Programs", None),
@@ -661,6 +756,13 @@ mod tests {
             ("Account Executive, Early Stage", None),
             ("Test Engineer - Stage Fluids", None),
             ("Stage Technician", None),
+            ("Stage Rigger", None),
+            ("Stage Rigger (m/f/d)", None),
+            ("Customer Team Member - Co-op", None),
+            ("Teacher of Science, Co-op Academy Leeds", None),
+            ("Recruiter, Direct Placement", None),
+            ("Chef - The Kings Head", None),
+            ("Chef de Partie, Queens Head", None),
             ("Stage 2 Process Technician", None),
             ("Post-doctorant - tensions par apprentissage", None),
             ("Growth Stage Investor", None),

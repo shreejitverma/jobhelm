@@ -1502,6 +1502,43 @@ async fn an_employer_that_is_gone_is_not_followed() {
 }
 
 #[tokio::test]
+async fn the_jobs_of_a_removed_employer_stay_closed_when_it_is_gone() {
+    let desk = Desk::new();
+    let add = || desk.post("/api/boards", json!({ "url": "greenhouse:acme" }));
+    let open = async || desk.get("/api/jobs").await.json()["total"].clone();
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    add().await;
+    assert_eq!(open().await, 1);
+    desk.delete("/api/boards/greenhouse:acme").await;
+    assert_eq!(open().await, 0);
+
+    desk.board(
+        "greenhouse:acme",
+        Err(SourceError::NotFound {
+            board: "greenhouse:acme".into(),
+        }),
+    );
+    assert_eq!(add().await.status, StatusCode::NOT_FOUND);
+    assert_eq!(open().await, 0);
+    // The second time, it is too soon to ask again.
+    *desk.services.min_interval.lock().unwrap() = Duration::from_hours(6);
+    assert_eq!(add().await.status, StatusCode::NOT_FOUND);
+    assert_eq!(open().await, 0);
+
+    // When the page is back, so are its jobs.
+    *desk.services.min_interval.lock().unwrap() = Duration::ZERO;
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    add().await;
+    assert_eq!(open().await, 1);
+}
+
+#[tokio::test]
 async fn a_board_without_jobs_raises_a_question_and_closes_nothing() {
     let desk = Desk::new();
     desk.board(

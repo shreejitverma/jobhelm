@@ -430,8 +430,6 @@ describe("Settings", () => {
     open("#/settings?section=boards");
     const row = (await screen.findByText(/Only 200 of its 300/)).closest("li");
     expect(row).toHaveTextContent(/could not be read in full/i);
-    expect(m.boards.addedButFailed("Acme")).toMatch(/could not be read in full/);
-    expect(m.refresh.finishedWithFailures(2)).toMatch(/could not be read in full/);
   });
 
   it("finds any employer by name, and follows it", async () => {

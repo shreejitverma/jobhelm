@@ -16,6 +16,7 @@ import { SettingsPage } from "../pages/settings.tsx";
 import { SetupPage } from "../pages/setup.tsx";
 import { TodayPage } from "../pages/today.tsx";
 import { ToastProvider } from "../ui/toast.tsx";
+import { RestoreResult } from "./backup.tsx";
 import { useApplications, useBoards } from "./data.ts";
 import { PanelProvider } from "./panels.tsx";
 import { Stopped, useStopped } from "./quit.tsx";
@@ -35,12 +36,14 @@ const PAGE_CONTENT: Record<Exclude<PageName, "setup">, () => React.ReactNode> = 
 };
 
 export function App() {
-  if (useStopped()) return <Stopped />;
+  const stopped = useStopped();
+  if (stopped) return <Stopped ending={stopped} />;
   return (
     <ToastProvider>
       <RefreshProvider>
         <PanelProvider>
           <Pages />
+          <RestoreResult />
         </PanelProvider>
       </RefreshProvider>
     </ToastProvider>

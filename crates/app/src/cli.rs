@@ -26,7 +26,7 @@ use crate::{
     secrets::Secrets,
     server::{self, AssetSource},
     services::Services,
-    shortcut::{self, Target},
+    shortcut::{self, Folders, Target},
     state::{blocking, folder_code},
 };
 
@@ -167,11 +167,16 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
         Some(Command::Where) => print(out, &format!("{}\n", folder.join(DATABASE).display()))?,
         Some(Command::Licenses) => print(out, &crate::licenses())?,
         Some(Command::Shortcut { remove }) => {
-            let home = directories::BaseDirs::new().ok_or_else(no_home)?;
+            let user = directories::BaseDirs::new().ok_or_else(no_home)?;
+            let folders = Folders {
+                home: user.home_dir().to_owned(),
+                data: user.data_dir().to_owned(),
+                local: user.data_local_dir().to_owned(),
+            };
             let done = if remove {
-                shortcut::remove(home.home_dir())?
+                shortcut::remove(&folders)?
             } else {
-                shortcut::create(&target, home.home_dir())?
+                shortcut::create(&target, &folders)?
             };
             print(out, &format!("{done}\n"))?;
         }
@@ -217,13 +222,20 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
     let give_up = async {
         app.until_quit().await;
         tokio::time::sleep(LAST_REQUESTS).await;
+    };
+    // A backup that is being brought back may have nobody waiting for the answer.
+    let ending = async {
+        let served = tokio::select! {
+            result = serving => result,
+            () = give_up => Ok(()),
+        };
         app.until_restored().await;
+        served
     };
     // Every change is complete or not there at all, so stopping at once is safe. At
     // worst, an AI key that was being changed has to be entered again.
     tokio::select! {
-        result = serving => result.map_err(|error| internal("JobHelm had to stop", &error))?,
-        () = give_up => {}
+        result = ending => result.map_err(|error| internal("JobHelm had to stop", &error))?,
         result = tokio::signal::ctrl_c() => {
             result.map_err(|error| internal("JobHelm cannot listen for Ctrl+C", &error))?;
         }
@@ -432,7 +444,7 @@ async fn refresh(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
         return Ok(ExitCode::SUCCESS);
     }
     let (boards, jobs) = (
-        count(status.total - status.skipped, "board", "boards"),
+        count(status.read, "board", "boards"),
         count(status.added, "new job", "new jobs"),
     );
     if status.skipped < status.total {

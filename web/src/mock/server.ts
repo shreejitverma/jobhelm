@@ -273,7 +273,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
   const refreshStatus = (): RefreshStatus => {
     const total = state.boards.length;
     if (refreshStarted === null)
-      return { running: false, done: 0, total: 0, added: 0, skipped: 0, failures: [] };
+      return { running: false, done: 0, total: 0, read: 0, added: 0, skipped: 0, failures: [] };
     const read = Math.min(total, Math.floor((Date.now() - refreshStarted) / 450));
     const failures = state.boards
       .filter((board) => board.error !== null)
@@ -282,6 +282,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       running: read < total,
       done: read,
       total,
+      read: read < total ? read : total - failures.length,
       added: 0,
       skipped: 0,
       failures: read < total ? [] : failures,
@@ -905,6 +906,13 @@ function previewOf(state: State, request: ImportRequest): ImportPreview {
   if (lines.length === 0) throw new Refusal("This file has no applications in it.");
   const fields =
     request.columns ?? names.map((name) => COLUMN_WORDS[name.toLowerCase()] ?? "notes");
+  const single = ["company", "role", "stage", "applied_on", "url"] satisfies ImportField[];
+  const twice = single.find((field) => fields.indexOf(field) !== fields.lastIndexOf(field));
+  if (twice) {
+    throw new Refusal(
+      `Two columns are set as the ${twice}. Choose one, and set the other as notes.`,
+    );
+  }
   const cell = (line: string[], field: ImportField) => line[fields.indexOf(field)] ?? "";
   const meaning = (word: string) =>
     request.stages?.[word] ?? STAGE_WORDS[word.toLowerCase()] ?? null;

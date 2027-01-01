@@ -40,6 +40,7 @@ SQLite through `rusqlite` with the `bundled` feature, WAL, foreign keys on, and 
 ```rust
 // Postings. `complete` is false when a board was only partly read: then nothing is closed.
 fn record_board(&mut self, source: &str, postings: &[Posting], complete: bool, now: Timestamp) -> Result<BoardOutcome>; // { added, updated, closed }
+fn record_read(&mut self, source: &str, postings: &ReadPostings, complete: bool, now: Timestamp) -> Result<BoardOutcome>; // the same, for postings whose texts were looked through before the store was locked
 fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, workplaces, posted_within_days, include_closed, include_hidden, limit, offset
 fn job(&self, id: i64) -> Result<Option<Job>>;
 fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
@@ -48,10 +49,13 @@ fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
 fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
 fn set_description(&mut self, job_id: i64, description: &str, now: Timestamp) -> Result<Job>; // fetched on its own; an empty one from a later read does not replace it
 fn claim_description(&mut self, job_id: i64, pause: SignedDuration, now: Timestamp) -> Result<bool>; // false when its service was asked less than `pause` ago
-fn add_job(&mut self, posting: &Posting, when_there: WhenThere, now: Timestamp) -> Result<(Job, bool)>; // one the user added; WhenThere: Update, Ask, or Refuse
+fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)>; // one the user added, and whether it is new; `add_text` in crates/app/src/jobs.rs asks before it replaces one
+fn jobs_named(&self, source: &str, external_id: &str) -> Result<Vec<Job>>; // the job with this id, and those the user kept next to it
 fn close_job(&mut self, job_id: i64, now: Timestamp) -> Result<Job>; // its employer closed it
-fn record_unwatched(&mut self, source: &str, postings: &[Posting], complete: bool, removed_at: Option<Timestamp>, now: Timestamp) -> Result<BoardOutcome>; // a board read for one job: its jobs are kept closed
+fn record_unwatched(&mut self, source: &str, postings: &ReadPostings, complete: bool, removed_at: Option<Timestamp>, now: Timestamp) -> Result<BoardOutcome>; // a board read for one job: its jobs are kept closed
 fn delete_job(&mut self, job_id: i64, source: &str, based_on: Option<Timestamp>) -> Result<()>; // refused while it has an application
+fn levels_after(&self, id: i64, limit: u32) -> Result<Vec<(i64, String, Option<Level>)>>; // with set_levels, works levels out again when the rule changed
+fn set_levels(&mut self, levels: &[(i64, Option<Level>)]) -> Result<()>;
 fn locations(&self) -> Result<Vec<String>>;              // every location as published, to compare with the place the user typed
 // Applications. Every stage change is recorded in history. An undone one is removed from it.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
@@ -61,7 +65,7 @@ fn applications(&self) -> Result<Vec<Application>>;
 fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
 fn overview(&self, today: Date) -> Result<Overview>;     // count per stage, funnel (furthest stage ever reached), rates, due actions, stale applications, weekly counts
 // Importing applications. All of them or none; `undo_import` keeps those the user has touched since.
-fn duplicates(&self, items: &[Imported]) -> Result<Vec<Option<Duplicate>>>; // the stored application, or the earlier row, that it seems to be a copy of
+fn duplicates(&self, items: &[&Imported]) -> Result<Vec<Option<Duplicate>>>; // the stored application, or the earlier row, that it seems to be a copy of
 fn import(&mut self, file_name: &str, items: &[Imported], now: Timestamp) -> Result<ImportDone>; // Imported: a draft, a stage it plainly went through before, and whether to add it although it looks like a copy
 fn last_import(&self) -> Result<Option<ImportRecord>>;
 fn undo_import(&mut self, id: i64) -> Result<ImportUndone>;
@@ -127,9 +131,13 @@ Triggers and views are switched off on every database JobHelm opens, and only wh
 Everything in the copy is read once, so that a value JobHelm does not know is found before it replaces good data.
 The backup is copied and brought up to date, the current data is saved as a dated copy next to the database, and the new data goes into the open database as one transaction.
 `crates/core/src/store/restore.rs` has tests that kill a real process at each of these steps.
+Within one program nothing can change between the dated copy and the new data.
+When `jobhelm restore` runs in a terminal while JobHelm is open in the browser, a change that is saved there in that short moment is in neither of the two.
 
 Migrations are numbered by their place in `MIGRATIONS` in `store/mod.rs`: never reorder them, and only add to the end after a release.
-`crates/core/tests/fixtures/first-release.db` was made by the version before people and pay, and a test opens it.
+`crates/core/tests/fixtures/first-release.db` was made by the first version on main (commit 1e35ddf), before people and pay.
+Tests open it, back it up, and restore it, so never make it again with a newer version.
+A table that is made again, as in `lasting_ids.sql`, must have the same SQL for everyone, because a backup is compared with it.
 
 An application can say how the job was found.
 Insights compares those ways only when two of them have at least 10 applications with an outcome each, and names a best one only when the 95% ranges do not overlap.
@@ -169,9 +177,9 @@ pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields, c
 pub fn search_directory(query: &str, limit: usize) -> Vec<CatalogEntry>; // about 25,000 employers by name; forgives case, accents, and small typos
 // Places. Read both the job's location and what the user typed, then compare.
 pub struct Place { pub countries: Vec<CountryCode>, pub spots: Vec<Spot>, pub remote: bool }
-pub struct Spot { pub city: Option<&'static str>, pub region: Option<&'static str>, pub country: CountryCode, pub certain: bool }
+pub struct Spot { pub city: Option<&'static str>, pub area: Option<&'static str>, pub region: Option<&'static str>, pub country: CountryCode, pub certain: bool }
 pub enum Match { No, Maybe, Yes }
-pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Cambridge" keeps every likely one, uncertain
+pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Cambridge" keeps every likely one, uncertain; `area` is a part of a region, such as Surrey
 pub fn matches(place: &Place, wanted: &Place) -> Match;
 pub fn countries() -> Vec<Country>;               // { code, name }, for a list to choose from
 pub const THIRD_PARTY_NOTICES: &str;              // docs/THIRD_PARTY.md; the licenses require the app to show it
@@ -185,6 +193,7 @@ Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the p
 Recruitee boards stop being public on 10 February 2027.
 A board that has closed or moved fails with `SourceError::NotFound`, which the app shows with a way to remove it.
 Show a `Match::Maybe` as "location unclear" instead of hiding it.
+A code that is both a state's and a country's, such as `IL`, is read by the city before it, and both ways when that does not settle it.
 
 ### mail
 
@@ -276,6 +285,7 @@ That is so only for the same data folder; with another one it stops, and says to
 
 `shortcut` adds JobHelm to the user's apps: `~/Applications/JobHelm.app` on macOS, a `.desktop` file on Linux, a Start menu link on Windows.
 It holds the path of the program, so running it again after a move repairs it, and it never touches an app that is not JobHelm's.
+It goes to the folder that the system names for the user's data, which need not be in the home folder.
 It starts JobHelm with the hidden option `--background`, which starts a second process and returns.
 Otherwise macOS would take the app to be open already, and opening it again would do nothing.
 A problem is then shown in a window, because there is no terminal.
@@ -283,6 +293,7 @@ A problem is then shown in a window, because there is no terminal.
 
 Settings has Quit, since there is no window to close.
 It asks first when boards or mail are being read, then finishes the requests that are running, and leaves one tidy file.
+A restore is finished first too, even when the tab that started it is closed.
 JobHelm never starts with the computer, and has no background service.
 
 The server binds to loopback only.
@@ -347,7 +358,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `GET /catalog` | | `StarterBoard[]`, the feeds first |
 | `GET /employers` | `query` | `StarterBoard[]`, the 12 best matches by name |
 | `POST /refresh` | | 202 and `RefreshStatus`; progress through `GET /refresh` |
-| `GET /refresh` | | `RefreshStatus` (running, done, total, added, skipped, failures) |
+| `GET /refresh` | | `RefreshStatus` (running, done, total, read, added, skipped, failures) |
 | `GET /applications` | | `Application[]` |
 | `POST /applications` | `ApplicationDraft` | `Application` |
 | `PUT /applications/{id}` | `ApplicationUpdate`: a draft with the `updated_at` it was made from, and for an Undo `undoes`, the `updated_at` of the change it reverses | `Application`; 409 when it has changed since |

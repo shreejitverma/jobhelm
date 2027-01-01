@@ -91,6 +91,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(include_str!("pay.sql")),
     Step::Sql(include_str!("people.sql")),
     Step::Code(jobs::read_pay),
+    Step::Sql(include_str!("lasting_ids.sql")),
 ];
 
 /// One change to the database.
@@ -303,8 +304,17 @@ fn check_based_on(stored: Timestamp, based_on: Timestamp) -> Result<()> {
     ))
 }
 
-/// Runs the steps this database has not had yet, all or nothing.
+/// Runs the steps this database has not had yet, all or nothing. A step can make
+/// a table again without removing what refers to it.
 fn migrate(connection: &Connection, steps: &[Step]) -> Result<()> {
+    let links: bool = connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let done = take_steps(connection, steps);
+    connection.pragma_update(None, "foreign_keys", links)?;
+    done
+}
+
+fn take_steps(connection: &Connection, steps: &[Step]) -> Result<()> {
     let transaction = Write::begin(connection)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let done = usize::try_from(version).map_err(|_| StoreError::TooNew)?;

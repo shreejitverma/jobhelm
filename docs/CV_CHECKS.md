@@ -166,6 +166,7 @@ A job may have dates, or how long it lasted, such as "2 years".
 JobHelm treats both as complete.
 When a year or more lies between two jobs, it mentions the second way as an option, and takes no points.
 Study, volunteering, and a break that is written down all fill the time.
+Time between study and a first job is not mentioned.
 
 ## With a job text
 
@@ -182,6 +183,9 @@ A list with noise in it makes people doubt themselves, so a term has to earn its
 What the text stresses most comes first: requirements before the rest, and what is named often before what is named once.
 Plurals, hyphens, and accents do not matter, and one of several choices ("Java or C#") is enough.
 That holds too when the text names one of them elsewhere, unless it asks for that one by itself.
+The subject of a degree counts only where the CV names a degree or in its education section, and never because of a heading such as "Education" or "Work History".
+Short capitals count as a degree or a certificate only where the words around them say so: not "BS 5839", "Senior BA", "Baltimore, MD", "HGV mechanic", or "CSM".
+When in doubt, JobHelm does not say that the CV has it.
 "C" and "R" count as languages only where they can be: not in "grade C or above", "C-suite", or "Anna R. Lopez".
 
 The goal is not 100%.

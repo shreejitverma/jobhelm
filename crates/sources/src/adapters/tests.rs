@@ -291,7 +291,7 @@ async fn smartrecruiters_reads_every_page_and_descriptions_on_request() {
         read.postings[0].url,
         "https://jobs.smartrecruiters.com/NorthMill/744000168756468"
     );
-    assert_eq!(read.postings[1].location, "Lille, Hauts-de-France");
+    assert_eq!(read.postings[1].location, "Lille, Hauts-de-France, France");
     assert_eq!(read.postings[1].workplace, Some(Workplace::Hybrid));
     let text = client
         .description(&board, "744000168756468")

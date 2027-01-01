@@ -195,7 +195,7 @@ pub(super) const TOO_BROAD: &[&str] = &[
 
 /// Fields of study, looked for after a degree.
 #[rustfmt::skip]
-pub(super) const FIELDS: &[&str] = &[
+pub(crate) const FIELDS: &[&str] = &[
     "accounting", "actuarial science", "aerospace engineering", "agriculture", "agronomy",
     "anthropology", "architecture", "biochemistry", "bioengineering", "bioinformatics", "biology",
     "biomedical engineering", "biostatistics", "business", "business administration",

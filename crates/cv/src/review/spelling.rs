@@ -271,6 +271,9 @@ const ALSO_NAMES: &[(&str, &str)] = &[
     ("wich", "which"),
 ];
 
+/// Entries of [`CERTAIN`] that are right in French: "Certificat d'aptitude professionnelle".
+const ALSO_FRENCH: &[&str] = &["certificat", "independant", "responsable"];
+
 /// What stands next to a calender, the machine that presses paper, rubber, and cloth.
 const NEAR_A_CALENDER: &[&str] = &[
     "assistant",
@@ -305,6 +308,9 @@ const NEAR_A_CALENDER: &[&str] = &[
 
 /// Lines at the top that hold the person's name, address, and links.
 const NAME_LINES: usize = 5;
+
+/// Words longer than this are no slips, and looking them up takes long.
+const LONGEST_QUESTIONED: usize = 30;
 
 /// Most unknown words looked up in one CV. A text with more is not English prose.
 const MAX_QUESTIONED: usize = 500;
@@ -396,6 +402,7 @@ fn words(
     slips: &mut Slips,
 ) {
     let text = item.text.as_str();
+    let (english, other) = small_words(text);
     for (index, token) in tokens.iter().enumerate() {
         let word = &text[token.start..token.end];
         let slip = |meant: &str| Slip {
@@ -411,7 +418,11 @@ fn words(
             continue;
         }
         if let Some((_, meant)) = CERTAIN.iter().find(|(wrong, _)| *wrong == folded) {
-            slips.certain.push(slip(meant));
+            if !ALSO_FRENCH.contains(&folded.as_str()) || (word.is_ascii() && english > other) {
+                slips.certain.push(slip(meant));
+            } else if word.bytes().all(|byte| byte.is_ascii_lowercase()) {
+                slips.unsure.push(slip(meant));
+            }
         } else if let Some((_, meant)) = ALSO_NAMES.iter().find(|(wrong, _)| *wrong == folded) {
             // With a capital it is a name, unless the capital only opens the line.
             let beside = |at: Option<usize>| {
@@ -475,7 +486,8 @@ fn may_be_questioned(item: &Item, tokens: &[Token], index: usize) -> bool {
     let text = item.text.as_str();
     let token = &tokens[index];
     let word = &text[token.start..token.end];
-    let plain = word.len() >= 6 && word.bytes().all(|byte| byte.is_ascii_alphabetic());
+    let plain = (6..=LONGEST_QUESTIONED).contains(&word.len())
+        && word.bytes().all(|byte| byte.is_ascii_alphabetic());
     let running = !matches!(
         item.section,
         Section::Top
@@ -543,9 +555,13 @@ fn grammar(item: &Item, slips: &mut Slips) {
 /// "a" or "an", where the spelling makes the sound certain.
 fn article_for(word: &str) -> Option<&'static str> {
     const SOUNDS_LIKE_YOU_OR_ONE: &[&str] = &[
-        "eu", "ew", "uni", "use", "usu", "usa", "uti", "ure", "uro", "ub", "uk", "one", "once",
+        "eu", "ew", "uni", "unan", "use", "usu", "usa", "ute", "uti", "uto", "ura", "ure", "uri",
+        "uro", "ub", "uk", "one", "once",
     ];
-    const SOUNDS_LIKE_UN: &[&str] = &["unim", "unin", "unid", "unig", "unill"];
+    const SOUNDS_LIKE_UN: &[&str] = &[
+        "unima", "unimpa", "unimpe", "unimpo", "unimpr", "unin", "unide", "unidio", "unign",
+        "unill", "oner",
+    ];
     let starts = |list: &[&str]| list.iter().any(|start| word.starts_with(start));
     match word.chars().next()? {
         // "An hour" and "a house", and in Britain "an hotel".
@@ -609,6 +625,31 @@ mod tests {
             assert_eq!(pairs(&slips.unsure), [], "{line}");
             assert_eq!(pairs(&slips.grammar), [], "{line}");
         }
+    }
+
+    #[test]
+    fn french_words_are_not_called_wrong() {
+        for line in [
+            "- Certificat d'aptitude professionnelle, Cuisine",
+            "- Ind\u{e9}pendant, Lyon",
+            "- Worked as an ind\u{e9}pendant for two years in the city",
+            "- Responsable Cuisine, Hotel du Lac",
+        ] {
+            assert_eq!(pairs(&slips(line).certain), [], "{line}");
+        }
+        let slips = slips("- Gave independant advice to the team");
+        assert_eq!(pairs(&slips.certain), [("independant", "independent")]);
+    }
+
+    #[test]
+    fn a_word_without_end_is_not_looked_up() {
+        let start = std::time::Instant::now();
+        let long = "custoemr".repeat(20_000);
+        assert_eq!(
+            questioned(&format!("- Served each {long} and the team")),
+            [""; 0]
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]
@@ -688,6 +729,9 @@ mod tests {
         for line in [
             "- It could of course be done in an hour",
             "- Wrote a user guide, a European survey, a one-page plan and a useful tool",
+            "- Inserted a urinary catheter, took a urine sample and booked a uterine scan",
+            "- Won a unanimous vote, fitted a unidirectional valve and drew a unimodal curve",
+            "- Kept an unimportant file and did an onerous task in an upright chair",
             "- Ran a unique unit, an unidentified sample, and an uninterrupted service",
             "- Led an honest review at a hotel and an hotel",
             "- Checked form i and part i of the file, and graded A and B stock",

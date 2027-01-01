@@ -41,10 +41,15 @@ export function keep(key: string, value: unknown, asks = true): void {
   changed();
 }
 
-/** Forgets one thing, or everything whose key starts with the same words and a space. */
 export function forget(key: string): void {
+  kept.delete(key);
+  changed();
+}
+
+/** Forgets everything whose key starts with these words and a space, when what it is about goes. */
+export function forgetAllOf(start: string): void {
   for (const each of [...kept.keys()]) {
-    if (each === key || each.startsWith(`${key} `)) kept.delete(each);
+    if (each.startsWith(`${start} `)) kept.delete(each);
   }
   changed();
 }

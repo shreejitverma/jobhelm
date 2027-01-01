@@ -1,6 +1,10 @@
 //! Names that the gazetteer does not have: abbreviations, other languages, and
 //! areas larger than a country.
 
+use std::{collections::HashMap, sync::LazyLock};
+
+use crate::fold::fold;
+
 /// Other names of countries, folded.
 pub(super) const COUNTRIES: &[(&str, &str)] = &[
     ("usa", "US"),
@@ -95,11 +99,6 @@ pub(super) const COUNTRIES: &[(&str, &str)] = &[
 pub(super) const REGIONS: &[(&str, &str, &str)] = &[
     ("washington state", "US", "WA"),
     ("new york state", "US", "NY"),
-    ("silicon valley", "US", "CA"),
-    ("bay area", "US", "CA"),
-    ("northern california", "US", "CA"),
-    ("southern california", "US", "CA"),
-    ("socal", "US", "CA"),
     ("dc", "US", "DC"),
     ("newfoundland", "CA", "05"),
     ("labrador", "CA", "05"),
@@ -116,6 +115,213 @@ pub(super) const REGIONS: &[(&str, &str, &str)] = &[
     ("sachsen anhalt", "DE", "14"),
     ("thuringen", "DE", "15"),
 ];
+
+/// Areas inside a region, by the region's country and GeoNames' code. England,
+/// Wales, Scotland, and Northern Ireland are the regions of the United Kingdom, and
+/// Ireland's are its provinces.
+pub(super) const PARTS: &[(&str, &str, &[&str])] = &[
+    (
+        "US",
+        "CA",
+        &[
+            "Bay Area",
+            "Northern California",
+            "Silicon Valley",
+            "SoCal",
+            "Southern California",
+        ],
+    ),
+    (
+        "GB",
+        "ENG",
+        &[
+            "Bedfordshire",
+            "Berkshire",
+            "Buckinghamshire",
+            "Cambridgeshire",
+            "Cheshire",
+            "Cornwall",
+            "County Durham",
+            "Cumbria",
+            "Derbyshire",
+            "Devon",
+            "Dorset",
+            "East Anglia",
+            "East Midlands",
+            "East Riding of Yorkshire",
+            "East Sussex",
+            "East Yorkshire",
+            "Essex",
+            "Gloucestershire",
+            "Greater Manchester",
+            "Hampshire",
+            "Herefordshire",
+            "Hertfordshire",
+            "Huntingdonshire",
+            "Isle of Wight",
+            "Kent",
+            "Lancashire",
+            "Leicestershire",
+            "Lincolnshire",
+            "Merseyside",
+            "Middlesex",
+            "Midlands",
+            "Norfolk",
+            "North East England",
+            "North West England",
+            "North Yorkshire",
+            "Northamptonshire",
+            "Northumberland",
+            "Nottinghamshire",
+            "Oxfordshire",
+            "Rutland",
+            "Shropshire",
+            "Somerset",
+            "South East England",
+            "South West England",
+            "South Yorkshire",
+            "Staffordshire",
+            "Suffolk",
+            "Surrey",
+            "Sussex",
+            "Teesside",
+            "Tyne and Wear",
+            "Warwickshire",
+            "West Midlands",
+            "West Sussex",
+            "West Yorkshire",
+            "Wiltshire",
+            "Worcestershire",
+            "Yorkshire",
+        ],
+    ),
+    (
+        "GB",
+        "WLS",
+        &[
+            "Anglesey",
+            "Blaenau Gwent",
+            "Brecknockshire",
+            "Caernarfonshire",
+            "Cardiganshire",
+            "Carmarthenshire",
+            "Ceredigion",
+            "Clwyd",
+            "Denbighshire",
+            "Dyfed",
+            "Flintshire",
+            "Glamorgan",
+            "Gwent",
+            "Gwynedd",
+            "Merionethshire",
+            "Monmouthshire",
+            "Montgomeryshire",
+            "Pembrokeshire",
+            "Powys",
+            "Radnorshire",
+            "Rhondda Cynon Taf",
+            "South Glamorgan",
+            "Vale of Glamorgan",
+            "West Glamorgan",
+        ],
+    ),
+    (
+        "GB",
+        "SCT",
+        &[
+            "Aberdeenshire",
+            "Angus",
+            "Argyll",
+            "Argyll and Bute",
+            "Ayrshire",
+            "Banffshire",
+            "Berwickshire",
+            "Caithness",
+            "Clackmannanshire",
+            "Dumfries and Galloway",
+            "Dumfriesshire",
+            "Dunbartonshire",
+            "East Ayrshire",
+            "East Dunbartonshire",
+            "East Lothian",
+            "East Renfrewshire",
+            "Fife",
+            "Highland",
+            "Inverclyde",
+            "Inverness-shire",
+            "Kinross-shire",
+            "Kirkcudbrightshire",
+            "Lanarkshire",
+            "Lothian",
+            "Midlothian",
+            "Moray",
+            "Nairnshire",
+            "North Ayrshire",
+            "North Lanarkshire",
+            "Orkney",
+            "Peeblesshire",
+            "Perth and Kinross",
+            "Perthshire",
+            "Renfrewshire",
+            "Ross-shire",
+            "Roxburghshire",
+            "Scottish Borders",
+            "Scottish Highlands",
+            "Selkirkshire",
+            "Shetland",
+            "South Ayrshire",
+            "South Lanarkshire",
+            "Stirlingshire",
+            "Sutherland",
+            "West Dunbartonshire",
+            "West Lothian",
+            "Wigtownshire",
+        ],
+    ),
+    (
+        "GB",
+        "NIR",
+        &[
+            "County Antrim",
+            "County Armagh",
+            "County Down",
+            "County Fermanagh",
+            "County Londonderry",
+            "County Tyrone",
+            "Fermanagh",
+            "Tyrone",
+        ],
+    ),
+    ("IE", "C", &["Leitrim", "Mayo"]),
+    (
+        "IE",
+        "L",
+        &["Laois", "Louth", "Meath", "Offaly", "Westmeath"],
+    ),
+    ("IE", "M", &["Clare", "Kerry", "Tipperary"]),
+    ("IE", "U", &["Donegal"]),
+];
+
+static PARTS_BY_NAME: LazyLock<HashMap<String, PartNamed>> = LazyLock::new(|| {
+    let parts = PARTS.iter().flat_map(|(country, code, names)| {
+        names
+            .iter()
+            .map(move |name| (fold(name), (*name, *country, *code)))
+    });
+    parts.collect()
+});
+
+/// The name of an area inside a region, its country, and GeoNames' code of the region.
+pub(super) type PartNamed = (&'static str, &'static str, &'static str);
+
+/// The area inside a region with this folded name.
+pub(super) fn part_named(folded: &str) -> Option<PartNamed> {
+    let plain = folded.strip_prefix("the ").unwrap_or(folded);
+    PARTS_BY_NAME.get(plain).copied()
+}
+
+/// Codes of countries that are also time zones.
+pub(super) const TIME_ZONES: &[&str] = &["EST", "ET", "PT"];
 
 /// Postal codes of regions, in capitals: the code, country, and GeoNames' code.
 /// The codes of US states are the same in GeoNames, so they are not here.
@@ -155,6 +361,7 @@ pub(super) const CITIES: &[(&str, &str)] = &[
     ("bombay", "mumbai"),
     ("cdmx", "mexico city"),
     ("frankfurt", "frankfurt am main"),
+    ("hull", "kingston upon hull"),
     ("newcastle", "newcastle upon tyne"),
     ("gurgaon", "gurugram"),
 ];
@@ -313,16 +520,13 @@ pub(super) const REMOTE: &[&str] = &[
     "virtual",
 ];
 
+/// Words for a side of a place. Names have them too: "East Sussex".
+pub(super) const SIDES: &[&str] = &[
+    "north", "south", "east", "west", "northern", "southern", "eastern", "western",
+];
+
 /// Words around a place that are not part of its name.
 pub(super) const AROUND: &[&str] = &[
-    "north",
-    "south",
-    "east",
-    "west",
-    "northern",
-    "southern",
-    "eastern",
-    "western",
     "a",
     "an",
     "any",

@@ -217,7 +217,7 @@ async fn refresh_reports_what_it_found_and_what_failed() {
     let (out, good) = home.run(&["refresh"]).await.unwrap();
     assert_eq!(
         out,
-        format!("Read 2 boards. Found 1 new job.\nglobex: {BOARD_FAILED}\n")
+        format!("Read 1 board. Found 1 new job.\nglobex: {BOARD_FAILED}\n")
     );
     assert!(!good);
 }
@@ -397,10 +397,15 @@ fn neighbour(answer: &'static str) -> u16 {
 
 /// Sends one request to a running copy, once it answers.
 async fn ask(port: u16, method: &str, path: &str) -> String {
+    ask_with(port, method, path, "{}").await
+}
+
+async fn ask_with(port: u16, method: &str, path: &str, body: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-JobHelm: 1\r\n\
-         Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     );
     loop {
         let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
@@ -471,6 +476,76 @@ async fn it_stops_cleanly_when_the_user_quits() {
     // Everything is in the one file.
     let left = home.data().join("jobhelm.db-wal");
     assert_eq!(std::fs::metadata(left).map_or(0, |file| file.len()), 0);
+}
+
+/// The tab that started it is gone, so nobody waits for the answer.
+#[tokio::test]
+async fn quitting_finishes_a_restore_that_waits_for_the_mail() {
+    use tokio::io::AsyncWriteExt;
+    let home = Home::new();
+    let backup = home.folder.path().join("then.db");
+    let now = Timestamp::now();
+    {
+        let mut store = home.store();
+        store.add_application(&draft("Then"), now).unwrap();
+        store.backup(&backup).unwrap();
+        store.add_application(&draft("Now"), now).unwrap();
+        let account =
+            json!({ "address": "sam@mail.example", "host": "imap.mail.example", "port": 993 });
+        store
+            .put("mail_account:sam@mail.example", &account)
+            .unwrap();
+    }
+    let secret = Secret::new(PASSWORD.to_owned());
+    let name = "mail:sam@mail.example at imap.mail.example:993";
+    home.secrets.set(name, &secret).unwrap();
+    let gate = &home.services.mail_gate;
+    gate.forget_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    let port = free_port();
+    let number = port.to_string();
+    let arguments = ["--port", number.as_str(), "--no-open"];
+    let send = async |path: &str, body: &[u8]| {
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-JobHelm: 1\r\n\
+             Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        stream
+    };
+    let requests = async {
+        ask(port, "GET", "/api/health").await;
+        let mail = send("/api/mail/sync", b"").await;
+        while home.services.mail_reads.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let restore = send("/api/restore", &std::fs::read(&backup).unwrap()).await;
+        loop {
+            let busy = ask(port, "POST", "/api/quit").await;
+            assert!(busy.starts_with("HTTP/1.1 409"), "{busy}");
+            if busy.contains("going back to your backup") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Let the whole upload arrive before the tab is closed.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop((mail, restore));
+        let body = r#"{"anyway":true}"#;
+        let answer = ask_with(port, "POST", "/api/quit", body).await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        gate.add_permits(1);
+    };
+    let (ended, ()) = tokio::join!(home.run(&arguments), requests);
+    assert!(ended.unwrap().1);
+    let left = home.store().applications().unwrap();
+    let companies: Vec<&str> = left.iter().map(|one| one.draft.company.as_str()).collect();
+    assert_eq!(companies, ["Then"]);
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ import type {
 } from "../api/types.ts";
 import { importChanged, useUndoImport } from "../app/imports.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
+import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { ALL_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -35,38 +36,52 @@ async function textOf(file: File): Promise<string> {
   }
 }
 
+const KEPT_AS = "import";
+
+/** The file with the answers so far. They stay when the page is left with Back. */
+type Draft = {
+  request: ImportRequest;
+  /** The last one that the server gave. */
+  preview: ImportPreview | null;
+  /** `preview` is about `request` as it is now, so what is added is what was seen. */
+  isChecked: boolean;
+};
+
+const hasAnswers = ({ file_name: _, text: __, ...answers }: ImportRequest) =>
+  Object.keys(answers).length > 0;
+
 /** Brings in applications from a spreadsheet. Nothing is added before the user has seen it all. */
 export function ImportPage() {
-  const [request, setRequest] = useState<ImportRequest>();
-  const [preview, setPreview] = useState<ImportPreview>();
+  const [draft] = useKept<Draft | null>(KEPT_AS, null);
+  const { request, preview = null, isChecked = false } = draft ?? {};
   const [done, setDone] = useState<ImportDone>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const latest = useRef(0);
 
-  const look = async (next: ImportRequest) => {
-    latest.current += 1;
-    const turn = latest.current;
-    setRequest(next);
+  /** Shows what a file and the answers so far would bring. Only the newest request counts. */
+  const look = async (next: ImportRequest, before: ImportPreview | null = preview) => {
+    const set = (seen: ImportPreview | null, isChecked: boolean) =>
+      keep(KEPT_AS, { request: next, preview: seen, isChecked } satisfies Draft, hasAnswers(next));
+    const isNewest = () => keptValue<Draft>(KEPT_AS)?.request === next;
+    set(before, false);
     setBusy(true);
     setFailure(undefined);
     try {
       const seen = await api.previewImport(next);
-      if (turn === latest.current) setPreview(seen);
+      if (isNewest()) set(seen, true);
     } catch (error) {
-      if (turn === latest.current) setFailure(messageOf(error));
+      if (isNewest()) setFailure(messageOf(error));
     } finally {
-      if (turn === latest.current) setBusy(false);
+      if (isNewest()) setBusy(false);
     }
   };
 
   const choose = async (file: File | undefined) => {
     if (!file) return;
-    setPreview(undefined);
+    forget(KEPT_AS);
     setDone(undefined);
     setFailure(undefined);
     if (/\.(xlsx?|ods|numbers)$/i.test(file.name)) {
-      setRequest(undefined);
       setFailure(m.importing.notCsv);
       return;
     }
@@ -75,20 +90,19 @@ export function ImportPage() {
       text = await textOf(file);
     } catch {
       // It was moved, or it is only in the cloud.
-      setRequest(undefined);
       setFailure(m.importing.unreadable);
       return;
     }
-    await look({ file_name: file.name, text });
+    await look({ file_name: file.name, text }, null);
   };
 
   const run = async () => {
-    if (!request) return;
+    if (!request || !isChecked) return;
     setBusy(true);
     setFailure(undefined);
     try {
       setDone(await api.runImport(request));
-      setPreview(undefined);
+      forget(KEPT_AS);
       void importChanged();
     } catch (error) {
       setFailure(messageOf(error));
@@ -96,6 +110,9 @@ export function ImportPage() {
       setBusy(false);
     }
   };
+
+  const hasNames = request?.has_names ?? (preview?.names_needed ? undefined : preview?.has_names);
+  const dateOrder = request?.date_order ?? preview?.date_order;
 
   return (
     <>
@@ -121,38 +138,43 @@ export function ImportPage() {
         )}
         {preview && request && (
           <>
-            <Card className={preview.names_needed ? WAITING : ""}>
+            <Card className={hasNames === undefined ? WAITING : ""}>
               <RadioChips
                 label={m.importing.hasNames}
                 options={[
                   { value: "yes", label: m.common.yes },
                   { value: "no", label: m.common.no },
                 ]}
-                value={preview.names_needed ? "" : preview.has_names ? "yes" : "no"}
+                value={hasNames === undefined ? "" : hasNames ? "yes" : "no"}
                 onChange={(answer) => void look({ ...request, has_names: answer === "yes" })}
               />
               <p className="mt-3 text-sm break-words text-muted-foreground">
                 {m.importing.firstRow(firstRow(preview))}
               </p>
             </Card>
-            <Columns preview={preview} onChange={(columns) => void look({ ...request, columns })} />
+            <Columns
+              preview={preview}
+              fields={request.columns ?? preview.columns.map((column) => column.field)}
+              onChange={(columns) => void look({ ...request, columns })}
+            />
             {preview.stage_words.length > 0 && (
               <Stages
                 preview={preview}
+                given={request.stages ?? {}}
                 onChange={(word, stage) =>
                   void look({ ...request, stages: { ...request.stages, [word]: stage } })
                 }
               />
             )}
             {preview.date_order_needed && (
-              <Card className={preview.date_order ? "" : WAITING}>
+              <Card className={dateOrder ? "" : WAITING}>
                 <RadioChips
                   label={m.importing.dateOrder}
                   options={[
                     { value: "day_first", label: m.importing.dayFirst },
                     { value: "month_first", label: m.importing.monthFirst },
                   ]}
-                  value={preview.date_order ?? ("" as DateOrder)}
+                  value={dateOrder ?? ("" as DateOrder)}
                   onChange={(date_order) => void look({ ...request, date_order })}
                 />
               </Card>
@@ -167,16 +189,26 @@ export function ImportPage() {
             />
             <div className="sticky bottom-20 flex flex-wrap items-center gap-4 rounded-card border bg-card p-4 nav:bottom-4">
               <div role="status" className="min-w-0 flex-1 basis-52 text-sm">
-                {isWaiting(preview) && (
+                {isChecked && isWaiting(preview) && (
                   <p className="flex items-center gap-2 font-semibold">
                     <Icon name="warning" className="size-4 text-warn" />
                     {m.importing.waiting}
                   </p>
                 )}
-                <p>{preview.blocked ?? m.importing.ready(preview.to_add, preview.to_skip)}</p>
+                <p>
+                  {isChecked
+                    ? (preview.blocked ?? m.importing.ready(preview.to_add, preview.to_skip))
+                    : busy
+                      ? m.common.loading
+                      : m.importing.unchecked}
+                </p>
               </div>
               {/* One way on at a time: on a phone, two buttons would cover the question itself. */}
-              {isWaiting(preview) ? (
+              {!isChecked ? (
+                <Button busy={busy} onClick={() => void look(request)}>
+                  {m.common.retry}
+                </Button>
+              ) : isWaiting(preview) ? (
                 <Button look="primary" onClick={goToQuestion}>
                   {m.importing.answer}
                 </Button>
@@ -272,12 +304,14 @@ function Part({ title, hint, children }: { title: string; hint: string; children
 
 function Columns({
   preview,
+  fields,
   onChange,
 }: {
   preview: ImportPreview;
+  /** What each column holds as the user has it now, whether the server took that or not. */
+  fields: ImportField[];
   onChange: (fields: ImportField[]) => void;
 }) {
-  const fields = preview.columns.map((column) => column.field);
   return (
     <Part title={m.importing.columns} hint={m.importing.columnsHint}>
       <ul className="divide-y">
@@ -296,7 +330,7 @@ function Columns({
             <SelectField
               label={m.importing.columnHolds(column.name)}
               hideLabel
-              value={column.field}
+              value={fields[index] ?? column.field}
               onChange={(event) =>
                 onChange(
                   fields.map((field, at) =>
@@ -320,41 +354,47 @@ function Columns({
 
 function Stages({
   preview,
+  given,
   onChange,
 }: {
   preview: ImportPreview;
+  /** The answers so far. */
+  given: NonNullable<ImportRequest["stages"]>;
   onChange: (word: string, stage: Stage) => void;
 }) {
   return (
     <Part title={m.importing.stages} hint={m.importing.stagesHint}>
       <ul className="divide-y">
-        {preview.stage_words.map(({ word, count, stage }) => (
-          <li
-            key={word}
-            className="grid grid-cols-1 items-center gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_14rem]"
-          >
-            <p className="min-w-0 break-words">
-              <span className="font-medium">{word}</span>{" "}
-              <span className="text-[0.8125rem] text-muted-foreground">
-                {m.importing.times(count)}
-              </span>
-            </p>
-            <SelectField
-              label={m.importing.wordMeans(word)}
-              hideLabel
-              value={stage ?? ""}
-              error={stage === null ? m.importing.stageNeeded : undefined}
-              onChange={(event) => onChange(word, event.target.value as Stage)}
+        {preview.stage_words.map(({ word, count, stage: guess }) => {
+          const stage = given[word] ?? guess;
+          return (
+            <li
+              key={word}
+              className="grid grid-cols-1 items-center gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_14rem]"
             >
-              {stage === null && <option value="">{m.importing.chooseStage}</option>}
-              {ALL_STAGES.map((each) => (
-                <option key={each} value={each}>
-                  {m.stages[each]}
-                </option>
-              ))}
-            </SelectField>
-          </li>
-        ))}
+              <p className="min-w-0 break-words">
+                <span className="font-medium">{word}</span>{" "}
+                <span className="text-[0.8125rem] text-muted-foreground">
+                  {m.importing.times(count)}
+                </span>
+              </p>
+              <SelectField
+                label={m.importing.wordMeans(word)}
+                hideLabel
+                value={stage ?? ""}
+                error={stage === null ? m.importing.stageNeeded : undefined}
+                onChange={(event) => onChange(word, event.target.value as Stage)}
+              >
+                {stage === null && <option value="">{m.importing.chooseStage}</option>}
+                {ALL_STAGES.map((each) => (
+                  <option key={each} value={each}>
+                    {m.stages[each]}
+                  </option>
+                ))}
+              </SelectField>
+            </li>
+          );
+        })}
       </ul>
     </Part>
   );

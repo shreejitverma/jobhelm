@@ -27,6 +27,8 @@ pub(super) struct Ask {
     pub key: String,
     /// The entry in the shared list, when it is there.
     pub known: Option<FoundTerm>,
+    /// The subject of a degree, and not only a word.
+    pub is_field: bool,
     pub importance: CvImportance,
     pub confidence: CvConfidence,
     /// How often the job text names it.
@@ -86,6 +88,13 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
                     Some(&at) => {
                         let ask = &mut out[at];
                         ask.importance = ask.importance.min(importance);
+                        // Work in accounting is enough when the text asks for that too. A word that
+                        // is not in the list says too little by itself.
+                        ask.is_field = if ask.known.is_some() {
+                            ask.is_field && term.is_field
+                        } else {
+                            ask.is_field || term.is_field
+                        };
                         ask.confidence = ask.confidence.min(term.confidence);
                         ask.mentions = ask.mentions.saturating_add(1);
                         ask.choices.extend(choice);
@@ -101,6 +110,7 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
                             key: key(&term.text),
                             term: term.text,
                             known: term.known,
+                            is_field: term.is_field,
                             importance,
                             confidence: term.confidence,
                             mentions: 1,
@@ -261,7 +271,7 @@ fn own_names(lines: &[Line<'_>]) -> HashSet<String> {
 ///
 /// A sentence far longer than people write is cut too. What a word means depends on the words
 /// around it, so a text from a stranger that never ends a sentence would take very long.
-fn sentences(line: &str) -> Vec<String> {
+pub(super) fn sentences(line: &str) -> Vec<String> {
     const LONGEST: usize = 1_000;
     let mut out: Vec<String> = Vec::new();
     let pieces = line
@@ -337,6 +347,7 @@ fn importance(folded: &str, part: Part) -> CvImportance {
 struct Term {
     text: String,
     known: Option<FoundTerm>,
+    is_field: bool,
     confidence: CvConfidence,
     start: usize,
     end: usize,
@@ -366,6 +377,7 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
         .map(|term| Term {
             text: sentence[term.start..term.end].to_owned(),
             known: Some(term),
+            is_field: false,
             confidence: if term.broad {
                 CvConfidence::Possible
             } else {
@@ -376,30 +388,38 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
         })
         .collect();
     let tokens = tokens(sentence);
-    let mut add = |start: usize, end: usize, confidence: CvConfidence| {
+    let fields = fields_of_study(sentence, &tokens);
+    for term in &mut out {
+        term.is_field = fields.contains(&(term.start, term.end))
+            && term
+                .known
+                .is_some_and(|known| known.kind == TermKind::Skill);
+    }
+    let mut add = |start: usize, end: usize, confidence: CvConfidence, is_field: bool| {
         let overlaps = out.iter().any(|term| start < term.end && term.start < end);
         if !overlaps {
             out.push(Term {
                 text: sentence[start..end].to_owned(),
                 known: None,
+                is_field,
                 confidence,
                 start,
                 end,
             });
         }
     };
-    for (start, end) in fields_of_study(sentence, &tokens) {
-        add(start, end, CvConfidence::Clear);
+    for (start, end) in fields {
+        add(start, end, CvConfidence::Clear, true);
     }
     if !asked {
         return out;
     }
     for (start, end) in phrases(sentence, &tokens, listed) {
-        add(start, end, CvConfidence::Possible);
+        add(start, end, CvConfidence::Possible, false);
     }
     for token in &tokens {
         if is_abbreviation(sentence, token) {
-            add(token.start, token.end, CvConfidence::Possible);
+            add(token.start, token.end, CvConfidence::Possible, false);
         }
     }
     out
@@ -457,7 +477,7 @@ fn is_asked_for(folded: &str, term: &FoundTerm, listed: bool) -> bool {
 }
 
 /// "Degree in biology, chemistry or a related field".
-fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
+pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
     let word =
         |index: usize| fold(&sentence[tokens[index].start..tokens[index].end]).replace('.', "");
     let engineering = (0..tokens.len()).rfind(|&index| word(index) == "engineering");

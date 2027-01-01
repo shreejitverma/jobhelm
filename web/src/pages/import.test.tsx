@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { formatDate } from "../lib/format.ts";
 import { m } from "../messages.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, holdBack, open, useServer } from "../test/render.tsx";
 
 const SHEET = `Company,Role,Status,Date
 Initech,Clerk,Applied,2026-11-02
@@ -33,6 +33,84 @@ describe("bringing in a spreadsheet", () => {
     await user.click(screen.getByRole("button", { name: m.importing.undo("2") }));
     await screen.findByRole("heading", { name: m.importing.title });
     expect(server.state.applications).toHaveLength(before);
+  });
+
+  const columnOf = (name: string) => screen.getByLabelText(m.importing.columnHolds(name));
+  const choose = async (user: ReturnType<typeof open>["user"], text: string) => {
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    await user.upload(input, new File([text], "jobs.csv"));
+    await screen.findByRole("heading", { name: m.importing.columns });
+  };
+
+  it("adds nothing that was not checked, and lets two columns be swapped", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    await choose(user, "Company,Role\nNurse,Initech");
+    await user.selectOptions(columnOf("Company"), "role");
+    expect(await screen.findByText(/Two columns are set as the role/)).toBeVisible();
+    // The answer stays in sight, and nothing can be added with it.
+    expect(columnOf("Company")).toHaveValue("role");
+    expect(screen.getByText(m.importing.unchecked)).toBeVisible();
+    expect(screen.queryByRole("button", { name: m.importing.add(1) })).toBeNull();
+
+    await user.selectOptions(columnOf("Role"), "company");
+    await user.click(await screen.findByRole("button", { name: m.importing.add(1) }));
+    await screen.findByText(m.importing.done(1));
+    expect(server.state.applications.at(-1)).toMatchObject({ company: "Initech", role: "Nurse" });
+  });
+
+  it("can check again after the connection was lost", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    await choose(user, "Company,Role\nInitech,Nurse");
+    server.failNext("/import/preview", 500, { error: "No answer." });
+    await user.selectOptions(columnOf("Role"), "notes");
+    expect(await screen.findByText("No answer.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: m.importing.add(1) })).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.common.retry }));
+    expect(await screen.findByRole("button", { name: m.importing.add(1) })).toBeVisible();
+    expect(columnOf("Role")).toHaveValue("notes");
+  });
+
+  it("keeps every change when they come faster than the answers", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    await choose(user, "Company,Role,Pay\nInitech,Nurse,30");
+    const release = holdBack((path) => path.endsWith("/import/preview"));
+    await user.selectOptions(columnOf("Role"), "notes");
+    await user.selectOptions(columnOf("Pay"), "url");
+    release();
+    await screen.findByRole("button", { name: m.importing.add(1) });
+    expect(changes(server).at(-1)?.body).toMatchObject({ columns: ["company", "notes", "url"] });
+  });
+
+  it("keeps the file and the answers when the page is left with Back", async () => {
+    useServer();
+    const { user } = open("#/import");
+    await choose(user, SHEET);
+    await user.selectOptions(screen.getByLabelText(m.importing.wordMeans("Ghosted")), "rejected");
+    await screen.findByRole("button", { name: m.importing.add(2) });
+    window.location.hash = "#/insights";
+    await screen.findByText(m.insights.funnelTitle);
+    window.location.hash = "#/import";
+    expect(await screen.findByLabelText(m.importing.wordMeans("Ghosted"))).toHaveValue("rejected");
+    await user.click(screen.getByRole("button", { name: m.importing.add(2) }));
+    expect(await screen.findByText(m.importing.done(2))).toBeVisible();
+  });
+
+  it("says it right when one application stays after an undo", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    await choose(user, "Company,Role\nInitech,Nurse");
+    await user.click(screen.getByRole("button", { name: m.importing.add(1) }));
+    await screen.findByText(m.importing.done(1));
+    const real = server.handle;
+    server.handle = async (url, init) =>
+      init.method === "DELETE" ? Response.json({ removed: 2, kept: 1 }) : real(url, init);
+    await user.click(screen.getByRole("button", { name: m.importing.undo("1") }));
+    expect(
+      await screen.findByText("Took back 2. 1 application stayed, because you changed it since."),
+    ).toBeVisible();
   });
 
   it("reads files that older programs saved", async () => {

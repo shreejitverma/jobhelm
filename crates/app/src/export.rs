@@ -55,10 +55,11 @@ pub(crate) fn csv(applications: &[Application]) -> Result<Vec<u8>, csv::Error> {
 
 /// Spreadsheets run a cell that starts like a formula. A quote in front makes
 /// it text. In some countries they also split a cell at a semicolon, so the
-/// same counts for each part of it.
+/// same counts for each part of it. A part that starts with a double quote is
+/// then a quoted cell, which holds what follows.
 fn harmless(cell: &str) -> String {
     map_parts(cell, |part| {
-        if is_formula(part.trim_start_matches('\'')) {
+        if is_formula(part) {
             format!("'{part}")
         } else {
             part.to_owned()
@@ -69,13 +70,13 @@ fn harmless(cell: &str) -> String {
 /// The text that [`harmless`] was given.
 pub(crate) fn as_written(cell: &str) -> String {
     map_parts(cell, |part| match part.strip_prefix('\'') {
-        Some(rest) if is_formula(rest.trim_start_matches('\'')) => rest.to_owned(),
+        Some(rest) if is_formula(rest) => rest.to_owned(),
         _ => part.to_owned(),
     })
 }
 
 fn is_formula(text: &str) -> bool {
-    text.starts_with([
+    text.trim_start_matches(['\'', '"', ' ']).starts_with([
         '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
     ])
 }
@@ -116,6 +117,52 @@ pub(crate) const fn stage_name(stage: Stage) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jobhelm_core::{ApplicationDraft, Store};
+
+    #[test]
+    fn nothing_runs_when_the_file_is_split_at_semicolons() {
+        let mut store = Store::in_memory().unwrap();
+        for role in [
+            "x;\"=1+1;y",
+            "x; \"\" =1+1;y",
+            "x;\"\"\"@SUM(A1);y",
+            "\"=1+1",
+        ] {
+            let draft = ApplicationDraft {
+                job_id: None,
+                company: "Acme".into(),
+                role: role.into(),
+                url: String::new(),
+                stage: Stage::Saved,
+                applied_on: None,
+                next_action: String::new(),
+                next_action_on: None,
+                notes: String::new(),
+                found_through: None,
+                worked_there_before: false,
+                cv_id: None,
+            };
+            store
+                .add_application(&draft, jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
+        }
+        let file = csv(&store.applications().unwrap()).unwrap();
+        for separator in *b";," {
+            let rows = csv::ReaderBuilder::new()
+                .delimiter(separator)
+                .flexible(true)
+                .from_reader(file.as_slice())
+                .into_records();
+            for cell in
+                rows.flat_map(|row| row.unwrap().iter().map(str::to_owned).collect::<Vec<_>>())
+            {
+                assert!(
+                    !cell.trim_start().starts_with(['=', '+', '-', '@']),
+                    "{cell:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn no_part_of_a_cell_can_run_and_the_text_comes_back() {
@@ -124,6 +171,9 @@ mod tests {
             ("a;=7", "a;'=7"),
             ("a;'=7", "a;''=7"),
             ("'=1", "''=1"),
+            ("x;\"=1+1;y", "x;'\"=1+1;y"),
+            ("x; '\" =1", "x;' '\" =1"),
+            ("say \"yes\"; \"no\"", "say \"yes\"; \"no\""),
             ("a\t@b,-c\n+d", "a\t'@b,'-c\n'+d"),
             ("It's fine; really - yes", "It's fine; really - yes"),
             ("", ""),

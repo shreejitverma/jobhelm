@@ -10,7 +10,7 @@ fn short(location: &str) -> String {
         .spots
         .iter()
         .map(|spot| {
-            let name = match (spot.city, spot.region) {
+            let name = match (spot.city.or(spot.area), spot.region) {
                 (Some(city), Some(region)) => format!("{city}, {region}, "),
                 (Some(one), None) | (None, Some(one)) => format!("{one}, "),
                 (None, None) => String::new(),
@@ -132,6 +132,109 @@ fn names_in_other_languages_and_forms() {
 }
 
 #[test]
+fn a_code_of_a_state_and_of_a_country_is_read_by_the_city_before_it() {
+    check(&[
+        ("Tel Aviv, IL", "Tel Aviv, Tel Aviv, IL"),
+        ("Haifa, IL", "Haifa, Haifa, IL"),
+        ("Utrecht, NL", "Utrecht, Utrecht, NL"),
+        ("The Hague, NL", "The Hague, South Holland, NL"),
+        ("Eindhoven, NL", "Eindhoven, North Brabant, NL"),
+        ("Bratislava, SK", "Bratislava, Bratislava Region, SK"),
+        ("Tirana, AL", "Tirana, Tirana, AL"),
+        ("Podgorica, ME", "Podgorica, Podgorica, ME"),
+        ("Springfield, IL", "Springfield, Illinois, US"),
+        ("Salem, IL", "Salem, Illinois, US"),
+        (
+            "St. John's, NL",
+            "St. John's, Newfoundland and Labrador, CA",
+        ),
+        ("Concord, CA", "Concord, California, US"),
+        ("Valletta, MT", "Montana, US?; MT?"),
+        ("Ontario, CA", "Ontario, California, US?; Ontario, CA?"),
+        ("Bologna, BO", "Bologna, Emilia-Romagna, IT?; BO?"),
+        ("IL", "Illinois, US?; IL?"),
+    ]);
+}
+
+#[test]
+fn codes_count_in_any_letter_case_after_a_place() {
+    check(&[
+        ("vienna, va", "Vienna, Virginia, US"),
+        ("dublin, oh", "Dublin, Ohio, US"),
+        ("paris, tx", "Paris, Texas, US"),
+        ("london, on", "London, Ontario, CA"),
+        ("London, On", "London, Ontario, CA"),
+        ("indianapolis, in", "Indianapolis, Indiana, US"),
+        ("sydney, nsw", "Sydney, New South Wales, AU"),
+        ("in", ""),
+    ]);
+}
+
+#[test]
+fn counties_are_parts_of_their_region() {
+    check(&[
+        ("West Midlands", "West Midlands, England, GB"),
+        ("Birmingham, West Midlands", "Birmingham, England, GB"),
+        ("Surrey, UK", "Surrey, England, GB"),
+        (
+            "Surrey",
+            "Surrey, England, GB?; Surrey, British Columbia, CA?",
+        ),
+        ("Surrey, BC", "Surrey, British Columbia, CA"),
+        ("Guildford, Surrey", "Guildford, England, GB"),
+        ("Devon", "Devon, England, GB?; Devon, Alberta, CA?"),
+        (
+            "Hampshire",
+            "Hampshire, England, GB?; Hampshire, Illinois, US?",
+        ),
+        ("Norfolk", "Norfolk, England, GB?; Norfolk, Virginia, US?"),
+        ("Norfolk, VA", "Norfolk, Virginia, US"),
+        (
+            "Yorkshire",
+            "Yorkshire, England, GB?; Yorkshire, Virginia, US?",
+        ),
+        (
+            "Kent",
+            "Kent, England, GB?; Kent, Washington, US?; Kent, Ohio, US?",
+        ),
+        ("Kent, WA", "Kent, Washington, US"),
+        ("Dorset, Vermont", "Vermont, US"),
+        ("Mayo", "Mayo, Connacht, IE?; Mayo, Maryland, US?"),
+        ("Bay Area", "Bay Area, California, US"),
+    ]);
+}
+
+#[test]
+fn a_name_keeps_its_meanings_in_other_countries() {
+    check(&[
+        (
+            "Hull",
+            "Hull, Quebec, CA?; Kingston upon Hull, England, GB?",
+        ),
+        (
+            "Victoria",
+            "Victoria, AU?; Victoria, Central and Western, HK?; Victoria, British Columbia, CA?",
+        ),
+        (
+            "Berlin, Pennsylvania",
+            "Berlin, State of Berlin, DE?; Pennsylvania, US?",
+        ),
+        ("Birmingham, Alabama", "Birmingham, Alabama, US"),
+        ("South London", "London, England, GB"),
+        ("South Tyrol", ""),
+        ("Northern Virginia", "Virginia, US"),
+    ]);
+    let columbia = place_of("Columbia");
+    assert!(columbia.spots.iter().all(|spot| !spot.certain));
+    assert!(
+        columbia
+            .spots
+            .iter()
+            .any(|spot| spot.region == Some("South Carolina"))
+    );
+}
+
+#[test]
 fn several_places_are_all_kept() {
     check(&[
         (
@@ -223,6 +326,12 @@ fn remote_work_and_areas() {
         ("Leeds / Remote (UK)", "Leeds, England, GB; GB; remote"),
         ("Remote in Germany", "DE; remote"),
         ("Home based, India", "IN; remote"),
+        ("Remote (EST)", "remote"),
+        ("Remote (ET)", "remote"),
+        ("Remote (PT)", "remote"),
+        ("Remote, US (EST)", "US; remote"),
+        ("Lisbon, PT / Remote", "Lisbon, Lisbon, PT; remote"),
+        ("Remote - PT, ES", "PT; ES; remote"),
     ]);
     let countries = |location: &str| place_of(location).countries;
     let has =
@@ -294,6 +403,27 @@ fn a_job_is_compared_with_what_is_wanted() {
         ("", "India", Maybe),
         ("Berlin", "", Yes),
         ("EMEA", "Berlin", Maybe),
+        ("Tel Aviv, IL", "Israel", Yes),
+        ("Tel Aviv, IL", "Illinois", No),
+        ("Utrecht, NL", "Netherlands", Yes),
+        ("Valletta, MT", "Malta", Maybe),
+        ("Ontario, CA", "California", Maybe),
+        ("Ontario, CA", "Canada", Maybe),
+        ("Remote (EST)", "United States", Maybe),
+        ("Vienna, VA", "vienna, va", Yes),
+        ("Vienna, Austria", "vienna, va", No),
+        ("Birmingham, West Midlands", "United Kingdom", Yes),
+        ("West Midlands", "United Kingdom", Yes),
+        ("West Midlands", "West Midlands", Yes),
+        ("Guildford, Surrey", "Surrey", Yes),
+        ("Guildford", "Surrey", Maybe),
+        ("Guildford, UK", "Guildford, Surrey", Yes),
+        ("Surrey, UK", "Guildford", Maybe),
+        ("Canterbury, Kent", "Surrey", Maybe),
+        ("Hull, UK", "Hull", Yes),
+        ("Los Angeles", "Bay Area", Maybe),
+        ("Bay Area", "California", Yes),
+        ("Chicago", "Bay Area", No),
     ] {
         assert_eq!(
             matches(&place_of(job), &place_of(wanted)),
@@ -328,6 +458,19 @@ fn every_name_in_the_tables_is_usable() {
     for (name, country, code) in tables::REGIONS.iter().chain(tables::REGION_CODES) {
         let country = CountryCode::new(country).unwrap();
         assert!(gazetteer::region(country, code).is_some(), "{name}");
+    }
+    for (country, code, names) in tables::PARTS {
+        let country = CountryCode::new(country).unwrap();
+        for name in *names {
+            assert!(gazetteer::region(country, code).is_some(), "{name}");
+            assert!(
+                place_of(name)
+                    .spots
+                    .iter()
+                    .any(|spot| spot.area == Some(*name)),
+                "{name}"
+            );
+        }
     }
     for (name, city) in tables::CITIES {
         assert!(!gazetteer::cities_named(city).is_empty(), "{name}");

@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
 import type {
+  Application,
   CvAnswer,
   CvFinding,
   CvInfo,
@@ -16,7 +17,7 @@ import { Conflict } from "../app/conflict.tsx";
 import { useApplications, useCv, useCvs } from "../app/data.ts";
 import { CvFileButton, UploadArea } from "../app/upload.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
-import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
+import { forget, forgetAllOf, keep, keptValue, useKept } from "../lib/kept.ts";
 import { navigate, useRoute } from "../lib/router.ts";
 import { isClosed } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -59,17 +60,27 @@ export function CvPage() {
 
 const PASTE = "paste";
 
+type NamedJob = { id: number; name: string };
+
 /** What the CV is compared with. It stays when another page is opened, and so does pasted text. */
 type Comparison = {
   /** Nothing, `PASTE`, or the id of a job. */
   choice: string;
   /** The job the user came from, which need not be in the pipeline. */
-  offered: { id: number; name: string } | null;
+  offered: NamedJob | null;
+  /** The tracked job that was chosen last. It can leave the pipeline while it is still compared. */
+  picked: NamedJob | null;
   pasted: string;
   /** The pasted text that was last compared. */
   compared: string;
 };
-const NO_COMPARISON: Comparison = { choice: "", offered: null, pasted: "", compared: "" };
+const NO_COMPARISON: Comparison = {
+  choice: "",
+  offered: null,
+  picked: null,
+  pasted: "",
+  compared: "",
+};
 
 /** A job in the address is what the user asked for last, so it comes before an earlier choice. */
 function useComparison() {
@@ -153,7 +164,7 @@ function CvPicker({ info, all }: { info: CvInfo; all: CvInfo[] }) {
 
 /** Picks what the CV is compared with: nothing, a tracked job, or pasted text. */
 function JobPicker({
-  comparison: { choice, offered, pasted },
+  comparison: { choice, offered, picked, pasted },
   onChange,
 }: {
   comparison: Comparison;
@@ -163,7 +174,17 @@ function JobPicker({
   const tracked = (applications.data ?? []).filter(
     (each) => each.job_id !== null && !isClosed(each.stage),
   );
-  const offeredIsTracked = tracked.some((each) => each.job_id === offered?.id);
+  const nameOf = (job: Application) => m.common.at(job.role, job.company);
+  const untracked = [offered, picked?.id === offered?.id ? null : picked].filter(
+    (job) => job !== null && !tracked.some((each) => each.job_id === job.id),
+  );
+  const choose = (value: string) => {
+    const job = tracked.find((each) => String(each.job_id) === value);
+    onChange({
+      choice: value,
+      ...(job?.job_id ? { picked: { id: job.job_id, name: nameOf(job) } } : {}),
+    });
+  };
 
   return (
     <Card>
@@ -172,20 +193,24 @@ function JobPicker({
       <SelectField
         label={m.cv.matchSource}
         value={choice}
-        onChange={(event) => onChange({ choice: event.target.value })}
+        onChange={(event) => choose(event.target.value)}
       >
         <option value="">{m.cv.matchNone}</option>
         <option value={PASTE}>{m.cv.matchPaste}</option>
-        {offered !== null && !offeredIsTracked && (
+        {untracked.length > 0 && (
           <optgroup label={m.cv.matchThis}>
-            <option value={offered.id}>{offered.name || m.cv.matchThis}</option>
+            {untracked.map((job) => (
+              <option key={job?.id} value={job?.id}>
+                {job?.name || m.cv.matchThis}
+              </option>
+            ))}
           </optgroup>
         )}
         {tracked.length > 0 && (
           <optgroup label={m.cv.matchTracked}>
             {tracked.map((each) => (
               <option key={each.id} value={each.job_id ?? ""}>
-                {m.common.at(each.role, each.company)}
+                {nameOf(each)}
               </option>
             ))}
           </optgroup>
@@ -237,6 +262,7 @@ function CvCard({ info }: { info: CvInfo }) {
     () => false,
   );
   const [removing, setRemoving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const run = async (work: () => Promise<unknown>, done: string) => {
     try {
@@ -316,11 +342,14 @@ function CvCard({ info }: { info: CvInfo }) {
           title={m.cv.removeTitle(info.name)}
           body={info.applications > 0 ? m.cv.removeUsed(info.applications) : m.cv.removeBody}
           confirm={m.common.remove}
+          busy={deleting}
           onConfirm={async () => {
+            setDeleting(true);
             if (await run(() => api.deleteCv(info), m.cv.removed(info.name))) {
-              forget(`typed for cv ${info.id}`);
-              forget(`ai ${info.id}`);
+              forgetAllOf(`typed for cv ${info.id}`);
+              forgetAllOf(`ai ${info.id}`);
             }
+            setDeleting(false);
             setRemoving(false);
           }}
           onCancel={() => setRemoving(false)}

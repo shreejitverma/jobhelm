@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { resetStore } from "../api/store.ts";
+import { resetRestored } from "../app/backup.tsx";
 import { resetStopped } from "../app/quit.tsx";
 import { forgetAll } from "../lib/kept.ts";
 import { resetPreferences } from "../lib/preferences.ts";
@@ -43,6 +44,7 @@ beforeEach(() => {
   forgetAll();
   resetPreferences();
   resetStopped();
+  resetRestored();
 });
 
 afterEach(() => {

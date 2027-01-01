@@ -111,7 +111,10 @@ export function Dialog({
   );
 }
 
-/** Asks before something that cannot be undone. Focus starts on the safe answer. */
+/**
+ * Asks before something that cannot be undone. Focus starts on the safe answer. Once it has begun,
+ * the question stays until it is done, because closing it would not stop it.
+ */
 export function ConfirmDialog({
   title,
   body,
@@ -131,7 +134,10 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const modal = useModal(onCancel);
+  const leave = () => {
+    if (!busy) onCancel();
+  };
+  const modal = useModal(leave);
   const titleId = useId();
   const bodyId = useId();
 
@@ -155,7 +161,9 @@ export function ConfirmDialog({
         </p>
       )}
       <div className="mt-6 flex flex-wrap justify-end gap-3">
-        <Button onClick={onCancel}>{cancel}</Button>
+        <Button aria-disabled={busy || undefined} onClick={leave}>
+          {cancel}
+        </Button>
         <Button look="danger" busy={busy} onClick={onConfirm}>
           {confirm}
         </Button>
