@@ -1,6 +1,7 @@
 //! Optional help from an AI provider the user connected.
 
 use jobhelm_ai::{CvAdvice, FactWarning, SuggestedModel, check_facts};
+use jobhelm_core::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -9,6 +10,7 @@ use crate::{
     cv::{self, ChosenJob, JobChoice},
     secrets::Secret,
     services::{AiConnection, AiProvider},
+    state::lock,
 };
 
 /// The setting, and the name of the key in the password store.
@@ -167,29 +169,44 @@ enum KeyChange {
     Forget,
 }
 
-/// Disconnects first and connects last. If it stops halfway, no key is left
-/// next to an address it does not belong to. When the password store refuses,
-/// the key is still the old one, and so the old settings return.
+/// Until a new key is saved or the old one is gone, the old settings stay
+/// without a key. If it stops halfway, no key is used with an address it does
+/// not belong to. When the password store refuses, the key is still the old
+/// one, and so the old settings return.
 async fn replace(
     app: &App,
     before: Option<Settings>,
     after: Option<Settings>,
     key: KeyChange,
 ) -> Result<(), Problem> {
-    app.with_store(|store| store.remove(AI)).await?;
-    let changed = app
-        .with_secrets(move |secrets| match key {
-            KeyChange::Save(key) => secrets.set(AI, &key),
+    app.with_secrets_and_store(move |secrets, store| {
+        let without_key = before.clone().map(|before| Settings {
+            has_key: false,
+            ..before
+        });
+        let changed = match key {
             KeyChange::Keep => Ok(()),
-            KeyChange::Forget => secrets.delete(AI),
-        })
-        .await;
-    let settings = if changed.is_ok() { after } else { before };
-    if let Some(settings) = settings {
-        app.with_store(move |store| store.put(AI, &settings))
-            .await?;
+            KeyChange::Save(key) => {
+                save(&mut lock(store), without_key.as_ref())?;
+                secrets.set(AI, &key)
+            }
+            KeyChange::Forget => {
+                save(&mut lock(store), without_key.as_ref())?;
+                secrets.delete(AI)
+            }
+        };
+        let settings = if changed.is_ok() { after } else { before };
+        save(&mut lock(store), settings.as_ref())?;
+        changed.map_err(Problem::from)
+    })
+    .await
+}
+
+fn save(store: &mut Store, settings: Option<&Settings>) -> Result<(), StoreError> {
+    match settings {
+        Some(settings) => store.put(AI, settings),
+        None => store.remove(AI),
     }
-    changed
 }
 
 /// Models to offer in the settings.

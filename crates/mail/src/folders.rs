@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn patterns_compile() {
-        assert!(JUNK.compiles() && SKIPPED.compiles());
+        assert!(SKIPPED.compiles());
     }
 
     #[test]

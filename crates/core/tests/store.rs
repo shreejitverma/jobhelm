@@ -559,7 +559,10 @@ fn a_link_with_extra_parts_finds_its_job_and_never_another() {
     };
     for (link, expected) in [
         ("https://jobs.example/1", Some("1")),
-        ("https://jobs.example/1/?utm_source=a-friend#apply", Some("1")),
+        (
+            "https://jobs.example/1/?utm_source=a-friend#apply",
+            Some("1"),
+        ),
         ("https://careers.example/jobs?utm_source=x&id=2", Some("2")),
         ("https://twins.example/job", Some("4")),
         // The id is another one, or is missing.

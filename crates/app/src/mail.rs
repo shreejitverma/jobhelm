@@ -8,7 +8,7 @@ use jobhelm_mail::{Account, Checkpoint, FolderRead};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, live::sentence, secrets::Secret};
+use crate::{App, Kind, Problem, live::sentence, secrets::Secret, state::lock};
 
 /// An account, under its address.
 const ACCOUNT: &str = "mail_account:";
@@ -106,21 +106,33 @@ pub async fn add_account(app: &App, new: NewMailAccount) -> Result<MailStatus, P
         .await
         .map_err(|error| Problem::invalid(error.0))?;
     let name = secret_name(&account.address);
-    app.with_secrets(move |secrets| secrets.set(&name, &new.password))
-        .await?;
-    app.with_store(move |store| {
-        let address = &account.address;
-        let setting = format!("{ACCOUNT}{address}");
-        let before: Option<Account> = store.get(&setting)?;
-        if before.is_some_and(|before| before.host != account.host) {
-            // The places in one server's folders mean nothing on another.
-            store.remove(&format!("{CHECKPOINTS}{address}"))?;
+    app.with_secrets_and_store(move |secrets, store| {
+        let before = secrets.get(&name)?;
+        secrets.set(&name, &new.password)?;
+        let Err(error) = save_account(&mut lock(store), &account) else {
+            return Ok(());
+        };
+        // The new password belongs to an account that was not saved.
+        match before {
+            Some(password) => secrets.set(&name, &password)?,
+            None => secrets.delete(&name)?,
         }
-        store.remove(&format!("{LOG}{address}"))?;
-        store.put(&setting, &account)?;
-        read_status(store)
+        Err(error.into())
     })
-    .await
+    .await?;
+    status(app).await
+}
+
+fn save_account(store: &mut Store, account: &Account) -> Result<(), StoreError> {
+    let address = &account.address;
+    let setting = format!("{ACCOUNT}{address}");
+    let before: Option<Account> = store.get(&setting)?;
+    if before.is_some_and(|before| before.host != account.host) {
+        // The places in one server's folders mean nothing on another.
+        store.remove(&format!("{CHECKPOINTS}{address}"))?;
+    }
+    store.remove(&format!("{LOG}{address}"))?;
+    store.put(&setting, account)
 }
 
 /// Removes a mailbox and its password. Messages found in it stay.

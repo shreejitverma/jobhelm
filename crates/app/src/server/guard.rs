@@ -4,7 +4,9 @@
 //! request must name this computer as its host, which stops a foreign domain
 //! that was pointed here (DNS rebinding). A request that changes something
 //! must also carry a header that other sites cannot add without permission,
-//! which JobHelm never gives, and must come from JobHelm's own page.
+//! which JobHelm never gives, and must come from JobHelm's own page. Nor may
+//! another site start a request for data: opening a job can fetch its
+//! description and save it.
 
 use axum::{
     extract::Request,
@@ -17,6 +19,9 @@ use crate::{Kind, Problem};
 
 /// The header that JobHelm's own page sends with every change.
 const MARK: &str = "x-jobhelm";
+
+/// Where the browser says a request was started. No page can change it.
+const SITE: &str = "sec-fetch-site";
 
 /// Headers on every response. The page may load nothing from anywhere else, and
 /// no other page may show it in a frame or read from it.
@@ -42,7 +47,7 @@ const HEADERS: [(HeaderName, &str); 6] = [
 
 /// Answers only requests from JobHelm's own page on this computer.
 pub(super) async fn check(request: Request, next: Next) -> Response {
-    let is_data = request.uri().path().starts_with("/api/");
+    let is_data = is_data(&request);
     let mut response = match refusal(&request) {
         Some(problem) => problem.into_response(),
         None => next.run(request).await,
@@ -61,6 +66,10 @@ pub(super) async fn check(request: Request, next: Next) -> Response {
     response
 }
 
+fn is_data(request: &Request) -> bool {
+    request.uri().path().starts_with("/api/")
+}
+
 fn refusal(request: &Request) -> Option<Problem> {
     let forbidden = |message: &str| Some(Problem::new(Kind::Forbidden, message));
     let headers = request.headers();
@@ -72,6 +81,13 @@ fn refusal(request: &Request) -> Option<Problem> {
         && !is_loopback(authority.as_str())
     {
         return forbidden("JobHelm only answers on this computer. Open it at 127.0.0.1.");
+    }
+    let site = HeaderName::from_static(SITE);
+    if is_data(request)
+        && headers.contains_key(&site)
+        && !matches!(only(headers, &site), Some("same-origin" | "none"))
+    {
+        return forbidden("Another website tried to use JobHelm, so it was refused.");
     }
     if matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;

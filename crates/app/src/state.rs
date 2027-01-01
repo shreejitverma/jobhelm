@@ -63,6 +63,17 @@ impl App {
             .map_err(Problem::from)
     }
 
+    /// Works with both on one thread that may block, so that stopping does not
+    /// come between their changes. Lock the store only for its own steps: the
+    /// system can ask the user for permission in between.
+    pub(crate) async fn with_secrets_and_store<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&dyn Secrets, &Mutex<Store>) -> Result<T, Problem> + Send + 'static,
+    ) -> Result<T, Problem> {
+        let inner = Arc::clone(&self.0);
+        blocking(move || work(&*inner.secrets, &inner.store)).await?
+    }
+
     pub(crate) fn services(&self) -> &Arc<dyn Services> {
         &self.0.services
     }
@@ -82,7 +93,7 @@ impl App {
 
 /// A panic elsewhere does not spoil what these locks guard: the store rolls
 /// back an unfinished transaction, and the refresh status is plain data.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

@@ -674,6 +674,32 @@ async fn a_mail_account_is_added_only_when_its_password_works() {
 }
 
 #[tokio::test]
+async fn a_mail_account_that_cannot_be_saved_leaves_the_password_as_it_was() {
+    let desk = Desk::new();
+    let name = "mail:sam@mail.example";
+    let account = json!({ "address": "sam@mail.example", "password": PASSWORD });
+    // An entry that cannot be read stands for a database that fails.
+    desk.app
+        .with_store(|store| store.put("mail_account:sam@mail.example", &"damaged"))
+        .await
+        .unwrap();
+
+    let refused = desk.post("/api/mail/accounts", account.clone()).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(desk.secrets.kept.lock().unwrap().is_empty());
+
+    let earlier = "an earlier password".to_owned();
+    desk.secrets
+        .kept
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), earlier.clone());
+    let refused = desk.post("/api/mail/accounts", account).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(desk.secrets.kept.lock().unwrap()[name], earlier);
+}
+
+#[tokio::test]
 async fn a_locked_password_store_adds_nothing() {
     let desk = Desk::new();
     *desk.secrets.broken.lock().unwrap() = true;
@@ -1058,17 +1084,52 @@ async fn a_locked_password_store_changes_no_ai_settings() {
     clippy::await_holding_lock,
     reason = "the lock stands for a question from the system's password store"
 )]
+async fn ai_settings_stay_without_their_key_while_it_is_changed() {
+    let desk = Desk::new();
+    let connect = |url: &str, key: &str| {
+        json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key })
+    };
+    let mut before = desk
+        .put("/api/ai", connect("https://ai.example/v1", KEY))
+        .await
+        .json();
+    before["has_key"] = json!(false);
+    for (change, moved_to) in [
+        (
+            connect("https://other.example/v1", "another key"),
+            json!("https://other.example/v1"),
+        ),
+        (json!({ "provider": null }), json!(null)),
+    ] {
+        let question = desk.secrets.kept.lock().unwrap();
+        hang_up(desk.put("/api/ai", change), async || {
+            desk.get("/api/ai").await.json()["has_key"] == false
+        })
+        .await;
+        assert_eq!(desk.get("/api/ai").await.json(), before);
+        drop(question);
+        eventually(async || desk.get("/api/ai").await.json()["base_url"] == moved_to).await;
+        before["base_url"] = moved_to;
+    }
+    assert_eq!(desk.get("/api/ai").await.json()["connected"], false);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the lock stands for a question from the system's password store"
+)]
 async fn ai_settings_are_saved_when_the_page_is_reloaded() {
     let desk = Desk::new();
     let connect = |key: &str| json!({ "provider": "anthropic", "model": "m", "key": key });
     desk.put("/api/ai", connect(KEY)).await;
     let question = desk.secrets.kept.lock().unwrap();
     hang_up(desk.put("/api/ai", connect("another key")), async || {
-        desk.get("/api/ai").await.json()["connected"] == false
+        desk.get("/api/ai").await.json()["has_key"] == false
     })
     .await;
     drop(question);
-    eventually(async || desk.get("/api/ai").await.json()["connected"] == true).await;
+    eventually(async || desk.get("/api/ai").await.json()["has_key"] == true).await;
     let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
     assert_eq!(kept.as_deref(), Some("another key"));
 }
@@ -1096,14 +1157,14 @@ async fn ai_changes_and_requests_take_turns_so_a_key_stays_with_its_address() {
     let question = desk.secrets.kept.lock().unwrap();
     let mut changes = std::pin::pin!(async {
         tokio::join!(desk.put("/api/ai", moved), async {
-            eventually(async || desk.get("/api/ai").await.json()["connected"] == false).await;
+            eventually(async || desk.get("/api/ai").await.json()["has_key"] == false).await;
             tokio::join!(
                 desk.put("/api/ai", renamed),
                 desk.post("/api/ai/cover-letter", request),
             )
         })
     });
-    let early = tokio::time::timeout(Duration::from_millis(300), &mut changes).await;
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut changes).await;
     assert!(early.is_err(), "the password store has not answered yet");
     drop(question);
     let (moved, (renamed, letter)) = changes.await;

@@ -605,7 +605,12 @@ async fn mail_the_user_sent_from_another_address_is_not_a_reply() {
         sent: vec![2, 4],
         ..inbox(vec![
             mail(1, "a@acme.example", "Interview", "x"),
-            mail(2, "Me <m.e@alias.example>", "Application for Nurse", "private"),
+            mail(
+                2,
+                "Me <m.e@alias.example>",
+                "Application for Nurse",
+                "private",
+            ),
         ])
     };
     let mut server = Server::new(vec![all_mail()]);

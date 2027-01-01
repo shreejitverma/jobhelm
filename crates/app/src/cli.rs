@@ -145,7 +145,8 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
         print(out, "Keep this window open. Press Ctrl+C to stop.\n")?;
         show(out, &url, cli.no_open, open_browser)?;
         let serving = server::serve(listener, server::router(app, assets));
-        // Every change is complete or not there at all, so stopping at once is safe.
+        // Every change is complete or not there at all, so stopping at once is safe. At
+        // worst, an AI key that was being changed has to be entered again.
         tokio::select! {
             result = serving => result.map_err(|error| internal("JobHelm had to stop", &error))?,
             result = tokio::signal::ctrl_c() => {

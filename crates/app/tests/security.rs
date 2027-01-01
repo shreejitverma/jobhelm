@@ -11,7 +11,8 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
-use common::{Desk, KEY, PASSWORD, application, change};
+use common::{Desk, KEY, PASSWORD, application, board_read, change, posting};
+use jobhelm_core::Posting;
 use serde_json::json;
 
 /// Every route that changes something.
@@ -113,6 +114,62 @@ async fn every_route_that_changes_something_is_guarded() {
         let answer = desk.send(request.body(Body::from("{}")).unwrap()).await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{method} {path}");
     }
+}
+
+#[tokio::test]
+async fn another_website_cannot_start_any_request_for_data() {
+    let desk = Desk::new();
+    let listed = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    desk.board("greenhouse:acme", Ok(board_read(&[listed], true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    desk.services
+        .descriptions
+        .lock()
+        .unwrap()
+        .insert("1".into(), Ok(Some("You must know Excel.".into())));
+    let reads = [
+        (Method::GET, "/api/jobs/1"),
+        (Method::HEAD, "/api/jobs/1"),
+        (Method::GET, "/api/applications"),
+        (Method::GET, "/api/export"),
+    ];
+    for (method, path) in CHANGES.into_iter().chain(reads) {
+        for site in ["cross-site", "same-site", "same-origin, none"] {
+            let request = change(method.clone(), path).header("sec-fetch-site", site);
+            let answer = desk.send(request.body(Body::empty()).unwrap()).await;
+            assert_eq!(
+                answer.status,
+                StatusCode::FORBIDDEN,
+                "{method} {path} {site}"
+            );
+        }
+    }
+    let job = desk
+        .app
+        .with_store(|store| store.job(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.posting.description, "", "nothing was fetched");
+
+    for site in ["same-origin", "none"] {
+        let request = Request::get("/api/jobs/1")
+            .header("host", "127.0.0.1:4627")
+            .header("sec-fetch-site", site);
+        let answer = desk.send(request.body(Body::empty()).unwrap()).await;
+        assert_eq!(answer.status, StatusCode::OK, "{site}");
+        assert_eq!(answer.json()["description"], "You must know Excel.");
+    }
+    // A link on another site may open the app itself.
+    let page = Request::get("/")
+        .header("host", "127.0.0.1:4627")
+        .header("sec-fetch-site", "cross-site");
+    let page = desk.send(page.body(Body::empty()).unwrap()).await;
+    assert_eq!(page.status, StatusCode::OK);
 }
 
 #[tokio::test]
