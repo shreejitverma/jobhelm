@@ -219,6 +219,7 @@ Tests change the name, the country of education, and add an explained career bre
 
 - Headings and wording are checked in English only.
   A CV in another language still gets the other checks, and the review says so.
+  A CV counts as English when at least half of its longer words are in the word list. The English samples have 93% or more, and short samples in 15 other languages have under 10%.
 - "Present" counts as the end of the current year.
   It only affects when a CV is called long.
 - Columns are judged from where words stand on the page, so an unusual layout can be missed.

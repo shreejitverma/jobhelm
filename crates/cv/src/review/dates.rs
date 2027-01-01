@@ -1,6 +1,6 @@
 //! Dates and date ranges, as people write them in a CV.
 
-use super::patterns::{BETWEEN, DATE, DURATION, SINCE, TO_NOW};
+use super::patterns::{BETWEEN, DATE, DURATION, SHORT_RANGE, SINCE, TO_NOW};
 use regex::Captures;
 
 /// How a date is written.
@@ -40,9 +40,55 @@ pub(super) struct DateRange {
 
 /// Every date in a line, in order.
 pub(super) fn find(line: &str) -> Vec<Date> {
-    DATE.captures_iter(line)
+    let found: Vec<Date> = DATE
+        .captures_iter(line)
         .filter_map(|found| date(&found))
+        .collect();
+    if !found.is_empty() {
+        return found;
+    }
+    // "Jan 21" alone is a day. With another at its side it is a month and a year.
+    SHORT_RANGE
+        .captures_iter(line)
+        .flat_map(|found| {
+            [("from", "from_year"), ("to", "to_year")].map(|(month, year)| {
+                let (month, year) = (found.name(month)?, found.name(year)?);
+                let number =
+                    full_year(year.as_str().parse().ok()?) * 12 + month_number(month.as_str())? - 1;
+                Some(Date {
+                    style: Style::ShortYear,
+                    first_month: number,
+                    last_month: number,
+                    start: month.start(),
+                    end: year.end(),
+                })
+            })
+        })
+        .flatten()
         .collect()
+}
+
+/// True when every digit between `start` and `end` is part of a date. "029 2018 0123" is a
+/// phone number with a year in it, and "01.2021 - 12.2024" is only dates.
+pub(super) fn are_all(line: &str, start: usize, end: usize) -> bool {
+    let dates = find(line);
+    line[start..end]
+        .char_indices()
+        .filter(|(_, c)| c.is_ascii_digit())
+        .all(|(at, _)| {
+            dates
+                .iter()
+                .any(|date| (date.start..date.end).contains(&(start + at)))
+        })
+}
+
+/// 21 is 2021, and 98 is 1998.
+const fn full_year(short: i32) -> i32 {
+    if short < 70 {
+        2000 + short
+    } else {
+        1900 + short
+    }
 }
 
 fn date(found: &Captures<'_>) -> Option<Date> {
@@ -51,13 +97,6 @@ fn date(found: &Captures<'_>) -> Option<Date> {
         found
             .name(name)
             .and_then(|value| value.as_str().parse::<i32>().ok())
-    };
-    let full_year = |short: i32| {
-        if short < 70 {
-            2000 + short
-        } else {
-            1900 + short
-        }
     };
     let (style, year, month) = if let Some(name) = found.name("name") {
         let month = month_number(name.as_str())?;
@@ -212,6 +251,8 @@ mod tests {
             ("03/04/2021", Style::Unclear, 2021 * 12 + 2),
             ("Jan '19", Style::ShortYear, 2019 * 12),
             ("01/19", Style::ShortYear, 2019 * 12),
+            ("Sep-2018", Style::Named, 2018 * 12 + 8),
+            ("Sep/2018", Style::Named, 2018 * 12 + 8),
             ("'98", Style::ShortYear, 1998 * 12),
             ("2018", Style::Year, 2018 * 12),
         ] {
@@ -282,6 +323,44 @@ mod tests {
             ("Cook, 2019 - 2021", None),
         ] {
             assert_eq!(duration(text), months, "{text}");
+        }
+    }
+
+    #[test]
+    fn two_digit_years_count_when_both_ends_have_them() {
+        for (text, start, end) in [
+            ("Nurse, Jan 21 - Mar 22", 2021 * 12, 2022 * 12 + 2),
+            ("Nurse, Sep-18 - Feb-21", 2018 * 12 + 8, 2021 * 12 + 1),
+            ("Nurse, Sept. 98 to June 04", 1998 * 12 + 8, 2004 * 12 + 5),
+        ] {
+            let found = ranges(text, 2026);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert_eq!((found[0].start, found[0].end), (start, end), "{text}");
+            assert_eq!(
+                found[0].styles,
+                (Style::ShortYear, Some(Style::ShortYear)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            ranges("Nurse, Jan 21 - present", 2026)[0].end,
+            2026 * 12 + 11
+        );
+        for text in ["On call on Jan 21", "May 12 and June 14", "March 3 events"] {
+            assert_eq!(find(text), [], "{text}");
+        }
+        // A full year elsewhere makes the small numbers days.
+        assert_eq!(styles("June 10 - August 20, 2021"), [Style::Named]);
+    }
+
+    #[test]
+    fn numbers_made_only_of_dates_are_told_from_others() {
+        let all = |line: &str| are_all(line, 0, line.len());
+        for dates in ["01.2021 - 12.2024", "2018 - 2021", "03/2019 2020"] {
+            assert!(all(dates), "{dates}");
+        }
+        for other in ["029 2018 0123", "2018 1", "020 7946 0321"] {
+            assert!(!all(other), "{other}");
         }
     }
 }

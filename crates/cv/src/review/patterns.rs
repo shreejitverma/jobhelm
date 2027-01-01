@@ -19,7 +19,7 @@ patterns! {
     DATE = r"(?ix)
         (?P<month>\b(?:\d{1,2}(?:st|nd|rd|th)?\s+)?
             (?P<name>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)
-            \.?(?:\s+\d{1,2}(?:st|nd|rd|th)?)?,?\s*(?:(?P<month_year>(?:19|20)\d\d)|['\u{2019}](?P<month_short>\d\d))\b)
+            \.?(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s*|[\-/])(?:(?P<month_year>(?:19|20)\d\d)|['\u{2019}](?P<month_short>\d\d))\b)
       | (?P<full>\b(?P<first>\d{1,2})[/.\-](?P<second>\d{1,2})[/.\-](?P<full_year>(?:19|20)\d\d|\d\d)\b)
       | (?P<numeric>\b(?P<number>0?[1-9]|1[0-2])\s?[/.\-]\s?(?P<numeric_year>(?:19|20)\d\d)\b)
       | (?P<iso>\b(?P<iso_year>(?:19|20)\d\d)[/.\-](?P<iso_month>0[1-9]|1[0-2])\b(?:[/.\-]\d\d\b)?)
@@ -34,11 +34,16 @@ patterns! {
     BROKEN_EMAIL = r"(?i)\S\s+@\s*\S|\S\s*@\s+\S|[\[(]\s*at\s*[\])]|\be-?mail\s*:\s*\S+\s+at\s+\S+";
     PHONE = r"(?:\+|\(|\b)\d[\d\s().\-\u{2010}\u{2011}]{5,}\d";
     PHONE_LABEL = r"(?i)\b(?:phone|tel|telephone|mobile|mob|cell|call|whatsapp)\b";
-    BIRTH_DATE = r"(?i)^(?:date of birth|d\.?\s?o\.?\s?b\.?\b|birth\s?date|born(?:\s+on)?\b.{0,20}\d{4})|\b(?:date of birth|d\.?o\.?b\.?)\s*[:\-]?\s*\d|^age\s*[:\-]?\s*\d\d\b|[|,;]\s*age\s*[:\-]?\s*\d\d\b|\b\d\d\s+years\s+old\b";
-    MARITAL = r"(?i)\bmarital\s+status\b|^(?:single|married|divorced|widowed)\s*(?:$|[,|;])|[|,;]\s*(?:married|divorced|widowed)\s*(?:$|[,|;])|\bmarried\s+with\b";
+    BIRTH_DATE = r"(?i)^(?:date of birth|d\.?\s?o\.?\s?b\.?\b|birth\s?date|born(?:\s+(?:on|in))?\b.{0,20}\d{4})|\b(?:date of birth|d\.?o\.?b\.?)\s*[:\-]?\s*\d|(?:^|[|,;]\s*)age\s*[:\-]?\s*\d\d\s*(?:$|[|,;.]|years?\b)|\b(?:i\s+am|i['\u{2019}]m|aged)\s+\d\d\b(?:\s*(?:$|[|,;.])|[\s\-]+years?[\s\-]+old\b)|^\d\d\s+years\s+old\b";
+    MARITAL = r"(?i)\bmarital\s+status\b|^(?:single|married|divorced|widowed)\s*(?:$|[|;])|[|,;]\s*(?:married|divorced|widowed)\s*(?:$|[,|;])|\bmarried\s+with\s+(?:\w+\s+)?(?:child|kid|son|daughter)";
     TRAITS = r"(?i)^(?:gender|sex|religion|race|ethnicity|caste|height|weight)\s*[:\-]\s*\S|[|,;]\s*(?:gender|sex|religion|race|ethnicity|caste)\s*:\s*\S";
-    ID_NUMBER = r"(?i)\b(?:social security|ssn|national insurance|ni number|passport|aadhaar|aadhar|pan (?:no|number|card)|national id|identity card|tax id)\b[^\n]{0,25}?[a-z]{0,2}\s?\d[\d \-]{4,}";
+    ID_NUMBER = r"(?i)\b(?:social security|ssn|national insurance|ni|nino|passport|aadhaar|aadhar|pan|national id|national identity|identity card|id card|tax id|tin)(?:\s+(?:card|number|no|num|nr|id))*\.?\s*(?:[:#.\-]|is\b)?\s*(?P<number>[a-z]{0,5}\s?\d[a-z\d \-]{3,}[a-z\d])";
     DOUBLED = r"(?i)\b(?:the\s+the|a\s+a|an\s+an|and\s+and|of\s+of|to\s+to|in\s+in|for\s+for|with\s+with|is\s+is|at\s+at|from\s+from)\b";
+    SHORT_RANGE = r"(?ix)
+        \b(?P<from>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?[\s\-/]?(?P<from_year>\d\d)
+        \s*(?:-|\u{2013}|\u{2014}|\u{2212}|to|until|till|through)\s*
+        (?:(?P<to>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?[\s\-/]?(?P<to_year>\d\d)\b
+          |(?:present|now|current|ongoing|today|date)\b)";
     DURATION = r"(?i)\b(?P<count>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)(?:\.\d)?\s*\+?\s*(?:-\s*)?(?P<unit>years?|yrs?|months?|mos?)\b";
     LOWER_I = r"(?:^|[\s(])(i (?:am|was|have|had|can|could|will|would|did|do|also|work|worked|want|wanted|love|loved|like|liked|enjoy|enjoyed|managed|led|helped|learned|learnt|made|ran|took|trained|speak)|i['\u{2019}](?:m|ve|ll|d))\b";
     ARTICLE = r"(?:^|\s)([Aa]n?) ([a-z]{3,})\b";

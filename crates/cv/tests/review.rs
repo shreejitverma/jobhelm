@@ -1116,3 +1116,83 @@ fn postings_from_many_professions_give_only_what_they_ask_for() {
         assert_eq!(review.possible, *possible, "{name}");
     }
 }
+
+/// The reason given has to be the one that applies.
+#[test]
+fn many_pages_with_few_words_are_called_many_pages() {
+    let text = format!(
+        "Ana Ruiz\n\nExperience\nCook, Blue Door Cafe (3 years)\n{}",
+        "cook ".repeat(690)
+    );
+    let mut cv = from_text(&text).unwrap();
+    cv.layout.pages = Some(5);
+    let review = review(&cv, None);
+    let long = review
+        .findings
+        .iter()
+        .find(|finding| finding.code == "long")
+        .unwrap();
+    assert!(
+        long.message.contains("5 pages") && !long.message.contains("words"),
+        "{}",
+        long.message
+    );
+    assert_eq!(long.points, 0);
+}
+
+/// Each of these once cost points, or came with advice to delete something true.
+#[test]
+fn true_lines_of_a_cv_are_not_mistaken_for_something_else() {
+    for job in [
+        "HM Passport Office, 2018 - 2021",
+        "Passport Officer, Home Office, 2015 - 2018",
+        "Caseworker, Department of Education\nDepartment of Education\nMarch 2018 - May 2021",
+        "Department of Education\nMarch 2018 - May 2021",
+        "Head of Training\nMarch 2018 - May 2021",
+        "Pearson Education\nMarch 2018 - May 2021",
+        "Developer, Acme, March 2018 - May 2021\nTechnologies: Go, Kafka\nTester, Beta, March 2012 - February 2018",
+    ] {
+        let cv = changed(
+            "September 2018 - February 2021",
+            &format!("September 2018 - February 2021\n\n{job}"),
+        );
+        let review = review(&cv, None);
+        assert_eq!(review.score, 100, "{job}: {:#?}", review.findings);
+    }
+    // Two-digit years are a small slip, and not missing dates.
+    for dates in ["Jan 21 - Mar 22", "Sep-18 - Feb-21"] {
+        let cv = from_text(&format!(
+            "Ana Ruiz\nExperience\nNurse, Ward 4, {dates}\n{}",
+            "cared for people ".repeat(20)
+        ))
+        .unwrap();
+        let review = review(&cv, None);
+        assert!(
+            codes(&review).contains("date_short_year") && !codes(&review).contains("dates_missing"),
+            "{dates}"
+        );
+    }
+    let no_phone = changed("07700 900142", "01.2021 - 12.2024");
+    assert!(codes(&review(&no_phone, None)).contains("phone_missing"));
+    let norwegian = changed("07700 900142", "22 33 44 55");
+    assert!(!codes(&review(&norwegian, None)).contains("phone_missing"));
+    let nanny = changed(
+        "Registered nurse with six years",
+        "Nanny for children up to 10 years old. Six years",
+    );
+    assert!(!codes(&review(&nanny, None)).contains("birth_date"));
+}
+
+#[test]
+fn headings_with_an_icon_are_headings() {
+    let plain = good("nurse");
+    for icon in ["\u{25a0}", "\u{27a4}", "\u{f0b7}"] {
+        let mut text = plain.text.clone();
+        for heading in ["Clinical Experience", "Education", "Skills"] {
+            let shown = heading.rsplit(' ').next().unwrap().to_uppercase();
+            text = text.replace(&format!("\n{heading}\n"), &format!("\n{icon} {shown}\n"));
+        }
+        let review = review(&from_text(&text).unwrap(), None);
+        assert_eq!(review.score, 100, "{icon}: {:?}", codes(&review));
+    }
+}
