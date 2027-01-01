@@ -86,6 +86,12 @@ pub(crate) fn is_listed(word: &str) -> bool {
     DICTIONARY.find(word).is_some() || JOB_WORDS.lines().any(|other| other == word)
 }
 
+/// True for an English word in any letter case, such as the verb that opens a sentence.
+#[must_use]
+pub fn is_english_word(word: &str) -> bool {
+    is_known(word)
+}
+
 /// True for an English word, a word from jobs, or one built from such words in a usual way.
 pub(crate) fn is_known(word: &str) -> bool {
     const STARTS: &[&str] = &[
