@@ -3,10 +3,6 @@
 use super::patterns::{BETWEEN, DATE, SINCE, TO_NOW};
 use regex::Captures;
 
-/// The year used for "present". A review does not read the clock, so that the same CV always
-/// gets the same result. Raise it with each yearly release.
-const THIS_YEAR: i32 = 2026;
-
 /// How a date is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Style {
@@ -128,7 +124,8 @@ fn month_number(name: &str) -> Option<i32> {
 }
 
 /// Every range in a line: "2019 - 2021", "Mar 2020 to present", "since 2018", "2019/20".
-pub(super) fn ranges(line: &str) -> Vec<DateRange> {
+/// "Present" is the end of `this_year`.
+pub(super) fn ranges(line: &str, this_year: i32) -> Vec<DateRange> {
     let dates = find(line);
     let mut out = Vec::new();
     let mut index = 0;
@@ -148,7 +145,7 @@ pub(super) fn ranges(line: &str) -> Vec<DateRange> {
         } else if TO_NOW.is_match(after) || SINCE.is_match(&line[..first.start]) {
             out.push(DateRange {
                 start: first.first_month,
-                end: (THIS_YEAR * 12 + 11).max(first.first_month),
+                end: (this_year * 12 + 11).max(first.first_month),
                 styles: (first.style, None),
                 to_the_month: false,
             });
@@ -218,7 +215,7 @@ mod tests {
     #[test]
     fn reads_ranges() {
         let one = |text: &str| {
-            let found = ranges(text);
+            let found = ranges(text, 2031);
             assert_eq!(found.len(), 1, "{text}: {found:?}");
             found[0]
         };
@@ -235,8 +232,10 @@ mod tests {
             "2017 to date",
             "Jan 2017-now",
         ] {
-            assert_eq!(one(text).end, THIS_YEAR * 12 + 11, "{text}");
+            assert_eq!(one(text).end, 2031 * 12 + 11, "{text}");
         }
-        assert_eq!(ranges("Graduated 2018, started 2019"), []);
+        let started_later = ranges("2033 to present", 2031)[0];
+        assert!(started_later.end >= started_later.start);
+        assert_eq!(ranges("Graduated 2018, started 2019", 2031), []);
     }
 }

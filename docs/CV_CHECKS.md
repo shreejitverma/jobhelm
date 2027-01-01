@@ -117,7 +117,7 @@ The advice is always the same: if you have it, show it, and if you do not, leave
 
 - Headings and wording are checked in English only.
   A CV in another language still gets the other checks, and the review says so.
-- "Present" counts as the end of 2026, because the review does not read the clock.
+- "Present" counts as the end of the current year.
   It only affects how long a CV may be.
 - Columns are judged from where words stand on the page, so an unusual layout can be missed.
 - A picture near the top is reported by its size and shape. JobHelm does not look at what it shows.
