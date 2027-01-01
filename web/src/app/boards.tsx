@@ -248,7 +248,7 @@ function CatalogList({ entries, watched }: { entries: CatalogEntry[]; watched: B
       {matches.length === 0 ? (
         <p className="text-sm text-muted-foreground">{m.boards.catalogNone}</p>
       ) : (
-        <ul aria-label={m.boards.catalogTitle} className="grid gap-3 sm:grid-cols-2">
+        <ul aria-label={m.boards.catalogTitle} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {shown.map((entry) => (
             <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
           ))}

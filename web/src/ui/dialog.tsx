@@ -3,8 +3,8 @@ import {
   type MouseEvent,
   type ReactNode,
   type SyntheticEvent,
-  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -19,11 +19,18 @@ import { Button, IconButton } from "./button.tsx";
  */
 function useModal(onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // A layout effect, because its cleanup runs while the dialog is still on the page.
+  // The browser gives the focus back only then.
+  useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      // A question on top leaves together with its form. While it is open, nothing behind it can
+      // take the focus, so it closes first.
+      for (const question of dialog.querySelectorAll("dialog")) question.close();
+      dialog.close();
+    };
   }, []);
   const isOwn = (event: SyntheticEvent) => event.target === event.currentTarget;
   return {

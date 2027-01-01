@@ -75,7 +75,7 @@ export function TodayPage() {
         }
         actions={<RefreshButton />}
       />
-      <div className="grid gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+      <div className="grid grid-cols-1 gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
         <div className="space-y-10">
           <Loaded resource={suggestions} rows={2}>
             {(all) => (all.length > 0 ? <Emails suggestions={all} /> : null)}
@@ -185,7 +185,7 @@ function ApplicationRow({
         <button
           type="button"
           onClick={() => openApplication(application.id)}
-          className="text-left font-semibold underline-offset-4 hover:text-accent hover:underline"
+          className="max-w-full text-left font-semibold underline-offset-4 hover:text-accent hover:underline"
         >
           {lead}
         </button>

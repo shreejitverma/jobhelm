@@ -252,7 +252,7 @@ export function Facts({ items, className = "" }: { items: ReactNode[]; className
           <span
             // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list with no identity
             key={index}
-            className="relative pl-4 before:absolute before:left-1.5 before:content-['·'/'']"
+            className="relative min-w-0 pl-4 before:absolute before:left-1.5 before:content-['·'/'']"
           >
             {item}
           </span>
