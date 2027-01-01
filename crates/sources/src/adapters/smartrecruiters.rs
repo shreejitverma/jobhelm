@@ -10,7 +10,8 @@ use jobhelm_core::Workplace;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Draft, MAX_PAGES, Source, day, join};
+use super::position::Position;
+use super::{Draft, MAX_PAGES, Source, day, join, raw_id};
 use crate::{BoardRead, SourceError, text};
 
 const HOST: &str = "api.smartrecruiters.com";
@@ -84,26 +85,17 @@ struct Section {
 
 pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, SourceError> {
     let mut found = source.collector();
-    let mut offset = 0;
+    let mut position = Position::default();
     for _ in 0..MAX_PAGES {
-        let query = [("limit", "100"), ("offset", &offset.to_string())];
-        let page: Answer = match source
+        let query = [("limit", "100"), ("offset", &position.offset().to_string())];
+        let mut page: Answer = match source
             .get(HOST, &["v1", "companies", slug, "postings"], &query)
             .await
         {
             Ok(page) => page,
             Err(error) => return found.stopped(error, HOST),
         };
-        let received = page.content.len();
-        offset += received;
-        found.add(page.content, |job: Job| {
-            let listed = job
-                .visibility
-                .as_deref()
-                .is_none_or(|visibility| visibility == "PUBLIC");
-            listed.then(|| draft(source, job))
-        });
-        if page.total_found == 0 {
+        if page.total_found == 0 && found.count() == 0 {
             let path = ["v1", "companies", slug, "departments"];
             return match source.get::<Departments>(HOST, &path, &[]).await {
                 Err(gone @ SourceError::NotFound { .. }) => Err(gone),
@@ -112,10 +104,16 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
                 _ => Ok(found.nothing_listed(HOST)),
             };
         }
-        if received == 0 || offset >= page.total_found {
-            // A posting that moved between pages is missed without a trace
-            // unless the totals are compared.
-            let all = found.count() >= page.total_found;
+        let behind = position.take(&mut page.content, raw_id);
+        found.add(page.content, |job: Job| {
+            let listed = job
+                .visibility
+                .as_deref()
+                .is_none_or(|visibility| visibility == "PUBLIC");
+            listed.then(|| draft(source, job))
+        });
+        if behind.is_none_or(|behind| behind >= page.total_found) {
+            let all = position.held() && found.count() >= page.total_found;
             return found.finish(all, HOST);
         }
     }

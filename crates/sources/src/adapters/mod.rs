@@ -5,6 +5,7 @@ mod ashby;
 mod greenhouse;
 mod jobicy;
 mod lever;
+mod position;
 mod recruitee;
 mod remotive;
 mod smartrecruiters;
@@ -337,6 +338,11 @@ fn day_of(timestamp: Result<Timestamp, jiff::Error>) -> Option<Date> {
     timestamp
         .ok()
         .map(|at| at.to_zoned_datetime(TimeZone::UTC).date())
+}
+
+/// The id of a posting before it is read, to compare places in a list.
+fn raw_id(posting: &Value) -> Option<String> {
+    id(posting.get("id")?).ok()
 }
 
 /// Reads an id that is a number in some answers and text in others.

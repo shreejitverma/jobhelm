@@ -1,4 +1,8 @@
 //! <https://www.arbeitnow.com/blog/job-board-api>: pages by number, newest first.
+//!
+//! Pages cannot overlap, so a job can be missed when the list moves during a
+//! read. That closes nothing, because a feed is never complete, and the next
+//! read finds it.
 
 use jiff::Timestamp;
 use jobhelm_core::Workplace;

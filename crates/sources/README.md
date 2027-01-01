@@ -18,6 +18,11 @@ One board per employer, and a read is `complete` when all of it was read and und
 | Teamtailor | [RSS feed guide](https://support.teamtailor.com/en/articles/11171756-rss-feed-how-to-guide) | Every career site has a feed at `/jobs.rss` for sharing jobs "elsewhere, such as other promotion channels", and "all of the data is publicly available". No key is needed. |
 | Recruitee | [Careers Site API](https://docs.recruitee.com/reference/authentication-1) | **Public only until 10 February 2027.** After that a token from the employer is required, and reads fail with `SourceError::Refused`. |
 
+Lever, SmartRecruiters, and Teamtailor give their lists in pages by position.
+Each page starts at the last posting of the page before, so a list that moves during the read is noticed, and the read is not `complete`.
+
+When a service says how long to wait, `SourceError::retry_after` has that time, at most 24 hours.
+
 ## Feeds
 
 A feed holds recent jobs from many employers.

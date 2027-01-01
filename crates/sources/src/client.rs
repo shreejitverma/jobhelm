@@ -244,6 +244,7 @@ fn refusal(board: &Board, host: &str, status: StatusCode, headers: &HeaderMap) -
         _ => SourceError::Status {
             host,
             status: status.as_u16(),
+            retry_after: wait.filter(|_| status.is_server_error()),
         },
     };
     Failure {
@@ -253,14 +254,21 @@ fn refusal(board: &Board, host: &str, status: StatusCode, headers: &HeaderMap) -
     }
 }
 
-/// Reads `Retry-After`: a number of seconds, or a date.
+/// The longest wait believed. A service that asks for more is asked again daily.
+const LONGEST_WAIT: Duration = Duration::from_hours(24);
+
+/// Reads `Retry-After`: a number of seconds, or a date. `None` when it asks for
+/// no wait at all.
 fn retry_after(value: &str, now: Timestamp) -> Option<Duration> {
     let value = value.trim();
-    if let Ok(seconds) = value.parse() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let at = rfc2822::parse(value).ok()?.timestamp();
-    Some(Duration::try_from(at.duration_since(now)).unwrap_or(Duration::ZERO))
+    let wait = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        // A number too large to hold is a very long wait, not a missing one.
+        Duration::from_secs(value.parse().unwrap_or(u64::MAX))
+    } else {
+        let at = rfc2822::parse(value).ok()?.timestamp();
+        Duration::try_from(at.duration_since(now)).ok()?
+    };
+    (!wait.is_zero()).then(|| wait.min(LONGEST_WAIT))
 }
 
 #[cfg(test)]
@@ -294,16 +302,29 @@ mod tests {
     #[test]
     fn retry_after_reads_seconds_and_dates() {
         let now: Timestamp = "2027-01-01T12:00:00Z".parse().unwrap();
-        assert_eq!(retry_after("7", now), Some(Duration::from_secs(7)));
-        assert_eq!(
-            retry_after("Fri, 01 Jan 2027 12:00:30 GMT", now),
-            Some(Duration::from_secs(30))
-        );
-        assert_eq!(
-            retry_after("Fri, 01 Jan 2027 11:00:00 GMT", now),
-            Some(Duration::ZERO)
-        );
-        assert_eq!(retry_after("soon", now), None);
+        let day = Some(Duration::from_hours(24));
+        for (value, wait) in [
+            ("7", Some(Duration::from_secs(7))),
+            (" 3600 ", Some(Duration::from_hours(1))),
+            (
+                "Fri, 01 Jan 2027 12:00:30 GMT",
+                Some(Duration::from_secs(30)),
+            ),
+            // No more than a day is believed.
+            ("86400", day),
+            ("86401", day),
+            ("99999999999999999999999999", day),
+            ("Sat, 01 Jan 2028 12:00:00 GMT", day),
+            // Nothing to wait for.
+            ("0", None),
+            ("Fri, 01 Jan 2027 11:00:00 GMT", None),
+            ("Fri, 01 Jan 2027 12:00:00 GMT", None),
+            ("-5", None),
+            ("soon", None),
+            ("", None),
+        ] {
+            assert_eq!(retry_after(value, now), wait, "{value}");
+        }
     }
 
     #[test]
