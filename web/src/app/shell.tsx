@@ -1,7 +1,7 @@
 import {
   Component,
   type ReactNode,
-  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -20,8 +20,10 @@ const IN_BAR = 4;
 
 /** The pages in the menus. People joins them once there is someone to show. */
 function usePages(current: PageName): readonly PageName[] {
-  const people = usePeople().data?.length ?? 0;
-  return PAGES.filter((name) => name !== "people" || people > 0 || current === "people");
+  const { data, error } = usePeople();
+  // When they did not load, the page is where the reason can be seen.
+  const shown = (data?.length ?? 0) > 0 || error !== undefined || current === "people";
+  return PAGES.filter((name) => name !== "people" || shown);
 }
 
 export function Shell({ page, children }: { page: PageName; children: ReactNode }) {
@@ -30,7 +32,8 @@ export function Shell({ page, children }: { page: PageName; children: ReactNode 
   const main = useRef<HTMLElement>(null);
   const firstPage = useRef(true);
 
-  useEffect(() => {
+  // Before the effects of the page itself, so that an email or a job it opens can take the focus.
+  useLayoutEffect(() => {
     document.title = m.app.title(m.pages[page]);
     if (firstPage.current) {
       firstPage.current = false;

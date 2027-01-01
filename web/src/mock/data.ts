@@ -247,7 +247,7 @@ const MESSAGES: {
 ];
 
 export const SAMPLE_CV = `ROBIN ASHDOWN
-robin.ashdown@mail.example | 555 0142 | Leeds
+robin.ashdown@mail.example | 0113 496 0142 | Leeds
 
 PROFILE
 Care team leader moving into data work. I like finding out why something happens and showing it clearly.
@@ -259,8 +259,8 @@ Team leader, Larkspur Home Care, 2022 to now
 - Responsible for weekly reports to managers
 
 Care assistant, Larkspur Home Care, 2019 to 2022
-- Helped people with daily life at home
-- Trained 6 new colleagues
+- Helped people with daily life at home and clinet visits
+- Trained 6 new collegues
 
 Shop assistant, Brindlebee Foods, 2016 to 2019
 - Worked on tills and stock
@@ -268,6 +268,7 @@ Shop assistant, Brindlebee Foods, 2016 to 2019
 EDUCATION
 Certificate in data analysis, Oakmere College, 2026
 - SQL, spreadsheets, and dashboards
+- Recieved a merit
 - Final project: bus delays in Leeds, using open data
 
 SKILLS

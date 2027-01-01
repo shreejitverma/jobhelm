@@ -2,6 +2,7 @@ import { type FormEvent, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { invalidate, setResource } from "../api/store.ts";
 import { formatAgo } from "../lib/format.ts";
+import { useKept } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { MailFailures, useMailSync } from "../pages/inbox.tsx";
 import { Button, ExternalLink, IconButton } from "../ui/button.tsx";
@@ -111,30 +112,43 @@ function Disconnect({ address, onClose }: { address: string; onClose: () => void
 
 type Problems = { address?: string; password?: string; port?: string; request?: string };
 
+type NewAccount = {
+  provider: Provider;
+  address: string;
+  password: string;
+  host: string;
+  port: string;
+};
+const NEW_ACCOUNT: NewAccount = {
+  provider: "gmail",
+  address: "",
+  password: "",
+  host: "",
+  port: "",
+};
+
 export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
   const notify = useNotify();
-  const [provider, setProvider] = useState<Provider>("gmail");
-  const [address, setAddress] = useState("");
-  const [password, setPassword] = useState("");
-  const [host, setHost] = useState("");
-  const [port, setPort] = useState("");
+  const [form, setForm] = useKept("mail account", NEW_ACCOUNT, (now) =>
+    [now.address, now.password, now.host, now.port].some(Boolean),
+  );
+  const { provider, address, password, host, port } = form;
+  const set = (change: Partial<NewAccount>) => setForm((now) => ({ ...now, ...change }));
   const [problems, setProblems] = useState<Problems>({});
   const [busy, setBusy] = useState(false);
 
-  const clearServer = () => {
-    setHost("");
-    setPort("");
-  };
   /** A server typed for one provider must not get the password of another. */
   const choose = (next: Provider) => {
     if (next === provider) return;
-    setProvider(next);
-    clearServer();
+    set({ provider: next, host: "", port: "" });
     setProblems({});
   };
 
+  const canConnect = provider !== "outlook";
+
   const connect = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canConnect) return;
     const server = provider === "other" ? { host: host.trim(), port: port.trim() } : null;
     const found: Problems = {};
     if (!/^\S+@\S+\.\S+$/.test(address.trim())) found.address = m.mail.addressRequired;
@@ -155,10 +169,13 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
       });
       setResource("mail", status);
       notify.say(m.mail.connected(address.trim()));
-      setAddress(clearIfSent(address));
-      setPassword(clearIfSent(password));
-      setHost(clearIfSent(host));
-      setPort(clearIfSent(port));
+      setForm((now) => ({
+        ...now,
+        address: clearIfSent(address)(now.address),
+        password: clearIfSent(password)(now.password),
+        host: clearIfSent(host)(now.host),
+        port: clearIfSent(port)(now.port),
+      }));
       onConnected?.();
     } catch (failure) {
       setProblems({ request: messageOf(failure) });
@@ -168,7 +185,7 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
   };
 
   const onAddress = (value: string) => {
-    setAddress(value);
+    set({ address: value });
     const domain = value.split("@")[1]?.trim().toLowerCase();
     const known = domain ? DOMAINS[domain] : undefined;
     if (known) choose(known);
@@ -177,68 +194,68 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
   return (
     <form noValidate onSubmit={connect} className="space-y-6">
       <RadioChips label={m.mail.provider} options={PROVIDERS} value={provider} onChange={choose} />
-      {provider === "outlook" ? (
-        <Note tone="warn" title={m.mail.outlookTitle}>
+      {canConnect && <Steps provider={provider} />}
+      {problems.request && (
+        <Note tone="bad" alert>
+          {problems.request}
+        </Note>
+      )}
+      {/* The address stays where it is, because typing it is what can rule the rest out. */}
+      <div className="grid gap-5 sm:grid-cols-2">
+        <TextField
+          label={m.mail.address}
+          type="email"
+          autoComplete="email"
+          value={address}
+          error={problems.address}
+          onChange={(event) => onAddress(event.target.value)}
+        />
+        {canConnect && (
+          <TextField
+            label={provider === "other" ? m.mail.passwordPlain : m.mail.password}
+            type="password"
+            // An app password is made for JobHelm, so the browser should not offer a saved one.
+            autoComplete="off"
+            value={password}
+            error={problems.password}
+            hint={m.mail.passwordHint}
+            onChange={(event) => set({ password: event.target.value })}
+          />
+        )}
+      </div>
+      {!canConnect && (
+        <Note tone="warn" title={m.mail.outlookTitle} alert>
           {m.mail.outlookBody}
         </Note>
-      ) : (
-        <>
-          <Steps provider={provider} />
-          {problems.request && (
-            <Note tone="bad" alert>
-              {problems.request}
-            </Note>
-          )}
-          <div className="grid gap-5 sm:grid-cols-2">
+      )}
+      {provider === "other" && (
+        <fieldset>
+          <legend className="text-sm font-medium">{m.mail.advanced}</legend>
+          <p className="mt-1 mb-3 text-[0.8125rem] text-muted-foreground">{m.mail.advancedHint}</p>
+          <div className="grid gap-5 sm:grid-cols-[1fr_8rem]">
             <TextField
-              label={m.mail.address}
-              type="email"
-              autoComplete="email"
-              value={address}
-              error={problems.address}
-              onChange={(event) => onAddress(event.target.value)}
+              label={m.mail.host}
+              optional
+              placeholder="imap.example.com"
+              value={host}
+              onChange={(event) => set({ host: event.target.value })}
             />
             <TextField
-              label={provider === "other" ? m.mail.passwordPlain : m.mail.password}
-              type="password"
-              // An app password is made for JobHelm, so the browser should not offer a saved one.
-              autoComplete="off"
-              value={password}
-              error={problems.password}
-              hint={m.mail.passwordHint}
-              onChange={(event) => setPassword(event.target.value)}
+              label={m.mail.port}
+              optional
+              inputMode="numeric"
+              placeholder="993"
+              value={port}
+              error={problems.port}
+              onChange={(event) => set({ port: event.target.value })}
             />
           </div>
-          {provider === "other" && (
-            <fieldset>
-              <legend className="text-sm font-medium">{m.mail.advanced}</legend>
-              <p className="mt-1 mb-3 text-[0.8125rem] text-muted-foreground">
-                {m.mail.advancedHint}
-              </p>
-              <div className="grid gap-5 sm:grid-cols-[1fr_8rem]">
-                <TextField
-                  label={m.mail.host}
-                  optional
-                  placeholder="imap.example.com"
-                  value={host}
-                  onChange={(event) => setHost(event.target.value)}
-                />
-                <TextField
-                  label={m.mail.port}
-                  optional
-                  inputMode="numeric"
-                  placeholder="993"
-                  value={port}
-                  error={problems.port}
-                  onChange={(event) => setPort(event.target.value)}
-                />
-              </div>
-            </fieldset>
-          )}
-          <Button look="primary" type="submit" busy={busy}>
-            {busy ? m.mail.connecting : m.mail.connect}
-          </Button>
-        </>
+        </fieldset>
+      )}
+      {canConnect && (
+        <Button look="primary" type="submit" busy={busy}>
+          {busy ? m.mail.connecting : m.mail.connect}
+        </Button>
       )}
     </form>
   );

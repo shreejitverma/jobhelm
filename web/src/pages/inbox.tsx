@@ -4,21 +4,22 @@ import { invalidate, setResource } from "../api/store.ts";
 import type { Application, MailStatus, Stage, Suggestion } from "../api/types.ts";
 import {
   applicationsChanged,
-  isMailRead,
+  mailCheck,
   useApplications,
   useMail,
   useSuggestions,
 } from "../app/data.ts";
 import { describe, senderOf } from "../app/inbox-text.ts";
 import { usePanels } from "../app/panels.tsx";
-import { formatAgo, formatList, formatMoment } from "../lib/format.ts";
+import { formatAgo, formatList, formatMoment, formatRelativeDay } from "../lib/format.ts";
 import { href, useRoute } from "../lib/router.ts";
 import { ALL_STAGES, isClosed, movesForward, SIGNAL_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { SelectField } from "../ui/form.tsx";
-import { Icon } from "../ui/icons.tsx";
+import { Icon, type IconName } from "../ui/icons.tsx";
 import { EmptyState, Loaded, Note, PageHeader, PlainText, Skeleton, Tag } from "../ui/layout.tsx";
+import { useRowFocus } from "../ui/rows.ts";
 import { useNotify } from "../ui/toast.tsx";
 
 export function InboxPage() {
@@ -39,8 +40,8 @@ export function InboxPage() {
     },
   };
   // The page then asks for a check itself, so the button is not shown twice.
-  const asksForCheck =
-    connected && mail.data && !isMailRead(mail.data) && both.data?.suggestions.length === 0;
+  const check = mail.data ? mailCheck(mail.data) : undefined;
+  const asksForCheck = connected && check?.state !== "read" && both.data?.suggestions.length === 0;
 
   return (
     <>
@@ -74,19 +75,11 @@ export function InboxPage() {
                   <Note icon="lock" title={m.inbox.promise}>
                     {m.inbox.promiseBody}
                   </Note>
-                  <ul aria-label={m.pages.inbox} className="space-y-5">
-                    {data.suggestions.map((suggestion) => (
-                      <SuggestionCard
-                        key={suggestion.id}
-                        suggestion={suggestion}
-                        applications={data.applications}
-                      />
-                    ))}
-                  </ul>
+                  <Suggestions all={data.suggestions} applications={data.applications} />
                 </div>
               );
             }
-            if (!mail.data) return mail.error === undefined ? <Skeleton /> : null;
+            if (!mail.data || !check) return mail.error === undefined ? <Skeleton /> : null;
             if (!connected) {
               return (
                 <EmptyState icon="mail" title={m.inbox.noAccountTitle} body={m.inbox.noAccountBody}>
@@ -96,30 +89,71 @@ export function InboxPage() {
                 </EmptyState>
               );
             }
-            if (isMailRead(mail.data)) {
-              return (
-                <EmptyState icon="check" title={m.inbox.emptyTitle} body={m.inbox.emptyBody} />
-              );
-            }
-            const failed = mail.data.failures.length > 0;
-            const unread = mail.data.accounts.filter((each) => each.last_sync === null);
-            return (
-              <EmptyState
-                icon={failed ? "warning" : "mail"}
-                title={failed ? m.inbox.failedTitle : m.inbox.uncheckedTitle}
-                body={
-                  failed
-                    ? m.inbox.failedBody
-                    : m.inbox.uncheckedBody(formatList(unread.map((each) => each.address)))
-                }
-              >
+            const due = checkDue(mail.data);
+            return due ? (
+              <EmptyState icon={due.icon} title={due.title} body={due.body}>
                 <CheckMail look="primary" />
               </EmptyState>
+            ) : (
+              <EmptyState icon="check" title={m.inbox.emptyTitle} body={m.inbox.emptyBody} />
             );
           }}
         </Loaded>
       </div>
     </>
+  );
+}
+
+function Suggestions({ all, applications }: { all: Suggestion[]; applications: Application[] }) {
+  const list = useRowFocus();
+  return (
+    <ul ref={list} aria-label={m.pages.inbox} className="space-y-5">
+      {all.map((suggestion) => (
+        <SuggestionCard key={suggestion.id} suggestion={suggestion} applications={applications} />
+      ))}
+    </ul>
+  );
+}
+
+/** Why nobody can say that there is no new email, or null when a check was made lately. */
+function checkDue(mail: MailStatus): { icon: IconName; title: string; body: string } | null {
+  const check = mailCheck(mail);
+  switch (check.state) {
+    case "failed":
+      return { icon: "warning", title: m.inbox.failedTitle, body: m.inbox.failedBody };
+    case "unchecked": {
+      const unread = mail.accounts.filter((each) => each.last_sync === null);
+      const addresses = formatList(unread.map((each) => each.address));
+      return {
+        icon: "mail",
+        title: m.inbox.uncheckedTitle,
+        body: m.inbox.uncheckedBody(addresses),
+      };
+    }
+    case "old":
+      return {
+        icon: "mail",
+        title: m.inbox.oldTitle(formatRelativeDay(check.since)),
+        body: m.inbox.oldBody,
+      };
+    default:
+      return null;
+  }
+}
+
+/** The same on another page, as a short note. */
+export function MailCheckNote({ mail }: { mail: MailStatus }) {
+  const due = checkDue(mail);
+  if (!due) return null;
+  return (
+    <Note
+      tone={due.icon === "warning" ? "warn" : "info"}
+      icon={due.icon}
+      title={due.title}
+      action={<CheckMail />}
+    >
+      {due.body}
+    </Note>
   );
 }
 
@@ -202,6 +236,12 @@ export function SuggestionCard({
   const moves = matched !== undefined && proposed !== null && proposed !== matched.stage;
 
   const [mode, setMode] = useState<Mode>("offer");
+  // The button that opened a choice comes back when the choice is left, and so does the focus.
+  const [left, setLeft] = useState<Mode>();
+  const leave = () => {
+    setLeft(mode);
+    setMode("offer");
+  };
   const [chosenId, setChosenId] = useState<number | null>(matched?.id ?? null);
   const [chosenStage, setChosenStage] = useState<Stage | null>(null);
   const [busy, setBusy] = useState(false);
@@ -334,6 +374,7 @@ export function SuggestionCard({
             )}
             <Button
               look={matched ? "secondary" : "primary"}
+              autoFocus={left === "change"}
               disabled={busy}
               aria-label={
                 matched ? m.inbox.changeLabel(reply.subject) : m.inbox.chooseLabel(reply.subject)
@@ -345,6 +386,7 @@ export function SuggestionCard({
             {(moves || !matched) && (
               <Button
                 look="quiet"
+                autoFocus={left === "dismiss"}
                 disabled={busy}
                 aria-label={m.inbox.dismissLabel(reply.subject)}
                 onClick={() => setMode("dismiss")}
@@ -408,7 +450,7 @@ export function SuggestionCard({
               <Button look="primary" type="submit" busy={busy}>
                 {m.inbox.applyChange}
               </Button>
-              <Button look="quiet" disabled={busy} onClick={() => setMode("offer")}>
+              <Button look="quiet" disabled={busy} onClick={leave}>
                 {m.common.cancel}
               </Button>
               {!matched && (
@@ -443,7 +485,7 @@ export function SuggestionCard({
               >
                 {m.inbox.dismissYes}
               </Button>
-              <Button disabled={busy} onClick={() => setMode("offer")}>
+              <Button disabled={busy} onClick={leave}>
                 {m.inbox.dismissNo}
               </Button>
             </div>

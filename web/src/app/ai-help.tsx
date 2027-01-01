@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
-import type { AiStatus, AiText, CvAdvice, FactWarning, JobChoice } from "../api/types.ts";
+import type { AiStatus, AiText, CvAdvice, CvInfo, FactWarning, JobChoice } from "../api/types.ts";
+import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -24,11 +25,11 @@ function privacyNote(ai: AiStatus): string {
   return here ? m.cv.aiPrivacyLocal(address) : m.cv.aiPrivacy(address);
 }
 
-export function AiHelp({ job }: { job: JobChoice | null }) {
+export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
   const ai = useAi();
-  const [tool, setTool] = useState<Tool>("improve");
-  const [notes, setNotes] = useState("");
-  const [question, setQuestion] = useState("");
+  const [tool, setTool] = useKept<Tool>("ai tool", "improve", () => false);
+  const [notes, setNotes] = useKept("ai notes", "");
+  const [question, setQuestion] = useKept("ai question", "");
   // What was made for the last job waits while no job is chosen, and returns with that job.
   const [last, setLast] = useState(job);
   if (job && JSON.stringify(job) !== JSON.stringify(last)) setLast(job);
@@ -68,11 +69,18 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
                 tools that are not shown keep their drafts.
               */}
                 <div hidden={tool !== "improve"}>
-                  <Improve key={jobKey} job={last} />
+                  <Improve
+                    key={jobKey}
+                    about={`improve ${jobKey}`}
+                    version={cv.updated_at}
+                    job={last}
+                  />
                 </div>
                 <div hidden={tool !== "letter"}>
                   <Writer
                     key={jobKey}
+                    about={`letter ${jobKey}`}
+                    version={cv.updated_at}
                     label={m.cv.letterNotes}
                     placeholder={m.cv.letterNotesPlaceholder}
                     button={m.cv.letterButton}
@@ -85,6 +93,8 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
                 <div hidden={tool !== "question"}>
                   <Writer
                     key={jobKey}
+                    about={`answer ${jobKey}`}
+                    version={cv.updated_at}
                     label={m.cv.question}
                     placeholder={m.cv.questionPlaceholder}
                     button={m.cv.questionButton}
@@ -102,32 +112,49 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
   );
 }
 
-/** Runs one request at a time and ignores its answer if the user has moved on. */
-function useRequest<T>() {
-  const [state, setState] = useState<{ busy: boolean; error?: string; result?: T }>({
-    busy: false,
-  });
-  const open = useRef(true);
+type Request<T> = {
+  busy: boolean;
+  error?: string;
+  result?: T;
+  /** The version of the CV that was sent. What was written about an older one does not fit it. */
+  version: string;
+  /** Tells this try from a later one. */
+  turn: number;
+};
+let turns = 0;
+
+/**
+ * Runs one request at a time. Its answer is kept even when the page was left while it was being
+ * written, and until the CV is replaced.
+ */
+function useRequest<T>(key: string, version: string) {
+  const none: Request<T> = { busy: false, version, turn: 0 };
+  const isText = (now: Request<T>) => now.result !== undefined && now.version === version;
+  const [kept] = useKept<Request<T>>(key, none, isText);
+  const isCurrent = kept.version === version;
   useEffect(() => {
-    open.current = true;
-    return () => {
-      open.current = false;
-    };
-  }, []);
+    if (!isCurrent) forget(key);
+  }, [isCurrent, key]);
+
   const run = async (request: () => Promise<T>) => {
+    turns += 1;
+    const turn = turns;
     // The earlier result stays until there is a new one.
-    const keep = (before: { result?: T }) => (before.result ? { result: before.result } : {});
-    setState((before) => ({ busy: true, ...keep(before) }));
+    const before = isCurrent && kept.result !== undefined ? { result: kept.result } : {};
+    const show = (next: Partial<Request<T>>) => {
+      const all = { ...before, busy: false, version, turn, ...next };
+      keep(key, all, all.result !== undefined);
+    };
+    show({ busy: true });
+    const isLatest = () => keptValue<Request<T>>(key)?.turn === turn;
     try {
       const result = await request();
-      if (open.current) setState({ busy: false, result });
+      if (isLatest()) show({ result });
     } catch (error) {
-      if (open.current) {
-        setState((before) => ({ busy: false, error: messageOf(error), ...keep(before) }));
-      }
+      if (isLatest()) show({ error: messageOf(error) });
     }
   };
-  return { ...state, run };
+  return { ...(isCurrent ? kept : none), run };
 }
 
 function Progress({ busy, error }: { busy: boolean; error: string | undefined }) {
@@ -145,8 +172,8 @@ function Progress({ busy, error }: { busy: boolean; error: string | undefined })
   );
 }
 
-function Improve({ job }: { job: JobChoice }) {
-  const { busy, error, result, run } = useRequest<CvAdvice>();
+function Improve({ about, version, job }: { about: string; version: string; job: JobChoice }) {
+  const { busy, error, result, run } = useRequest<CvAdvice>(`ai ${about}`, version);
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -286,6 +313,8 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
 }
 
 function Writer({
+  about,
+  version,
   label,
   placeholder,
   button,
@@ -294,6 +323,9 @@ function Writer({
   onInput,
   write,
 }: {
+  /** What it writes, and for which job. */
+  about: string;
+  version: string;
   label: string;
   placeholder: string;
   button: string;
@@ -303,7 +335,7 @@ function Writer({
   write: (input: string) => Promise<AiText>;
 }) {
   const [needed, setNeeded] = useState(false);
-  const { busy, error, result, run } = useRequest<AiText>();
+  const { busy, error, result, run } = useRequest<AiText>(`ai ${about}`, version);
   return (
     <form
       className="space-y-5"

@@ -8,11 +8,12 @@ import { FindEmployers, WatchedBoards } from "../app/boards.tsx";
 import { useAi, useAiModels } from "../app/data.ts";
 import { ImportLinks } from "../app/imports.tsx";
 import { Licenses } from "../app/licenses.tsx";
-import { LookingForFields } from "../app/looking-for.tsx";
+import { LOOKING, LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail, MailAccounts } from "../app/mail.tsx";
 import { QuitButton } from "../app/quit.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
 import { today } from "../lib/format.ts";
+import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { ANYTHING, setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
 import { href, navigate, useRoute } from "../lib/router.ts";
 import { m } from "../messages.ts";
@@ -88,7 +89,7 @@ function Block({ title, hint, children }: { title: string; hint?: string; childr
 function Looking() {
   const { lookingFor } = usePreferences();
   const notify = useNotify();
-  const [value, setValue] = useState(lookingFor ?? ANYTHING);
+  const [value, setValue] = useKept(LOOKING, lookingFor ?? ANYTHING);
   return (
     <>
       <Heading name="looking" hint={m.looking.hint} />
@@ -97,6 +98,7 @@ function Looking() {
           onSubmit={(event) => {
             event.preventDefault();
             setPreference("lookingFor", value);
+            forget(LOOKING);
             notify.say(m.looking.saved);
           }}
         >
@@ -193,12 +195,23 @@ const DEFAULT_MODEL = "claude-opus-5-6";
 
 type AiProblems = { model?: string; base_url?: string; key?: string; request?: string };
 
+type AiFields = { choice: AiChoice; model: string; baseUrl: string; key: string };
+
+/** The server drops a slash at the end, so an address with one is the same address. */
+function sameAddress(typed: string, saved: string): boolean {
+  return typed.trim().replace(/\/+$/, "") === saved;
+}
+
 function AiForm({ status }: { status: AiStatus }) {
   const notify = useNotify();
-  const [choice, setChoice] = useState<AiChoice>(status.provider ?? "off");
-  const [model, setModel] = useState(status.model ?? "");
-  const [baseUrl, setBaseUrl] = useState(status.base_url ?? "");
-  const [key, setKey] = useState("");
+  const [form, setForm] = useKept<AiFields>("ai settings", {
+    choice: status.provider ?? "off",
+    model: status.model ?? "",
+    baseUrl: status.base_url ?? "",
+    key: "",
+  });
+  const { choice, model, baseUrl, key } = form;
+  const set = (change: Partial<AiFields>) => setForm((now) => ({ ...now, ...change }));
   const [problems, setProblems] = useState<AiProblems>({});
   const [busy, setBusy] = useState(false);
 
@@ -206,16 +219,18 @@ function AiForm({ status }: { status: AiStatus }) {
   const keySaved =
     status.has_key &&
     status.provider === choice &&
-    (choice === "anthropic" || baseUrl.trim() === (status.base_url ?? ""));
+    (choice === "anthropic" || sameAddress(baseUrl, status.base_url ?? ""));
 
   const choose = (next: AiChoice) => {
-    setChoice(next);
     setProblems({});
     // The fields mean something different for each service, so old values do not carry over.
     const saved = status.provider === next;
-    setModel(saved ? (status.model ?? "") : next === "anthropic" ? DEFAULT_MODEL : "");
-    setBaseUrl(saved ? (status.base_url ?? "") : "");
-    setKey("");
+    setForm({
+      choice: next,
+      model: saved ? (status.model ?? "") : next === "anthropic" ? DEFAULT_MODEL : "",
+      baseUrl: saved ? (status.base_url ?? "") : "",
+      key: "",
+    });
   };
 
   const save = async (event: FormEvent) => {
@@ -241,7 +256,10 @@ function AiForm({ status }: { status: AiStatus }) {
     setBusy(true);
     try {
       setResource("ai", await api.saveAi(draft));
-      setKey(clearIfSent(key));
+      // What was typed while it was being saved stays.
+      const now = keptValue<AiFields>("ai settings") ?? form;
+      if (now === form) forget("ai settings");
+      else keep("ai settings", { ...now, key: clearIfSent(key)(now.key) });
       notify.say(choice === "off" ? m.ai.turnedOff : m.ai.saved);
     } catch (failure) {
       setProblems({ request: messageOf(failure) });
@@ -272,7 +290,7 @@ function AiForm({ status }: { status: AiStatus }) {
             value={baseUrl}
             error={problems.base_url}
             hint={m.ai.baseUrlHint}
-            onChange={(event) => setBaseUrl(event.target.value)}
+            onChange={(event) => set({ baseUrl: event.target.value })}
           />
         )}
         {choice !== "off" && (
@@ -280,8 +298,10 @@ function AiForm({ status }: { status: AiStatus }) {
             <ModelChoices
               anthropic={choice === "anthropic"}
               onChoose={(suggested) => {
-                setModel(suggested.model);
-                if (suggested.base_url) setBaseUrl(suggested.base_url);
+                set({
+                  model: suggested.model,
+                  ...(suggested.base_url ? { baseUrl: suggested.base_url } : {}),
+                });
               }}
             />
             <TextField
@@ -291,7 +311,7 @@ function AiForm({ status }: { status: AiStatus }) {
               value={model}
               error={problems.model}
               hint={choice === "anthropic" ? m.ai.modelHintAnthropic : m.ai.modelHintCompatible}
-              onChange={(event) => setModel(event.target.value)}
+              onChange={(event) => set({ model: event.target.value })}
             />
             <TextField
               label={m.ai.key}
@@ -307,7 +327,7 @@ function AiForm({ status }: { status: AiStatus }) {
                     ? m.ai.keyHint
                     : `${m.ai.keyHintLocal} ${m.ai.keyHint}`
               }
-              onChange={(event) => setKey(event.target.value)}
+              onChange={(event) => set({ key: event.target.value })}
             />
           </>
         )}
@@ -328,13 +348,31 @@ function ModelChoices({
   onChoose: (suggested: SuggestedModel) => void;
 }) {
   const models = useAiModels();
-  const fitting = (models.data ?? []).filter((each) => (each.base_url === "") === anthropic);
-  if (fitting.length === 0) return null;
+  return (
+    <Loaded resource={models} rows={1}>
+      {(all) => (
+        <ModelList
+          models={all.filter((each) => (each.base_url === "") === anthropic)}
+          onChoose={onChoose}
+        />
+      )}
+    </Loaded>
+  );
+}
+
+function ModelList({
+  models,
+  onChoose,
+}: {
+  models: SuggestedModel[];
+  onChoose: (suggested: SuggestedModel) => void;
+}) {
+  if (models.length === 0) return null;
   return (
     <div>
       <p className="mb-1.5 text-sm font-medium">{m.ai.suggestions}</p>
       <ul className="divide-y rounded-card border">
-        {fitting.map((each) => (
+        {models.map((each) => (
           <li key={each.model} className="flex items-center gap-4 px-4 py-3">
             <div className="min-w-0 flex-1">
               <p className="font-mono text-sm break-words">{each.model}</p>

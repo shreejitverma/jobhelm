@@ -285,13 +285,11 @@ describe("the application panel", () => {
       await user.click(screen.getByRole("button", { name: m.application.save }));
       const note = await screen.findByRole("alert");
       expect(note).toHaveTextContent(m.application.conflictTitle);
-      expect(note).toHaveTextContent(m.application.conflictNow(m.application.notes, "Their notes"));
+      expect(note).toHaveTextContent(m.conflict.now(m.application.notes, "Their notes"));
       expect(note).toHaveTextContent(
-        m.application.conflictNow(m.application.conflictFound, m.foundThrough.referral),
+        m.conflict.now(m.application.conflictFound, m.foundThrough.referral),
       );
-      expect(note).toHaveTextContent(
-        m.application.conflictNow(m.application.conflictWorked, m.common.yes),
-      );
+      expect(note).toHaveTextContent(m.conflict.now(m.application.conflictWorked, m.common.yes));
       expect(screen.getByLabelText(/^Notes/)).toHaveValue("My notes");
       expect(screen.getByRole("button", { name: m.application.save })).toBeDisabled();
       expect(stored(server, 4)).toMatchObject({ stage: "interview", notes: "Their notes" });
@@ -300,7 +298,7 @@ describe("the application panel", () => {
 
     it("keeps what was typed, and what changed in other fields", async () => {
       const { server, user } = await conflict();
-      await user.click(screen.getByRole("button", { name: m.application.keepMine }));
+      await user.click(screen.getByRole("button", { name: m.conflict.keepMine }));
       await user.click(screen.getByRole("button", { name: m.application.save }));
       await screen.findByText(m.application.saved);
       expect(stored(server, 4)).toMatchObject({ stage: "interview", notes: "My notes" });
@@ -308,7 +306,7 @@ describe("the application panel", () => {
 
     it("can show the newer version instead", async () => {
       const { server, user } = await conflict();
-      await user.click(screen.getByRole("button", { name: m.application.useNewer }));
+      await user.click(screen.getByRole("button", { name: m.conflict.useNewer }));
       expect(screen.getByLabelText(/^Notes/)).toHaveValue("Their notes");
       expect(screen.getByLabelText(m.application.stage)).toHaveValue("interview");
       expect(stored(server, 4)?.notes).toBe("Their notes");
@@ -386,10 +384,14 @@ describe("the application panel", () => {
     await user.click(screen.getByRole("button", { name: m.application.delete }));
     const question = within(screen.getByRole("alertdialog", { name: m.application.deleteTitle }));
     await user.click(question.getByRole("button", { name: m.application.deleteConfirm }));
-    expect(await question.findByRole("alert")).toHaveTextContent("changed after you opened it");
+    // What changed is shown, and nothing can be deleted before the newer version was chosen.
+    const note = await screen.findByRole("alert");
+    expect(note).toHaveTextContent(m.conflict.now(m.application.notes, "Their notes"));
     expect(stored(server, 4)?.notes).toBe("Their notes");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: m.application.delete })).toBeDisabled();
 
-    await user.click(question.getByRole("button", { name: m.common.cancel }));
+    await user.click(screen.getByRole("button", { name: m.conflict.useNewer }));
     expect(screen.getByLabelText(/^Notes/)).toHaveValue("Their notes");
     await user.click(screen.getByRole("button", { name: m.application.delete }));
     await user.click(screen.getByRole("button", { name: m.application.deleteConfirm }));
@@ -451,4 +453,19 @@ it("sorts the table and says which way", async () => {
   await user.click(within(heading).getByRole("button"));
   expect(heading).toHaveAttribute("aria-sort", "descending");
   expect(screen.getAllByRole("rowheader")[0]).toHaveTextContent("Tallgrass Insights");
+});
+
+it("explains a table with nothing in it when every application is finished", async () => {
+  const server = useServer();
+  server.state.applications = server.state.applications.map((each) => ({
+    ...each,
+    stage: "rejected",
+  }));
+  const { user } = open("#/pipeline?view=table");
+  const all = server.state.applications.length;
+  expect(await screen.findByText(m.pipeline.allClosedTitle(all))).toBeVisible();
+  expect(screen.queryByRole("table")).toBeNull();
+  // The box to show them has the same name, so this is the button.
+  await user.click(screen.getByRole("button", { name: m.pipeline.showClosed }));
+  expect(screen.getAllByRole("rowheader")).toHaveLength(all);
 });

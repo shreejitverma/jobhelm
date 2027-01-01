@@ -134,6 +134,49 @@ describe("email suggestions", () => {
     expect(changes(server).map(({ path }) => path)).toEqual(["/mail/sync"]);
   });
 
+  it("are not called all dealt with a day after the last check", async () => {
+    const server = useServer();
+    server.state.suggestions = [];
+    const last_sync = new Date(Date.now() - 10 * 24 * 3_600_000).toISOString();
+    server.state.lastSync = last_sync;
+    server.state.accounts = server.state.accounts.map((each) => ({ ...each, last_sync }));
+    const { user } = open("#/inbox");
+    expect(await screen.findByText(m.inbox.oldTitle("10 days ago"))).toBeVisible();
+    expect(screen.queryByText(m.inbox.emptyTitle)).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.inbox.check }));
+    expect(await screen.findByText(m.inbox.emptyTitle)).toBeVisible();
+  });
+
+  it("give the focus back to the button that opened a choice", async () => {
+    useServer();
+    const { user } = open("#/inbox");
+    const email = await card(INTERVIEW);
+    await user.click(email.getByRole("button", { name: m.inbox.changeLabel(INTERVIEW) }));
+    await user.click(email.getByRole("button", { name: m.common.cancel }));
+    expect(email.getByRole("button", { name: m.inbox.changeLabel(INTERVIEW) })).toHaveFocus();
+    await user.click(email.getByRole("button", { name: m.inbox.dismissLabel(INTERVIEW) }));
+    await user.click(email.getByRole("button", { name: m.inbox.dismissNo }));
+    expect(email.getByRole("button", { name: m.inbox.dismissLabel(INTERVIEW) })).toHaveFocus();
+  });
+
+  it("move the focus to the next email once one is dealt with", async () => {
+    useServer();
+    const { user } = open("#/inbox");
+    const email = await card(INTERVIEW);
+    await user.click(email.getByRole("button", { name: /^Approve/ }));
+    await waitFor(() => expect(screen.queryByText(INTERVIEW)).toBeNull());
+    await waitFor(() => expect(screen.getByRole("listitem", { name: REJECTION })).toHaveFocus());
+  });
+
+  it("read out what is missing in a choice", async () => {
+    useServer();
+    const { user } = open("#/inbox");
+    const email = await card(UNKNOWN);
+    await user.click(email.getByRole("button", { name: m.inbox.chooseLabel(UNKNOWN) }));
+    await user.click(email.getByRole("button", { name: m.inbox.applyChange }));
+    expect(email.getByRole("alert")).toHaveTextContent(m.inbox.applicationRequired);
+  });
+
   it("are not all dealt with after a check that failed", async () => {
     const server = useServer();
     server.state.suggestions = [];

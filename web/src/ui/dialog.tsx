@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useAskBeforeClosing } from "../lib/kept.ts";
 import { href, navigate, type PageName, type Params } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "./button.tsx";
@@ -159,6 +160,7 @@ export function ConfirmDialog({
 /** Asks before typed text is lost, whichever way out of a form is taken. */
 export function useUnsaved(changed: boolean, close: () => void) {
   const [next, setNext] = useState<() => void>();
+  useAskBeforeClosing(changed);
   const leave = (go: () => void) => (changed ? setNext(() => go) : go());
   return {
     close: () => leave(close),

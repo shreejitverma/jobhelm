@@ -1,7 +1,35 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetStore } from "../api/store.ts";
+import { addDays, formatFullDay, formatRelativeDay, today } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { changes, holdBack, open, useServer } from "../test/render.tsx";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const HOUR = 3_600_000;
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
+
+/** The email was read completely this long ago. */
+function checkMail(server: ReturnType<typeof useServer>, hours: number) {
+  const last_sync = hoursAgo(hours);
+  server.state.lastSync = last_sync;
+  server.state.accounts = server.state.accounts.map((each) => ({ ...each, last_sync }));
+}
+
+/** Every board was read completely this long ago. */
+function readBoards(server: ReturnType<typeof useServer>, hours: number) {
+  const last_read = hoursAgo(hours);
+  server.state.boards = server.state.boards.map((each) => ({ ...each, last_read, error: null }));
+}
+
+/** Nothing is waiting, so the page has to say why. */
+function withNothingToDo(server: ReturnType<typeof useServer>) {
+  server.state.suggestions = [];
+  server.state.applications = [];
+}
 
 describe("the first visit", () => {
   it("opens a setup of four steps, and every one can be skipped", async () => {
@@ -61,6 +89,21 @@ describe("Today", () => {
     expect(server.state.applications.find((each) => each.id === 1)?.next_action).toBe(action);
   });
 
+  it("moves the focus on when the row it is in is done", async () => {
+    useServer();
+    const { user } = open("#/today");
+    const done = (action: string) => ({ name: m.today.dueDoneLabel(action) });
+    (await screen.findByRole("button", done("Confirm the interview time"))).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Finish the spreadsheet task" })).toHaveFocus(),
+    );
+    screen.getByRole("button", done("Finish the spreadsheet task")).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByText(m.today.dueTitle)).toBeNull());
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+  });
+
   it("works the suggestions out again after an application was changed", async () => {
     const server = useServer();
     const electrician = server.state.applications.find((each) => each.id === 4);
@@ -96,6 +139,89 @@ describe("Today", () => {
     open("#/today");
     expect(await screen.findByText(m.today.mailUnread)).toBeVisible();
     expect(screen.queryByText(new RegExp(m.today.allClear))).toBeNull();
+  });
+
+  it("counts a check of the email for 24 hours, and then offers another", async () => {
+    const server = useServer();
+    withNothingToDo(server);
+    readBoards(server, 1);
+    checkMail(server, 23);
+    const first = open("#/today");
+    expect(await screen.findByText(new RegExp(m.today.allClear))).toBeVisible();
+    first.unmount();
+
+    checkMail(server, 25);
+    resetStore();
+    const { user } = open("#/today");
+    const old = m.inbox.oldTitle(formatRelativeDay(hoursAgo(25)));
+    expect(await screen.findByText(old)).toBeVisible();
+    expect(screen.queryByText(new RegExp(m.today.allClear))).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.inbox.check }));
+    expect(await screen.findByText(new RegExp(m.today.allClear))).toBeVisible();
+  });
+
+  it("counts a read of the boards for 48 hours, and then offers another", async () => {
+    const server = useServer();
+    withNothingToDo(server);
+    server.state.jobs = [];
+    readBoards(server, 47);
+    const first = open("#/today");
+    expect(await screen.findByText(m.today.noNewJobs)).toBeVisible();
+    first.unmount();
+
+    readBoards(server, 24 * 6);
+    resetStore();
+    open("#/today");
+    const old = m.boards.oldTitle(formatRelativeDay(hoursAgo(24 * 6)));
+    expect(await screen.findByText(old)).toBeVisible();
+    expect(screen.queryByText(m.today.noNewJobs)).toBeNull();
+    expect(screen.queryByText(new RegExp(m.today.allClear))).toBeNull();
+    expect(screen.getAllByRole("button", { name: m.refresh.button }).length).toBeGreaterThan(0);
+  });
+
+  it("says how old the boards are beside the jobs it does show", async () => {
+    const server = useServer();
+    readBoards(server, 24 * 3);
+    open("#/today");
+    await screen.findByRole("list", { name: m.today.newJobsTitle });
+    const old = m.boards.oldTitle(formatRelativeDay(hoursAgo(24 * 3)));
+    expect(screen.getByText(new RegExp(old))).toBeVisible();
+  });
+
+  it("follows the date, and loads old data again when the window gets the focus", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const server = useServer();
+    const due = server.state.applications.find((each) => each.next_action_on === null);
+    if (!due) throw new Error("no application");
+    due.next_action = "Ring the school";
+    due.next_action_on = addDays(today(), 1);
+    open("#/today");
+    expect(await screen.findByText(formatFullDay(today()))).toBeVisible();
+    await screen.findByText(m.today.dueTitle);
+    expect(screen.queryByText("Ring the school")).toBeNull();
+
+    vi.setSystemTime(Date.now() + 24 * HOUR);
+    fireEvent.focus(window);
+    expect(await screen.findByText(formatFullDay(today()))).toBeVisible();
+    expect(await screen.findByText("Ring the school")).toBeVisible();
+  });
+
+  it("leads to the one email that was chosen, and not to the top of the page", async () => {
+    useServer();
+    const { user } = open("#/today");
+    await user.click(await screen.findByRole("link", { name: /^Looks like a test or task/ }));
+    const email = await screen.findByRole("listitem", { name: "Next step: short online exercise" });
+    await waitFor(() => expect(email).toHaveFocus());
+  });
+
+  it("leads to the one job that was chosen", async () => {
+    useServer();
+    const { user } = open("#/today");
+    const jobs = within(await screen.findByRole("list", { name: m.today.newJobsTitle }));
+    await user.click(jobs.getByRole("link", { name: "Software engineer" }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 2, name: "Software engineer" })).toHaveFocus(),
+    );
   });
 
   it("leaves out jobs that are already in the pipeline", async () => {
@@ -203,8 +329,13 @@ describe("Settings", () => {
   it("is honest that Outlook cannot be connected", async () => {
     useServer();
     const { user } = open("#/settings?section=mail");
-    await user.type(await screen.findByLabelText(m.mail.address), "sam@outlook.com");
-    expect(screen.getByText(m.mail.outlookTitle)).toBeVisible();
+    const address = await screen.findByLabelText(m.mail.address);
+    await user.type(address, "sam@outlook.com");
+    // Read out at once, and the field that was being typed in is still there.
+    expect(screen.getByRole("alert")).toHaveTextContent(m.mail.outlookTitle);
+    expect(address).toHaveFocus();
+    await user.type(address, "{Backspace}.example");
+    expect(address).toHaveValue("sam@outlook.co.example");
     expect(screen.queryByRole("button", { name: m.mail.connect })).toBeNull();
   });
 
@@ -214,7 +345,21 @@ describe("Settings", () => {
     await user.click(await screen.findByText(m.boards.notFound));
     await user.type(screen.getByLabelText(m.boards.url), "https://www.linkedin.com/company/x");
     await user.click(screen.getByRole("button", { name: m.boards.add }));
-    expect(await screen.findByText(/LinkedIn and Indeed do not allow this\. Look/)).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /LinkedIn and Indeed do not allow this\. Look/,
+    );
+  });
+
+  it("does not say that a board was not read when it was read in part", async () => {
+    const server = useServer();
+    const [board] = server.state.boards;
+    if (!board) throw new Error("no board");
+    board.error = "Only 200 of its 300 jobs could be read.";
+    open("#/settings?section=boards");
+    const row = (await screen.findByText(/Only 200 of its 300/)).closest("li");
+    expect(row).toHaveTextContent(/could not be read in full/i);
+    expect(m.boards.addedButFailed("Acme")).toMatch(/could not be read in full/);
+    expect(m.refresh.finishedWithFailures(2)).toMatch(/could not be read in full/);
   });
 
   it("finds any employer by name, and follows it", async () => {
@@ -243,6 +388,20 @@ describe("Settings", () => {
     await user.type(screen.getByLabelText(m.ai.baseUrl), "x");
     expect(screen.queryByText(m.ai.keySaved)).toBeNull();
     expect(server.ai.has_key).toBe(true);
+  });
+
+  it("knows the address of the AI service with a slash at its end", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=ai");
+    await user.click(await screen.findByRole("radio", { name: m.ai.compatible }));
+    await user.type(screen.getByLabelText(m.ai.baseUrl), "http://localhost:11434/v1/");
+    await user.type(screen.getByLabelText(m.ai.model), "llama3.1");
+    await user.type(screen.getByLabelText(/^API key/), "secret");
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    expect(await screen.findByText(m.ai.keySaved)).toBeVisible();
+    expect(server.ai.base_url).toBe("http://localhost:11434/v1");
+    await user.type(screen.getByLabelText(m.ai.baseUrl), "/");
+    expect(screen.getByText(m.ai.keySaved)).toBeVisible();
   });
 
   it("switches the theme and remembers it", async () => {

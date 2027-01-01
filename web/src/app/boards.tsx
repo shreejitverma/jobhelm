@@ -2,7 +2,8 @@ import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "rea
 import { api, messageOf } from "../api/client.ts";
 import { invalidate, useResource } from "../api/store.ts";
 import type { BoardStatus, StarterBoard } from "../api/types.ts";
-import { formatAgo, formatTime } from "../lib/format.ts";
+import { formatAgo, formatRelativeDay, formatTime } from "../lib/format.ts";
+import { keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton, LinkButton } from "../ui/button.tsx";
@@ -11,7 +12,8 @@ import { clearIfSent, SelectField, TextField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { EmptyState, Facts, Loaded, RowList } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
-import { useBoards, useCatalog } from "./data.ts";
+import { boardsCheck, useBoards, useCatalog } from "./data.ts";
+import { RefreshButton } from "./refresh.tsx";
 
 const SHOWN_AT_FIRST = 8;
 
@@ -134,10 +136,45 @@ export function FailingBoards({
   );
 }
 
+/** Why there can be jobs JobHelm does not know, when its boards were not read lately. */
+function ageOf(boards: BoardStatus[]): string | null {
+  const check = boardsCheck(boards);
+  if (check.state === "unchecked") return m.boards.uncheckedTitle;
+  return check.state === "old" ? m.boards.oldTitle(formatRelativeDay(check.since)) : null;
+}
+
+/** Stands in for "no jobs" when nobody has looked lately. */
+export function OldBoards({ boards, children }: { boards: BoardStatus[]; children?: ReactNode }) {
+  const unchecked = boardsCheck(boards).state === "unchecked";
+  return (
+    <EmptyState
+      icon="jobs"
+      title={ageOf(boards) ?? ""}
+      body={unchecked ? m.boards.uncheckedBody : m.boards.oldBody}
+    >
+      <RefreshButton />
+      {children}
+    </EmptyState>
+  );
+}
+
+/** The same in one line, above jobs that are shown. */
+export function BoardsAge({ boards }: { boards: BoardStatus[] | undefined }) {
+  const age = ageOf(boards ?? []);
+  if (!age) return null;
+  return (
+    <p className="mb-3 flex gap-2 text-sm text-muted-foreground">
+      <Icon name="info" className="mt-0.5 size-4 text-accent" />
+      {age}.
+    </p>
+  );
+}
+
+const NO_BOARD = { url: "", company: "" };
+
 export function AddBoard() {
   const notify = useNotify();
-  const [url, setUrl] = useState("");
-  const [company, setCompany] = useState("");
+  const [{ url, company }, setBoard] = useKept("board", NO_BOARD);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -157,8 +194,11 @@ export function AddBoard() {
       // Watching worked either way, but a failed first read must not look like success.
       if (board.error) notify.problem(m.boards.addedButFailed(board.company));
       else notify.say(m.boards.added(board.company));
-      setUrl(clearIfSent(url));
-      setCompany(clearIfSent(company));
+      // What was typed while it was being read stays.
+      setBoard((now) => ({
+        url: clearIfSent(url)(now.url),
+        company: clearIfSent(company)(now.company),
+      }));
       await invalidate("boards", "jobs");
     } catch (failure) {
       setError(messageOf(failure));
@@ -177,14 +217,14 @@ export function AddBoard() {
         value={url}
         error={error}
         hint={m.boards.urlHint}
-        onChange={(event) => setUrl(event.target.value)}
+        onChange={(event) => setBoard((now) => ({ ...now, url: event.target.value }))}
       />
       <TextField
         label={m.boards.company}
         optional
         autoComplete="off"
         value={company}
-        onChange={(event) => setCompany(event.target.value)}
+        onChange={(event) => setBoard((now) => ({ ...now, company: event.target.value }))}
       />
       <Button type="submit" busy={busy} icon="plus">
         {busy ? m.boards.adding : m.boards.add}
@@ -202,6 +242,8 @@ export function FindEmployers() {
   const boards = useBoards();
   const [name, setName] = useState("");
   const wanted = name.trim();
+  // A link that was typed and not added yet must not come back folded away.
+  const [linkOpen] = useState(() => keptValue("board") !== undefined);
   return (
     <div>
       <TextField
@@ -214,7 +256,7 @@ export function FindEmployers() {
       />
       <div className="mt-6">
         {wanted.length >= 2 ? (
-          <Found name={wanted} boards={boards.data ?? []} />
+          <Loaded resource={boards}>{(watched) => <Found name={wanted} boards={watched} />}</Loaded>
         ) : (
           <Loaded resource={catalog}>
             {(entries) => (
@@ -225,7 +267,7 @@ export function FindEmployers() {
           </Loaded>
         )}
       </div>
-      <details className="mt-6 border-t pt-4">
+      <details open={linkOpen} className="mt-6 border-t pt-4">
         <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
           {m.boards.notFound}
         </summary>

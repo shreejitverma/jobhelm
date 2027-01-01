@@ -1,9 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { FindEmployers } from "../app/boards.tsx";
 import { useBoards, useCvs, useMail } from "../app/data.ts";
-import { LookingForFields } from "../app/looking-for.tsx";
+import { LOOKING, LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail } from "../app/mail.tsx";
 import { UploadArea } from "../app/upload.tsx";
+import { forget, useKept } from "../lib/kept.ts";
 import { ANYTHING, setPreference, usePreferences } from "../lib/preferences.ts";
 import { navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
@@ -20,7 +21,7 @@ export function SetupPage() {
   const cvs = useCvs();
   const mail = useMail();
   const { lookingFor } = usePreferences();
-  const [looking, setLooking] = useState(lookingFor ?? ANYTHING);
+  const [looking, setLooking] = useKept(LOOKING, lookingFor ?? ANYTHING);
   const [index, setIndex] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const firstStep = useRef(true);
@@ -40,6 +41,7 @@ export function SetupPage() {
 
   const keepLooking = () => {
     if (filled.looking) setPreference("lookingFor", looking);
+    forget(LOOKING);
   };
   const finish = () => {
     keepLooking();

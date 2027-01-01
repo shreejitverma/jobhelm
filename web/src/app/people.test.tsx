@@ -56,21 +56,66 @@ describe("people", () => {
     expect(server.state.people.at(-1)?.links[0]?.application_id).toBe(application.id);
   });
 
-  it("does not overwrite a change from another window, and keeps what was typed", async () => {
+  describe("when a person changed in another window", () => {
+    const conflict = async () => {
+      const server = useServer();
+      const { user } = open("#/people");
+      await user.click(await screen.findByRole("button", { name: "Imani Clarke" }));
+      await user.type(screen.getByLabelText(new RegExp(m.people.role)), ", north");
+      const person = server.state.people[0];
+      if (!person) throw new Error("no person");
+      const theirs = { role: "Director", notes: "Call after six" };
+      Object.assign(person, theirs, { updated_at: "2030-01-01T00:00:00Z" });
+      await user.click(screen.getByRole("button", { name: m.common.save }));
+      const note = await screen.findByRole("alert");
+      expect(note).toHaveTextContent(m.conflict.now(m.people.role, "Director"));
+      expect(note).toHaveTextContent(m.conflict.now(m.people.notes, "Call after six"));
+      expect(note).toHaveTextContent(m.conflict.both);
+      // Nothing can be saved or removed before the choice is made.
+      expect(screen.getByRole("button", { name: m.common.save })).toBeDisabled();
+      expect(screen.getByRole("button", { name: m.common.remove })).toBeDisabled();
+      expect(screen.getByLabelText(new RegExp(m.people.role))).toHaveValue("Site manager, north");
+      expect(server.state.people[0]).toMatchObject(theirs);
+      return { server, user };
+    };
+
+    it("keeps what was typed, and what changed in other fields", async () => {
+      const { server, user } = await conflict();
+      await user.click(screen.getByRole("button", { name: m.conflict.keepMine }));
+      await user.click(screen.getByRole("button", { name: m.common.save }));
+      await screen.findByText(m.people.saved("Imani Clarke"));
+      expect(server.state.people[0]).toMatchObject({
+        role: "Site manager, north",
+        notes: "Call after six",
+      });
+    });
+
+    it("can show the newer version instead", async () => {
+      const { server, user } = await conflict();
+      await user.click(screen.getByRole("button", { name: m.conflict.useNewer }));
+      expect(screen.getByLabelText(new RegExp(m.people.role))).toHaveValue("Director");
+      expect(screen.getByLabelText(new RegExp(m.people.notes))).toHaveValue("Call after six");
+      expect(server.state.people[0]?.role).toBe("Director");
+    });
+  });
+
+  it("shows that people did not load, and not that there is nobody", async () => {
     const server = useServer();
-    const { user } = open("#/people");
-    await user.click(await screen.findByRole("button", { name: "Imani Clarke" }));
-    const role = screen.getByLabelText(new RegExp(m.people.role));
-    await user.type(role, ", north");
-    const person = server.state.people[0];
-    if (!person) throw new Error("no person");
-    Object.assign(person, { role: "Director", updated_at: "2030-01-01T00:00:00Z" });
-    await user.click(screen.getByRole("button", { name: m.common.save }));
-    expect(await screen.findByText(/changed in another window/)).toBeVisible();
-    expect(role).toHaveValue("Site manager, north");
-    expect(person.role).toBe("Director");
-    await user.click(screen.getByRole("button", { name: m.common.save }));
-    await waitFor(() => expect(server.state.people[0]?.role).toBe("Site manager, north"));
+    server.failNext("/people", 500, { error: "Could not read the people." });
+    const { user } = open("#/jobs?job=5");
+    const here = within(await screen.findByRole("region", { name: m.people.here }));
+    expect(await here.findByRole("alert")).toHaveTextContent("Could not read the people.");
+    expect(here.queryByText(m.people.hereHint)).toBeNull();
+    await user.click(here.getByRole("button", { name: m.common.retry }));
+    expect(await here.findByText(m.people.hereHint)).toBeVisible();
+  });
+
+  it("is in the menu when it did not load, so that the reason can be found", async () => {
+    const server = useServer();
+    server.failNext("/people", 500, { error: "Could not read the people." });
+    open("#/insights");
+    await screen.findByText(m.insights.funnelTitle);
+    expect(pages().getByText(m.pages.people)).toBeInTheDocument();
   });
 
   it("does not remove someone who changed in another window without saying so", async () => {
@@ -87,8 +132,12 @@ describe("people", () => {
       await user.click(question.getByRole("button", { name: m.common.remove }));
     };
     await remove();
-    expect(await screen.findByText(/changed in another window/)).toBeVisible();
+    const note = await screen.findByRole("alert");
+    expect(note).toHaveTextContent(m.conflict.now(m.people.notes, "New number"));
     expect(server.state.people[0]?.notes).toBe("New number");
+    expect(screen.getByRole("button", { name: m.common.remove })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: m.conflict.useNewer }));
+    expect(screen.getByLabelText(new RegExp(m.people.notes))).toHaveValue("New number");
     await remove();
     await waitFor(() => expect(server.state.people[0]?.name).not.toBe("Imani Clarke"));
   });

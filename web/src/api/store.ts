@@ -125,6 +125,14 @@ export async function invalidate(...prefixes: string[]): Promise<void> {
   await Promise.all(running);
 }
 
+/** Loads again what is on screen and is not fresh, for a page that stayed open. */
+export function reloadOld(): void {
+  for (const entry of entries.values()) {
+    const old = Date.now() - entry.loadedAt > FRESH_FOR_MS;
+    if (old && !entry.state.loading && entry.listeners.size > 0) void run(entry);
+  }
+}
+
 /** Tries every failed request on screen again. */
 export function retryFailed(): void {
   for (const entry of entries.values()) {

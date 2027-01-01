@@ -1,11 +1,19 @@
 import { useCallback, useMemo } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
-import type { Application, ApplicationDraft, Job, MailStatus, Stage } from "../api/types.ts";
+import type {
+  Application,
+  ApplicationDraft,
+  BoardStatus,
+  Job,
+  MailStatus,
+  Stage,
+} from "../api/types.ts";
 import { navigate } from "../lib/router.ts";
 import { draftFromJob, draftOf, isSent, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { useNotify } from "../ui/toast.tsx";
+import { differences } from "./conflict.tsx";
 
 export const useApplications = () => useResource("applications", api.applications);
 export const useOverview = () => useResource("overview", api.overview);
@@ -34,9 +42,44 @@ export const useHistory = (id: number) =>
     useCallback(() => api.history(id), [id]),
   );
 
-/** True when every mailbox was read and nothing failed, so that no news means no news. */
-export function isMailRead(mail: MailStatus): boolean {
-  return mail.failures.length === 0 && mail.accounts.every((each) => each.last_sync !== null);
+const HOUR_MS = 3_600_000;
+/** How long a check counts. JobHelm never checks by itself, so after this it cannot know. */
+const MAIL_COUNTS_FOR_MS = 24 * HOUR_MS;
+const BOARDS_COUNT_FOR_MS = 48 * HOUR_MS;
+
+/** What can be said after looking somewhere: only `read` means that no news is no news. */
+export type Check =
+  | { state: "none" | "failed" | "unchecked" | "read" }
+  /** The time of the oldest check. */
+  | { state: "old"; since: string };
+
+function checkOf(times: (string | null)[], failed: boolean, countsFor: number): Check {
+  if (times.length === 0) return { state: "none" };
+  if (failed) return { state: "failed" };
+  const known = times.filter((time) => time !== null);
+  if (known.length < times.length) return { state: "unchecked" };
+  const since = known.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b));
+  return Date.now() - Date.parse(since) > countsFor ? { state: "old", since } : { state: "read" };
+}
+
+/** Whether "no new emails" can be said. */
+export function mailCheck(mail: MailStatus): Check {
+  const failed = mail.failures.length > 0;
+  return checkOf(
+    mail.accounts.map((each) => each.last_sync),
+    failed,
+    MAIL_COUNTS_FOR_MS,
+  );
+}
+
+/** Whether "no new jobs" can be said. A job can be missing when a board failed or was not read. */
+export function boardsCheck(boards: BoardStatus[]): Check {
+  const failed = boards.some((each) => each.error !== null);
+  return checkOf(
+    boards.map((each) => each.last_read),
+    failed,
+    BOARDS_COUNT_FOR_MS,
+  );
 }
 
 /** Everything that depends on an application. */
@@ -84,14 +127,6 @@ export const filledDay = (id: number): string | null => filledDays.get(id) ?? nu
 export function rememberFilledDay(id: number, day: string | null): void {
   if (day) filledDays.set(id, day);
   else filledDays.delete(id);
-}
-
-/** The fields that differ, as they are in `draft`. */
-export function differences(draft: ApplicationDraft, other: ApplicationDraft) {
-  const keys = Object.keys(draft) as (keyof ApplicationDraft)[];
-  return Object.fromEntries(
-    keys.filter((key) => draft[key] !== other[key]).map((key) => [key, draft[key]]),
-  ) as Partial<ApplicationDraft>;
 }
 
 /** For each application that is being saved: how it is stored once that has ended. */

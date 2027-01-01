@@ -87,12 +87,6 @@ const paths = {
       <path d="M12 11v5M12 8v.01" />
     </>
   ),
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5V12l3 2" />
-    </>
-  ),
   mail: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />

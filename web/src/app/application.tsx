@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, ApplicationDraft, CvInfo, FoundThrough, Stage } from "../api/types.ts";
@@ -10,9 +10,9 @@ import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
 import { Checkbox, SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Loaded, Note, StageDot } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
+import { Conflict, differences, type Newer } from "./conflict.tsx";
 import {
   applicationsChanged,
-  differences,
   filledDay,
   forgetApplication,
   rememberFilledDay,
@@ -192,7 +192,7 @@ function More({
   draft: ApplicationDraft;
   set: (change: Partial<ApplicationDraft>) => void;
 }) {
-  const cvs = useCvs().data ?? [];
+  const cvs = useCvs();
   const [open] = useState(
     () => draft.found_through !== null || draft.worked_there_before || draft.cv_id !== null,
   );
@@ -217,20 +217,24 @@ function More({
               </option>
             ))}
           </SelectField>
-          {cvs.length > 0 && (
-            <SelectField
-              label={m.application.cvUsed}
-              value={draft.cv_id ?? ""}
-              onChange={(event) => set({ cv_id: Number(event.target.value) || null })}
-            >
-              <option value="">{m.application.notRecorded}</option>
-              {cvs.map((cv) => (
-                <option key={cv.id} value={cv.id}>
-                  {cv.name}
-                </option>
-              ))}
-            </SelectField>
-          )}
+          <Loaded resource={cvs} rows={1}>
+            {(all) =>
+              all.length > 0 && (
+                <SelectField
+                  label={m.application.cvUsed}
+                  value={draft.cv_id ?? ""}
+                  onChange={(event) => set({ cv_id: Number(event.target.value) || null })}
+                >
+                  <option value="">{m.application.notRecorded}</option>
+                  {all.map((cv) => (
+                    <option key={cv.id} value={cv.id}>
+                      {cv.name}
+                    </option>
+                  ))}
+                </SelectField>
+              )
+            }
+          </Loaded>
         </div>
         <Checkbox
           label={m.application.workedThere}
@@ -347,6 +351,7 @@ function EditApplication({
     void applicationsChanged();
   });
   const mine = differences(tidy(form.draft), first);
+  const cvs = useCvs().data ?? [];
   const continueFrom = (now: Application, kept: Partial<ApplicationDraft>) => {
     setBase(now);
     form.setDraft({ ...draftOf(now), ...kept });
@@ -369,9 +374,14 @@ function EditApplication({
       if (isConflict(error)) {
         const all = await api.applications().catch(() => []);
         const now = all.find((each) => each.id === base.id);
-        if (now && changed) setNewer(now);
-        else if (now) continueFrom(now, {});
         void applicationsChanged();
+        if (now) {
+          // It can only be deleted once the newer version was seen and chosen.
+          setNewer(now);
+          setAsking(false);
+          setDeleting(false);
+          return;
+        }
       }
       setDeleteError(messageOf(error));
       setDeleting(false);
@@ -386,7 +396,13 @@ function EditApplication({
       onClose={unsaved.close}
       footer={
         <>
-          <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking(true)}>
+          <Button
+            look="quiet"
+            icon="trash"
+            className="mr-auto"
+            disabled={newer !== undefined}
+            onClick={() => setAsking(true)}
+          >
             {m.application.delete}
           </Button>
           <Button
@@ -436,12 +452,15 @@ function EditApplication({
           </div>
         )}
         {newer && (
-          <Conflict
-            theirs={differences(draftOf(newer), first)}
-            mine={mine}
-            onKeep={() => continueFrom(newer, mine)}
-            onUseNewer={() => continueFrom(newer, {})}
-          />
+          <div className="mb-5">
+            <Conflict
+              title={m.application.conflictTitle}
+              body={m.application.conflictBody}
+              newer={changesIn(differences(draftOf(newer), first), mine, cvs)}
+              onKeep={changed ? () => continueFrom(newer, mine) : null}
+              onUseNewer={() => continueFrom(newer, {})}
+            />
+          </div>
         )}
         <Fields form={form} wasSent={isSent(base.stage)} />
       </form>
@@ -470,6 +489,21 @@ function EditApplication({
   );
 }
 
+/** What changed elsewhere, in words. */
+function changesIn(
+  theirs: Partial<ApplicationDraft>,
+  mine: Partial<ApplicationDraft>,
+  cvs: CvInfo[],
+): Newer[] {
+  return (Object.keys(FIELD_LABELS) as (keyof typeof FIELD_LABELS)[])
+    .filter((field) => field in theirs)
+    .map((field) => ({
+      label: FIELD_LABELS[field],
+      value: shown(theirs, field, cvs),
+      changedHere: field in mine,
+    }));
+}
+
 /** Every field but the link to the job, so a new one cannot be left out of the question. */
 const FIELD_LABELS: Record<Exclude<keyof ApplicationDraft, "job_id">, string> = {
   company: m.application.company,
@@ -492,59 +526,12 @@ function shown(
 ): string {
   const value = draft[field];
   if (field === "worked_there_before") return value ? m.common.yes : m.common.no;
-  if (!value) return m.application.conflictEmpty;
+  if (!value) return "";
   if (field === "found_through" && draft.found_through) return m.foundThrough[draft.found_through];
   if (field === "cv_id") return cvs.find((cv) => cv.id === value)?.name ?? "";
   if (field === "stage" && draft.stage) return m.stages[draft.stage];
   if (field === "applied_on" || field === "next_action_on") return formatDate(String(value));
   return String(value);
-}
-
-/** Shows what changed elsewhere, and asks what to do with what was typed here. */
-function Conflict({
-  theirs,
-  mine,
-  onKeep,
-  onUseNewer,
-}: {
-  theirs: Partial<ApplicationDraft>;
-  mine: Partial<ApplicationDraft>;
-  onKeep: () => void;
-  onUseNewer: () => void;
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  // The Save button is at the bottom, and this can be out of sight.
-  useEffect(() => box.current?.focus(), []);
-  const cvs = useCvs().data ?? [];
-  const fields = (Object.keys(FIELD_LABELS) as (keyof typeof FIELD_LABELS)[]).filter(
-    (field) => field in theirs,
-  );
-  return (
-    <div ref={box} tabIndex={-1} className="mb-5 outline-none">
-      <Note tone="warn" title={m.application.conflictTitle} alert>
-        <p>{m.application.conflictBody}</p>
-        <ul className="my-2 list-disc space-y-1 pl-5 text-foreground">
-          {fields.map((field) => (
-            <li key={field} className="break-words whitespace-pre-line">
-              {m.application.conflictNow(FIELD_LABELS[field], shown(theirs, field, cvs))}
-              {field in mine && (
-                <span className="block text-warn">{m.application.conflictBoth}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-        <p>{m.application.conflictChoose}</p>
-        <div className="mt-3 flex flex-wrap gap-3">
-          <Button size="small" look="primary" onClick={onKeep}>
-            {m.application.keepMine}
-          </Button>
-          <Button size="small" onClick={onUseNewer}>
-            {m.application.useNewer}
-          </Button>
-        </div>
-      </Note>
-    </div>
-  );
 }
 
 function History({ id }: { id: number }) {

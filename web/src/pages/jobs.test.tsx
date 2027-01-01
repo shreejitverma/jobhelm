@@ -34,6 +34,18 @@ describe("filters in the address", () => {
 });
 
 describe("the Jobs page", () => {
+  it("does not say that no jobs match when the boards were not read lately", async () => {
+    const server = useServer();
+    const last_read = new Date(Date.now() - 6 * 24 * 3_600_000).toISOString();
+    server.state.boards = server.state.boards.map((each) => ({ ...each, last_read, error: null }));
+    const { user } = open("#/jobs?posted=1&text=astronaut");
+    expect(await screen.findByText(m.boards.oldTitle("6 days ago"))).toBeVisible();
+    expect(screen.queryByText(m.jobs.noneTitle)).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.jobs.clear }));
+    expect((await titles()).length).toBeGreaterThan(20);
+    expect(screen.getByText(new RegExp(m.boards.oldTitle("6 days ago")))).toBeVisible();
+  });
+
   it("searches while typing and keeps the search in the address", async () => {
     useServer();
     const { user } = open("#/jobs");

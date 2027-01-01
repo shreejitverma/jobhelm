@@ -12,6 +12,9 @@ const WORKPLACES = (Object.keys(m.workplaces) as Workplace[]).map((value) => ({
   label: m.workplaces[value],
 }));
 
+/** Under which name choices that are not saved yet are kept. Settings and setup share them. */
+export const LOOKING = "looking for";
+
 export function LookingForFields({
   value,
   onChange,

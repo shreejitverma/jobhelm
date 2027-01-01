@@ -9,9 +9,10 @@ import type {
   StaleApplication,
   Suggestion,
 } from "../api/types.ts";
-import { FailingBoards, failing } from "../app/boards.tsx";
+import { BoardsAge, FailingBoards, failing, OldBoards } from "../app/boards.tsx";
 import {
-  isMailRead,
+  boardsCheck,
+  mailCheck,
   useApplicationId,
   useApplications,
   useBoards,
@@ -48,6 +49,7 @@ import {
   StageTag,
 } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
+import { MailCheckNote } from "./inbox.tsx";
 
 const SHOWN = 4;
 const NEW_JOBS_SHOWN = 6;
@@ -57,8 +59,12 @@ export function TodayPage() {
   const overview = useOverview();
   const suggestions = useSuggestions();
   const mail = useMail();
+  const boards = useBoards();
   const waiting = suggestions.data ?? [];
-  const mailUnread = mail.data !== undefined && !isMailRead(mail.data);
+  const isKnown = (state: string | undefined) => state === "none" || state === "read";
+  const mailState = mail.data && mailCheck(mail.data).state;
+  const mailUnread = mailState !== undefined && !isKnown(mailState);
+  const boardsKnown = isKnown(boards.data && boardsCheck(boards.data).state);
   const needs =
     overview.data && suggestions.data && (mail.data || mail.error !== undefined)
       ? waiting.length +
@@ -79,8 +85,7 @@ export function TodayPage() {
                 {needs === 0 && mailUnread ? m.today.mailUnread : m.today.summary(needs)}
               </strong>{" "}
               {needs > 0 && m.today.summaryHint}
-              {needs === 0 && mailUnread && m.today.mailUnreadHint}
-              {needs === 0 && mail.data && !mailUnread && m.today.allClear}
+              {needs === 0 && isKnown(mailState) && boardsKnown && m.today.allClear}
             </>
           )
         }
@@ -88,6 +93,7 @@ export function TodayPage() {
       />
       <div className="grid gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
         <div className="space-y-10">
+          {mail.data && mailUnread && <MailCheckNote mail={mail.data} />}
           <Loaded resource={suggestions} rows={2}>
             {(all) => (all.length > 0 ? <Emails suggestions={all} /> : null)}
           </Loaded>
@@ -343,7 +349,6 @@ function NewJobs() {
   const query = { ...queryFor(lookingFor), posted_within_days: 7, limit: NEW_JOBS_ASKED };
   const jobs = useResource(`jobs${jobQueryString(query)}`, () => api.jobs(query));
   const applicationId = useApplicationId();
-  const failed = failing(boards.data);
   const fresh = jobs.data?.items.filter((job) => applicationId(job) === null) ?? [];
   const everySeen = jobs.data !== undefined && jobs.data.total <= NEW_JOBS_ASKED;
   const what = describeLookingFor(lookingFor);
@@ -376,6 +381,7 @@ function NewJobs() {
           if (fresh.length > 0) {
             return (
               <>
+                <BoardsAge boards={boards.data} />
                 <RowList label={m.today.newJobsTitle}>
                   {fresh.slice(0, NEW_JOBS_SHOWN).map((job) => (
                     <NewJob key={job.id} job={job} />
@@ -387,23 +393,34 @@ function NewJobs() {
               </>
             );
           }
-          if (page.items.length > 0) {
-            return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
-          }
-          if (failed.length > 0) return <FailingBoards boards={failed} />;
-          const none = boards.data?.length === 0;
-          const [title, body] = none
-            ? [m.today.noBoardsTitle, m.today.noBoardsBody]
-            : [m.today.noNewJobs, m.today.noNewJobsBody];
+          // Only boards that were read lately can say that there is nothing new.
           return (
-            <EmptyState icon="jobs" title={title} body={body}>
-              <LinkButton
-                look={none ? "primary" : "secondary"}
-                href={href("settings", { section: "boards" })}
-              >
-                {m.today.addBoards}
-              </LinkButton>
-            </EmptyState>
+            <Loaded resource={boards} rows={2}>
+              {(all) => {
+                const check = boardsCheck(all);
+                if (check.state === "failed") return <FailingBoards boards={failing(all)} />;
+                if (check.state === "old" || check.state === "unchecked") {
+                  return <OldBoards boards={all} />;
+                }
+                if (page.items.length > 0) {
+                  return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
+                }
+                const none = check.state === "none";
+                const [title, body] = none
+                  ? [m.today.noBoardsTitle, m.today.noBoardsBody]
+                  : [m.today.noNewJobs, m.today.noNewJobsBody];
+                return (
+                  <EmptyState icon="jobs" title={title} body={body}>
+                    <LinkButton
+                      look={none ? "primary" : "secondary"}
+                      href={href("settings", { section: "boards" })}
+                    >
+                      {m.today.addBoards}
+                    </LinkButton>
+                  </EmptyState>
+                );
+              }}
+            </Loaded>
           );
         }}
       </Loaded>
@@ -435,7 +452,7 @@ function NewJob({ job }: { job: Job }) {
       <Button
         size="small"
         icon="bookmark"
-        disabled={busy}
+        busy={busy}
         aria-label={m.jobs.saveLabel(job.title)}
         onClick={() => void save()}
       >

@@ -3,8 +3,15 @@ import { api, type JobSearch, jobQueryString, messageOf } from "../api/client.ts
 import { useResource } from "../api/store.ts";
 import type { BoardStatus, Job, JobList, Level, Workplace } from "../api/types.ts";
 import { AddJob } from "../app/add-job.tsx";
-import { FailingBoards, failing } from "../app/boards.tsx";
-import { useApplicationId, useApplications, useBoards, useJob, useTracker } from "../app/data.ts";
+import { BoardsAge, FailingBoards, failing, OldBoards } from "../app/boards.tsx";
+import {
+  boardsCheck,
+  useApplicationId,
+  useApplications,
+  useBoards,
+  useJob,
+  useTracker,
+} from "../app/data.ts";
 import { daysUp, JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
 import { usePanels } from "../app/panels.tsx";
 import { PeopleHere } from "../app/people.tsx";
@@ -152,13 +159,18 @@ export function JobsPage() {
           const empty = page.items.length === 0;
           if (empty && page.total > 0) return <Skeleton rows={5} />;
           const list = empty ? (
-            <NoJobs
-              boards={boards.data}
-              filtered={active > 0 || filters.text !== ""}
-              onClear={clear}
-            />
+            <Loaded resource={boards} rows={2}>
+              {(all) => (
+                <NoJobs
+                  boards={all}
+                  filtered={active > 0 || filters.text !== "" || filters.place !== ""}
+                  onClear={clear}
+                />
+              )}
+            </Loaded>
           ) : (
             <>
+              <BoardsAge boards={boards.data} />
               <ul aria-label={m.jobs.listLabel} className="divide-y rounded-card border bg-card">
                 {page.items.map((job) => (
                   <JobRow
@@ -223,19 +235,19 @@ function NoJobs({
   filtered,
   onClear,
 }: {
-  boards: BoardStatus[] | undefined;
+  boards: BoardStatus[];
   filtered: boolean;
   onClear: () => void;
 }) {
-  const failed = failing(boards);
-  if (failed.length > 0) {
-    return (
-      <FailingBoards boards={failed}>
-        {filtered && <Button onClick={onClear}>{m.jobs.clear}</Button>}
-      </FailingBoards>
-    );
+  const { state } = boardsCheck(boards);
+  const clear = filtered && <Button onClick={onClear}>{m.jobs.clear}</Button>;
+  if (state === "failed") {
+    return <FailingBoards boards={failing(boards)}>{clear}</FailingBoards>;
   }
-  return boards?.length !== 0 ? (
+  if (state === "old" || state === "unchecked") {
+    return <OldBoards boards={boards}>{clear}</OldBoards>;
+  }
+  return state === "read" ? (
     <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
       <Button onClick={onClear}>{m.jobs.clear}</Button>
     </EmptyState>

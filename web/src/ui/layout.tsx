@@ -4,6 +4,7 @@ import type { Stage } from "../api/types.ts";
 import { m } from "../messages.ts";
 import { Button } from "./button.tsx";
 import { Icon, type IconName } from "./icons.tsx";
+import { useRowFocus } from "./rows.ts";
 
 export function PageHeader({
   title,
@@ -71,8 +72,9 @@ export function Card({ children, className = "" }: { children: ReactNode; classN
 
 /** A bordered list whose rows are split by thin lines. */
 export function RowList({ children, label }: { children: ReactNode; label?: string }) {
+  const list = useRowFocus();
   return (
-    <ul aria-label={label} className="divide-y rounded-card border bg-card">
+    <ul ref={list} aria-label={label} className="divide-y rounded-card border bg-card">
       {children}
     </ul>
   );

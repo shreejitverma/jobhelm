@@ -86,11 +86,13 @@ export function PipelinePage() {
                   onChange={(finished) => go({ finished })}
                 />
               </div>
-              {shown.length === 0 && word && matching.length > 0 ? (
+              {shown.length === 0 && matching.length > 0 ? (
                 <EmptyState
-                  icon="search"
-                  title={m.pipeline.onlyClosedTitle(matching.length)}
-                  body={m.pipeline.onlyClosedBody}
+                  icon={word ? "search" : "pipeline"}
+                  title={(word ? m.pipeline.onlyClosedTitle : m.pipeline.allClosedTitle)(
+                    matching.length,
+                  )}
+                  body={word ? m.pipeline.onlyClosedBody : m.pipeline.allClosedBody}
                 >
                   <Button onClick={() => go({ finished: true })}>{m.pipeline.showClosed}</Button>
                 </EmptyState>

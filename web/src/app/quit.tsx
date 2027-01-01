@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
+import { forgetAll, hasUnsaved } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
@@ -33,21 +34,37 @@ export function QuitButton() {
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState<string>();
+  const [asked, setAsked] = useState<"typed" | "reading">();
+  const ask = () => {
+    if (!hasUnsaved()) {
+      void quit(false);
+      return;
+    }
+    setReason(m.quit.unsaved);
+    setAsked("typed");
+  };
   const quit = async (anyway: boolean) => {
     setBusy(true);
     try {
       await api.quit(anyway);
+      // Nothing can be saved now, so the browser must not ask when the tab is closed.
+      forgetAll();
       setStopped(true);
     } catch (error) {
-      if (!anyway && isConflict(error)) setReason(messageOf(error));
-      else notify.problem(messageOf(error));
+      if (!anyway && isConflict(error)) {
+        setReason(messageOf(error));
+        setAsked("reading");
+      } else {
+        setReason(undefined);
+        notify.problem(messageOf(error));
+      }
     } finally {
       setBusy(false);
     }
   };
   return (
     <>
-      <Button look="quiet" size="small" icon="close" busy={busy} onClick={() => void quit(false)}>
+      <Button look="quiet" size="small" icon="close" busy={busy} onClick={ask}>
         {m.quit.button}
       </Button>
       {reason && (
@@ -57,7 +74,7 @@ export function QuitButton() {
           confirm={m.quit.anyway}
           cancel={m.quit.wait}
           busy={busy}
-          onConfirm={() => void quit(true)}
+          onConfirm={() => void quit(asked === "reading")}
           onCancel={() => setReason(undefined)}
         />
       )}

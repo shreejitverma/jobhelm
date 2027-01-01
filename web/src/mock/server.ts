@@ -686,7 +686,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(server.ai);
       case "PUT /ai": {
         const draft = body as AiUpdate;
-        const base = draft.base_url ?? null;
+        const base = draft.base_url?.trim().replace(/\/+$/, "") ?? null;
         const same = server.ai.provider === draft.provider && server.ai.base_url === base;
         const hasKey = draft.provider !== null && (draft.key ? true : same && server.ai.has_key);
         server.ai = {
@@ -996,67 +996,76 @@ const starter = (each: Employer): StarterBoard => ({
   ...rulesOf(each.key),
 });
 
-/** Findings about the sample CV, each with the lines it is about. */
+/** What the real check finds in the sample CV, word for word. */
 const FINDINGS: CvFinding[] = [
   {
-    code: "no_results",
+    code: "spelling",
     group: "writing",
     severity: "high",
-    message: "Few of your points say what came of your work.",
-    fix: "Add a number or a result to your strongest points, such as how many people you helped or what got better.",
-    where: "Line 15 in WORK HISTORY: - Helped people with daily life at home, and 1 more place",
-    places: [
-      { line: 15, section: "WORK HISTORY", excerpt: "- Helped people with daily life at home" },
-      { line: 19, section: "WORK HISTORY", excerpt: "- Worked on tills and stock" },
-    ],
-    words: [],
-    points: 8,
-  },
-  {
-    code: "duty_phrase",
-    group: "writing",
-    severity: "medium",
-    message: '"Responsible for" hides what you did.',
-    fix: "Start with an action, such as wrote, planned, checked, or led. Then say who it helped.",
-    where: "Line 12 in WORK HISTORY: - Responsible for weekly reports to managers",
+    message: 'Spelling: "collegues" should be "colleagues", "Recieved" should be "received".',
+    fix: "Correct it, or say that it is right if it is a name. Clean writing is the change with the best evidence that it helps people get hired.",
+    where: "Line 15 in WORK HISTORY: - Trained 6 new collegues, and 1 more place",
     places: [
       {
-        line: 12,
+        line: 15,
         section: "WORK HISTORY",
-        excerpt: "- Responsible for weekly reports to managers",
+        excerpt: "- Trained 6 new collegues",
+      },
+      {
+        line: 23,
+        section: "EDUCATION",
+        excerpt: "- Recieved a merit",
       },
     ],
-    words: [],
-    points: 4,
+    words: ["collegues", "Recieved"],
+    points: 8,
   },
   {
     code: "check_words",
     group: "writing",
-    severity: "low",
-    message: 'Check this word: "rota" (did you mean "route"?).',
-    fix: "Correct it if it is a slip. If it is right, tell JobHelm.",
-    where: "Line 11 in WORK HISTORY: - Built a spreadsheet",
-    places: [],
-    words: ["rota"],
+    severity: "medium",
+    message: 'Check this word: "clinet" (did you mean "client"?).',
+    fix: "Correct it if it is a slip. If it is a name or a word of your trade, leave it as it is.",
+    where: "Line 14 in WORK HISTORY: - Helped people with daily life at home and clinet visits",
+    places: [
+      {
+        line: 14,
+        section: "WORK HISTORY",
+        excerpt: "- Helped people with daily life at home and clinet visits",
+      },
+    ],
+    words: ["clinet"],
     points: 2,
   },
   {
-    code: "phone_format",
-    group: "contact",
+    code: "weak_openings",
+    group: "writing",
     severity: "low",
-    message: "Your phone number has no area or country code.",
-    fix: "Write the whole number, so that anyone can call it.",
-    where: "Line 2: robin.ashdown@mail.example | 555 0142 | Leeds",
-    places: [{ line: 2, section: "", excerpt: "robin.ashdown@mail.example | 555 0142 | Leeds" }],
+    message: '2 points open with words such as "responsible for", which hide what you did.',
+    fix: 'Start with the action: "Served 80 guests a night" says more than "Responsible for serving guests".',
+    where:
+      "Line 11 in WORK HISTORY: - Responsible for weekly reports to managers, and 1 more place",
+    places: [
+      {
+        line: 11,
+        section: "WORK HISTORY",
+        excerpt: "- Responsible for weekly reports to managers",
+      },
+      {
+        line: 18,
+        section: "WORK HISTORY",
+        excerpt: "- Worked on tills and stock",
+      },
+    ],
     words: [],
-    points: 2,
+    points: 3,
   },
   {
-    code: "career_change",
-    group: "sections",
+    code: "short",
+    group: "writing",
     severity: "info",
-    message: "Your newest training is near the end.",
-    fix: "If you are changing career, you can move it above your work history.",
+    message: "Your CV has about 139 words. That can be enough, and it leaves room for more.",
+    fix: "If there is more to tell, add what you did and what came of it. Study, projects, volunteering, and caring for family all count.",
     where: "",
     places: [],
     words: [],

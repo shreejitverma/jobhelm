@@ -1,4 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { reloadOld } from "../api/store.ts";
+import { onReturn, useClock } from "../lib/clock.ts";
+import { today } from "../lib/format.ts";
 import { usePreferences } from "../lib/preferences.ts";
 import { navigate, type PageName, useRoute } from "../lib/router.ts";
 import { m } from "../messages.ts";
@@ -47,6 +50,15 @@ export function App() {
 function Pages() {
   const { page } = useRoute();
   useFirstVisit();
+  useClock();
+  useEffect(() => onReturn(reloadOld), []);
+  const day = today();
+  const loadedOn = useRef(day);
+  useEffect(() => {
+    // What is due, and what has gone quiet, depends on the day.
+    if (loadedOn.current !== day) reloadOld();
+    loadedOn.current = day;
+  }, [day]);
   useEffect(() => {
     if (page === "setup") document.title = m.app.title(m.pages.setup);
   }, [page]);

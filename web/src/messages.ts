@@ -173,7 +173,7 @@ export const m = {
     tooSoon:
       "Your boards were checked a short while ago. They ask for a pause, so try again in an hour or so.",
     finishedWithFailures: (n: number) =>
-      `Finished, but ${count(n, "board", "boards")} could not be read.`,
+      `Finished, but ${count(n, "board", "boards")} could not be read in full.`,
     seeWhy: "See why",
   },
 
@@ -183,7 +183,6 @@ export const m = {
     summaryHint: "Start at the top. You do not have to do it all today.",
     allClear: "You are up to date. Look at new jobs, or take a break.",
     mailUnread: "Your email still needs a check.",
-    mailUnreadHint: "Employers may have written. Open Inbox to check.",
     emailsTitle: "Emails waiting for you",
     emailsHint: "Nothing changes until you approve.",
     reviewAll: "Review all emails",
@@ -318,6 +317,11 @@ export const m = {
     onlyClosedTitle: (n: number) =>
       `${count(n, "finished application matches", "finished applications match")}`,
     onlyClosedBody: "None of your open applications match.",
+    allClosedTitle: (n: number) =>
+      n === 1
+        ? "Your one application is finished"
+        : `All ${figure.format(n)} applications are finished`,
+    allClosedBody: "You can still look at them, or add a new one.",
     noMatchBody: "Try a shorter word.",
     clearSearch: "Clear",
     columns: {
@@ -373,6 +377,8 @@ export const m = {
     notes: "Notes",
     saved: (name: string) => `Saved ${name}.`,
     removed: (name: string) => `Removed ${name}.`,
+    conflictTitle: "This person changed somewhere else",
+    conflictBody: "The details changed in another window after you opened them here.",
     removeTitle: (name: string) => `Remove ${name}?`,
     removeBody: "This removes the person and the note that you asked them. Applications stay.",
   },
@@ -453,6 +459,8 @@ export const m = {
     title: "Quit now?",
     anyway: "Quit anyway",
     wait: "Wait",
+    unsaved:
+      "Something you typed is not saved yet, and it is lost when JobHelm stops. Go back to the page where you typed it to save it.",
     stopped: "JobHelm has stopped",
     saved: "Everything is saved. You can close this tab.",
     againTitle: "To open it again",
@@ -535,14 +543,18 @@ export const m = {
       `The application to ${company} has changed since you added it, so it was kept. To remove it, open it in Pipeline.`,
     conflictTitle: "This application changed somewhere else",
     conflictBody:
-      "It changed in another window, or through an email you approved, after you opened it here. What you typed is still below and is not saved yet.",
-    conflictNow: (field: string, value: string) => `${field} is now: ${value}`,
-    conflictBoth: "You changed this too. Keeping yours replaces it.",
-    conflictEmpty: "empty",
+      "It changed in another window, or through an email you approved, after you opened it here.",
     conflictFound: "How you found it",
     conflictWorked: "Worked there before",
     conflictCv: "The CV you sent",
-    conflictChoose: "Choose what to keep, then check it and save.",
+  },
+
+  conflict: {
+    stillHere: "What you typed is still here and is not saved yet.",
+    now: (field: string, value: string) => `${field} is now: ${value}`,
+    both: "You changed this too. Keeping yours replaces it.",
+    empty: "empty",
+    choose: "Choose what to keep, then check it and save.",
     keepMine: "Keep my changes",
     useNewer: "Use the newer version",
   },
@@ -596,6 +608,8 @@ export const m = {
     uncheckedTitle: "Your email has not been checked yet",
     uncheckedBody: (addresses: string) =>
       `JobHelm has not looked for replies in ${addresses}. Check now to see if an employer has written.`,
+    oldTitle: (when: string) => `Your email was last checked ${when}`,
+    oldBody: "Employers may have written since then. Check now to see.",
     failedTitle: "The last check did not read all your email",
     failedBody:
       "Replies from employers may be missing here. See the reason above. Check again, or connect the account again in Settings.",
@@ -642,7 +656,10 @@ export const m = {
     workKind: "What kind of work is it?",
     workKindChoose: "Choose a kind of work",
     starter: (text: string) => `You could start with: ${text}`,
+    note: "Your note",
     keepNote: "Keep this note",
+    noteConflictTitle: "This note changed somewhere else",
+    noteConflictBody: "It changed in another window after you opened it here.",
     noteKept: "Kept",
     replace: "Replace the file",
     uploading: "Reading your CV...",
@@ -804,7 +821,11 @@ export const m = {
       `${company}: ${error} ${since ? `Last read ${since}.` : "Not read yet."}`,
     seeBoards: "See job boards",
     nextRead: (time: string) => `Can be read again at ${time}`,
-    failed: "Could not read this board",
+    failed: "This board could not be read in full",
+    oldTitle: (when: string) => `Your job boards were last checked ${when}`,
+    uncheckedTitle: "Your job boards have not been checked yet",
+    oldBody: "There may be new jobs since then. Check now to see them.",
+    uncheckedBody: "JobHelm has not read them, so it does not know their jobs. Check now.",
     remove: (company: string) => `Stop watching ${company}`,
     removeTitle: (company: string) => `Stop watching ${company}?`,
     removeBody:
@@ -819,7 +840,7 @@ export const m = {
     add: "Watch this board",
     adding: "Reading this board...",
     addedButFailed: (company: string) =>
-      `Now watching ${company}, but it could not be read yet. See the note beside it.`,
+      `Now watching ${company}, but it could not be read in full. See the note beside it.`,
     urlRequired: "Paste the link first.",
     added: (company: string) => `Now watching ${company}.`,
     followTitle: "Follow an employer",

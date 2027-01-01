@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { Advice } from "../app/ai-help.tsx";
 import { m } from "../messages.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, holdBack, open, useServer } from "../test/render.tsx";
 
 const words = (title: string) =>
   within(screen.getByRole("list", { name: title }))
@@ -25,15 +25,15 @@ describe("the CV check", () => {
     useServer();
     open("#/cv");
     const score = within(await screen.findByRole("region", { name: m.cv.scoreTitle }));
-    expect(score.getByText(m.cv.scoreOf(84))).toBeInTheDocument();
-    expect(score.getByText("21 of 35")).toBeVisible();
+    expect(score.getByText(m.cv.scoreOf(87))).toBeInTheDocument();
+    expect(score.getByText("22 of 35")).toBeVisible();
     expect(score.getByText(/JobHelm's own guide/)).toBeVisible();
     const urgent = within(screen.getByRole("region", { name: m.severities.high }));
-    expect(urgent.getByText(/Add a number or a result/)).toBeVisible();
+    expect(urgent.getByText(/Correct it, or say t/)).toBeVisible();
     expect(urgent.getByText(m.cv.cost(8))).toBeVisible();
     const places = within(urgent.getByRole("list", { name: m.cv.places }));
     expect(places.getAllByRole("listitem")).toHaveLength(2);
-    expect(places.getByText(m.cv.place(19, "WORK HISTORY"))).toBeVisible();
+    expect(places.getByText(m.cv.place(23, "EDUCATION"))).toBeVisible();
     const toKnow = within(screen.getByRole("region", { name: m.severities.info }));
     expect(toKnow.queryByText(m.cv.cost(0))).toBeNull();
     expect(screen.queryByText(m.cv.matched)).toBeNull();
@@ -255,6 +255,99 @@ describe("AI help", () => {
   });
 });
 
+describe("what was typed and not saved", () => {
+  const leaveAndReturn = async (user: ReturnType<typeof open>["user"]) => {
+    await user.click(screen.getAllByRole("link", { name: m.pages.insights })[0] as Element);
+    await screen.findByText(m.insights.funnelTitle);
+    await user.click(screen.getAllByRole("link", { name: m.pages.cv })[0] as Element);
+  };
+
+  it("is still there after looking at another page, with what the AI wrote", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv");
+    await user.selectOptions(await screen.findByLabelText(m.cv.matchSource), m.cv.matchPaste);
+    await user.type(screen.getByLabelText(m.cv.pasteLabel), "We need SQL");
+    await user.click(screen.getByRole("button", { name: m.cv.compare }));
+    await user.click(await screen.findByRole("radio", { name: m.cv.aiTabs.letter }));
+    await user.type(screen.getByLabelText(new RegExp(m.cv.letterNotes)), "I live nearby");
+    await user.click(screen.getByRole("button", { name: m.cv.letterButton }));
+    expect(await screen.findByText(m.cv.draftHint)).toBeVisible();
+    await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.question }));
+    await user.type(screen.getByLabelText(m.cv.question), "Why us?");
+
+    await leaveAndReturn(user);
+    expect(await screen.findByLabelText(m.cv.pasteLabel)).toHaveValue("We need SQL");
+    expect(await screen.findByLabelText(m.cv.question)).toHaveValue("Why us?");
+    await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.letter }));
+    expect(screen.getByLabelText(new RegExp(m.cv.letterNotes))).toHaveValue("I live nearby");
+    expect(screen.getByText(m.cv.draftHint)).toBeVisible();
+  });
+
+  it("arrives even when the page was left while the AI was writing", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv?job=2");
+    await user.click(await screen.findByRole("radio", { name: m.cv.aiTabs.letter }));
+    const release = holdBack((path) => path === "/api/ai/cover-letter");
+    await user.click(screen.getByRole("button", { name: m.cv.letterButton }));
+    await user.click(screen.getAllByRole("link", { name: m.pages.insights })[0] as Element);
+    await screen.findByText(m.insights.funnelTitle);
+    release();
+    window.location.hash = "#/cv?job=2";
+    expect(await screen.findByText(m.cv.draftHint)).toBeVisible();
+  });
+
+  it("never reaches the browser's storage, and is asked about before the page closes", async () => {
+    useServer("empty");
+    const { user } = open("#/cv");
+    const closing = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    await user.click(await screen.findByText(m.cv.pasteInstead));
+    expect(closing()).toBe(false);
+    await user.type(screen.getByLabelText(m.cv.pasteCvLabel), "Robin, secret plan");
+    expect(closing()).toBe(true);
+    await leaveAndReturn(user).catch(() => {});
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain("secret");
+
+    window.location.hash = "#/cv";
+    expect(await screen.findByLabelText(m.cv.pasteCvLabel)).toHaveValue("Robin, secret plan");
+    await user.click(screen.getByRole("button", { name: m.cv.pasteCvButton }));
+    await screen.findByRole("region", { name: m.cv.scoreTitle });
+    expect(closing()).toBe(false);
+  });
+});
+
+describe("a CV page that stays open", () => {
+  it("drops advice about a CV that was replaced", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv?job=2");
+    await user.click(await screen.findByRole("button", { name: m.cv.improveButton }));
+    expect(await screen.findByText(m.cv.editTitle(1, 3))).toBeVisible();
+    const input = screen.getByLabelText(m.cv.replace, { selector: "input" });
+    await user.upload(input, new File(["A new CV with SQL"], "new.txt"));
+    await waitFor(() => expect(screen.queryByText(m.cv.editTitle(1, 3))).toBeNull());
+    expect(screen.getByRole("button", { name: m.cv.improveButton })).toBeVisible();
+  });
+
+  it("compares with another job when the address names one", async () => {
+    const server = useServer();
+    open("#/cv?job=2");
+    await screen.findByRole("list", { name: m.cv.missing });
+    window.location.hash = "#/cv?job=19&name=Senior%20data%20analyst%20at%20Tallgrass%20Insights";
+    await waitFor(() =>
+      expect(screen.getByLabelText(m.cv.matchSource)).toHaveDisplayValue(
+        "Senior data analyst at Tallgrass Insights",
+      ),
+    );
+    await waitFor(() => expect(changes(server).at(-1)?.body).toEqual({ cv_id: 1, job_id: 19 }));
+  });
+});
+
 describe("several CVs", () => {
   it("has one main CV, and compares with the one that is chosen", async () => {
     const server = useServer();
@@ -308,13 +401,39 @@ describe("remembering achievements", () => {
     Object.assign(note, { answer: "From elsewhere", updated_at: "2030-01-01T00:00:00Z" });
     await user.type(answer, " on my ward");
     await user.click(keep);
-    expect(await screen.findByText(/changed in another window/)).toBeVisible();
+    const note_ = await screen.findByRole("alert");
+    expect(note_).toHaveTextContent(m.conflict.now(m.cv.note, "From elsewhere"));
     expect(answer).toHaveValue("Fewer falls on my ward");
+    // A second press saves nothing before the user has chosen.
+    expect(keep).toBeDisabled();
+    await user.click(keep);
+    expect(server.state.answers.get(1)?.[0]?.answer).toBe("From elsewhere");
+    await user.click(screen.getByRole("button", { name: m.conflict.keepMine }));
     await user.click(keep);
     await waitFor(() =>
       expect(server.state.answers.get(1)?.[0]?.answer).toBe("Fewer falls on my ward"),
     );
     expect(server.state.cvs[0]?.text).toBe(text);
+  });
+
+  it("can take the note from another window instead", async () => {
+    const server = useServer();
+    const ask = "What was better for the people you cared for because of you?";
+    const old = { question: ask, answer: "Old", updated_at: "2026-12-01T00:00:00Z" };
+    server.state.answers.set(1, [old]);
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.rememberOpen }));
+    await user.selectOptions(await screen.findByLabelText(m.cv.workKind), "care");
+    const answer = await screen.findByLabelText(ask);
+    await user.type(answer, " words");
+    server.state.answers.set(1, [
+      { ...old, answer: "From elsewhere", updated_at: "2030-01-01T00:00:00Z" },
+    ]);
+    await user.click(screen.getAllByRole("button", { name: m.cv.keepNote })[0] as Element);
+    await user.click(await screen.findByRole("button", { name: m.conflict.useNewer }));
+    expect(answer).toHaveValue("From elsewhere");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(server.state.answers.get(1)?.[0]?.answer).toBe("From elsewhere");
   });
 
   it("still shows kept and unkept notes after looking at other questions", async () => {
@@ -346,18 +465,18 @@ describe("a word the user knows", () => {
     const server = useServer();
     server.failNext("/cv/words", 500, { error: "JobHelm could not save that." });
     const { user } = open("#/cv");
-    await user.click(await screen.findByRole("button", { name: m.cv.wordRight("rota") }));
+    await user.click(await screen.findByRole("button", { name: m.cv.wordRight("clinet") }));
     expect(await screen.findByText("JobHelm could not save that.")).toBeVisible();
-    expect(screen.queryByText(m.cv.wordKept("rota"))).toBeNull();
+    expect(screen.queryByText(m.cv.wordKept("clinet"))).toBeNull();
   });
 
   it("is not asked about again, and can be removed in Settings", async () => {
     useServer();
     const { user } = open("#/cv");
-    await user.click(await screen.findByRole("button", { name: m.cv.wordRight("rota") }));
+    await user.click(await screen.findByRole("button", { name: m.cv.wordRight("clinet") }));
     await waitFor(() => expect(screen.queryByText(/Check this word/)).toBeNull());
     window.location.hash = "#/settings?section=data";
-    await user.click(await screen.findByRole("button", { name: m.data.forgetWord("rota") }));
+    await user.click(await screen.findByRole("button", { name: m.data.forgetWord("clinet") }));
     await waitFor(() => expect(screen.queryByText(m.data.words)).toBeNull());
   });
 });

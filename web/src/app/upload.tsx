@@ -1,7 +1,8 @@
 import { type DragEvent, useId, useRef, useState } from "react";
-import { api, type CvContent, messageOf } from "../api/client.ts";
+import { api, type CvContent, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { CvInfo } from "../api/types.ts";
+import { forget, useKept } from "../lib/kept.ts";
 import { navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
@@ -24,8 +25,12 @@ function useUpload(replaces: CvInfo | null) {
       await invalidate("cvs", "cv", "review");
       if (!replaces) navigate("cv", { cv: cv.id }, true);
       notify.say(m.cv.uploaded(cv.name));
+      return true;
     } catch (failure) {
       setError(messageOf(failure));
+      // Another window changed it. The page then shows that version, and its date.
+      if (isConflict(failure)) void invalidate("cvs", "cv");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -83,7 +88,8 @@ function FileButton({
 
 export function UploadArea() {
   const { busy, error, upload, paste } = useUpload(null);
-  const [text, setText] = useState("");
+  const [text, setText] = useKept("new cv", "");
+  const [pasting] = useState(text !== "");
   const [over, setOver] = useState(false);
   const hintId = useId();
   const hover = (event: DragEvent) => {
@@ -118,7 +124,7 @@ export function UploadArea() {
         onFile={(file) => void upload(file)}
       />
       <p className="mt-3 hidden text-sm text-muted-foreground sm:block">{m.cv.drop}</p>
-      <details className="mt-3 w-full max-w-md">
+      <details open={pasting} className="mt-3 w-full max-w-md">
         <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
           {m.cv.pasteInstead}
         </summary>
@@ -126,7 +132,9 @@ export function UploadArea() {
           className="mt-3 text-left"
           onSubmit={(event) => {
             event.preventDefault();
-            void paste(text);
+            void paste(text).then((isKept) => {
+              if (isKept) forget("new cv");
+            });
           }}
         >
           <TextArea

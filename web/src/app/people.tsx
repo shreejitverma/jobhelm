@@ -3,12 +3,14 @@ import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, Job, Person, PersonDraft } from "../api/types.ts";
 import { daysFromToday, formatDate, today } from "../lib/format.ts";
+import { forget, useKept } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
 import { SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Facts, Loaded, Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
+import { Conflict, differences, type Newer } from "./conflict.tsx";
 import { usePeople, usePeopleAt, useTracker } from "./data.ts";
 
 const EMPTY: PersonDraft = {
@@ -50,42 +52,62 @@ export function PeopleHere({
   };
   const linked = (person: Person) =>
     person.links.some((link) => link.application_id === application?.id);
-  const here = at.data ?? [];
-  const others = (everyone.data ?? []).filter(
-    (person) => linked(person) && !here.some((each) => each.id === person.id),
-  );
-  const known = [...here, ...others];
+  // Without a company there is nobody to look for there.
+  const here = company.trim() ? at.data : [];
+  const both = {
+    data: here && everyone.data ? { here, everyone: everyone.data } : undefined,
+    error: at.error ?? everyone.error,
+    loading: at.loading || everyone.loading,
+    reload: () => {
+      at.reload();
+      everyone.reload();
+    },
+  };
 
   return (
     <section aria-label={m.people.here}>
       <h3 className="font-bold">{m.people.here}</h3>
-      {known.length === 0 ? (
-        <p className="mt-1 text-sm text-muted-foreground">{m.people.hereHint}</p>
-      ) : (
-        <ul aria-label={m.people.here} className="mt-3 divide-y rounded-card border">
-          {known.map((person) => (
-            <PersonHere
-              key={person.id}
-              person={person}
-              application={application}
-              {...(job ? { job } : {})}
-              onEdit={() => setEditing(person)}
-            />
-          ))}
-        </ul>
-      )}
-      <div className="mt-3 flex flex-wrap items-end gap-3">
-        <Button size="small" icon="plus" onClick={() => setEditing("new")}>
-          {known.length === 0 ? m.people.addHere : m.people.addAnother}
-        </Button>
-        {application && (
-          <LinkSomeone
-            application={application}
-            people={(everyone.data ?? []).filter(
-              (person) => !known.some((each) => each.id === person.id),
-            )}
-          />
-        )}
+      <div className="mt-3">
+        <Loaded resource={both} rows={1}>
+          {(people) => {
+            const others = people.everyone.filter(
+              (person) => linked(person) && !people.here.some((each) => each.id === person.id),
+            );
+            const known = [...people.here, ...others];
+            return (
+              <>
+                {known.length === 0 ? (
+                  <p className="-mt-2 text-sm text-muted-foreground">{m.people.hereHint}</p>
+                ) : (
+                  <ul aria-label={m.people.here} className="divide-y rounded-card border">
+                    {known.map((person) => (
+                      <PersonHere
+                        key={person.id}
+                        person={person}
+                        application={application}
+                        {...(job ? { job } : {})}
+                        onEdit={() => setEditing(person)}
+                      />
+                    ))}
+                  </ul>
+                )}
+                <div className="mt-3 flex flex-wrap items-end gap-3">
+                  <Button size="small" icon="plus" onClick={() => setEditing("new")}>
+                    {known.length === 0 ? m.people.addHere : m.people.addAnother}
+                  </Button>
+                  {application && (
+                    <LinkSomeone
+                      application={application}
+                      people={people.everyone.filter(
+                        (person) => !known.some((each) => each.id === person.id),
+                      )}
+                    />
+                  )}
+                </div>
+              </>
+            );
+          }}
+        </Loaded>
       </div>
       {editing !== null && (
         <PersonDialog
@@ -244,23 +266,42 @@ export function PersonDialog({
 }) {
   const notify = useNotify();
   const formId = useId();
-  const [first] = useState<PersonDraft>(() => (person ? draftOf(person) : { ...EMPTY, ...start }));
-  const [draft, setDraft] = useState(first);
-  const [based, setBased] = useState(person?.updated_at ?? "");
+  // Typed text stays when the page behind this is left with Back. With it stays the version it was
+  // made from, so that it still cannot replace a newer one unseen.
+  const keptAs = `person ${person?.id ?? `new at ${start.company ?? ""}`}`;
+  const empty = { ...EMPTY, ...start };
+  const [{ base, draft }, setForm] = useKept<{ base: Person | null; draft: PersonDraft }>(
+    keptAs,
+    { base: person, draft: person ? draftOf(person) : empty },
+    (form) => !isSame(form.draft, form.base ? draftOf(form.base) : empty),
+  );
+  const first = base ? draftOf(base) : empty;
+  const [newer, setNewer] = useState<Person>();
   const [nameError, setNameError] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
-  const changed = JSON.stringify(draft) !== JSON.stringify(first);
-  const unsaved = useUnsaved(changed, onClose);
-  const set = (change: Partial<PersonDraft>) => setDraft({ ...draft, ...change });
+  const changed = !isSame(draft, first);
+  const close = () => {
+    forget(keptAs);
+    onClose();
+  };
+  const unsaved = useUnsaved(changed, close);
+  const set = (change: Partial<PersonDraft>) =>
+    setForm((now) => ({ ...now, draft: { ...now.draft, ...change } }));
+  const mine = differences(draft, first);
 
-  /** Makes the next try start from the newest version. If that fails, the next try says so. */
-  const rebase = async (id: number) => {
+  /** Shows the version from the other window. Nothing is saved before the user has chosen. */
+  const showNewer = async (id: number): Promise<boolean> => {
     const all = await api.people().catch(() => []);
     const now = all.find((each) => each.id === id);
-    if (now) setBased(now.updated_at);
     void peopleChanged();
+    setNewer(now);
+    return now !== undefined;
+  };
+  const continueFrom = (now: Person, kept: Partial<PersonDraft>) => {
+    setForm({ base: now, draft: { ...draftOf(now), ...kept } });
+    setNewer(undefined);
   };
 
   const save = async (event: FormEvent) => {
@@ -272,34 +313,34 @@ export function PersonDialog({
     setBusy(true);
     setFailure(undefined);
     try {
-      const stored = person
-        ? await api.updatePerson(person.id, { ...draft, based_on: based })
+      const stored = base
+        ? await api.updatePerson(base.id, { ...draft, based_on: base.updated_at })
         : await api.addPerson(draft);
       notify.say(m.people.saved(stored.name));
-      if (!person) await onAdded?.(stored);
-      onClose();
+      if (!base) await onAdded?.(stored);
+      close();
       void peopleChanged();
     } catch (error) {
-      setFailure(messageOf(error));
-      // Changed in another window: saving again is then the user's own choice.
-      if (person && isConflict(error)) await rebase(person.id);
+      const shown = base && isConflict(error) && (await showNewer(base.id));
+      if (!shown) setFailure(messageOf(error));
       setBusy(false);
     }
   };
 
   const remove = async () => {
-    if (!person) return;
+    if (!base) return;
     setBusy(true);
+    setFailure(undefined);
     try {
-      await api.deletePerson(person.id, based);
-      notify.say(m.people.removed(person.name));
-      onClose();
+      await api.deletePerson(base.id, base.updated_at);
+      notify.say(m.people.removed(base.name));
+      close();
       void peopleChanged();
     } catch (error) {
       setAsking(false);
-      setFailure(messageOf(error));
+      const shown = isConflict(error) && (await showNewer(base.id));
+      if (!shown) setFailure(messageOf(error));
       setBusy(false);
-      if (isConflict(error)) await rebase(person.id);
     }
   };
 
@@ -311,11 +352,23 @@ export function PersonDialog({
       footer={
         <>
           {person && (
-            <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking(true)}>
+            <Button
+              look="quiet"
+              icon="trash"
+              className="mr-auto"
+              disabled={newer !== undefined}
+              onClick={() => setAsking(true)}
+            >
               {m.common.remove}
             </Button>
           )}
-          <Button look="primary" type="submit" form={formId} busy={busy} disabled={!changed}>
+          <Button
+            look="primary"
+            type="submit"
+            form={formId}
+            busy={busy}
+            disabled={!changed || newer !== undefined}
+          >
             {m.common.save}
           </Button>
         </>
@@ -327,6 +380,15 @@ export function PersonDialog({
             <Note tone="bad" alert>
               {failure}
             </Note>
+          )}
+          {newer && (
+            <Conflict
+              title={m.people.conflictTitle}
+              body={m.people.conflictBody}
+              newer={changesIn(differences(draftOf(newer), first), mine)}
+              onKeep={changed ? () => continueFrom(newer, mine) : null}
+              onUseNewer={() => continueFrom(newer, {})}
+            />
           )}
           <p className="text-sm text-muted-foreground">{m.people.private}</p>
           <TextField
@@ -390,6 +452,26 @@ export function PersonDialog({
       )}
     </Dialog>
   );
+}
+
+const isSame = (a: PersonDraft, b: PersonDraft) => Object.keys(differences(a, b)).length === 0;
+
+const FIELD_LABELS: Record<keyof PersonDraft, string> = {
+  name: m.people.name,
+  company: m.people.company,
+  role: m.people.role,
+  known_from: m.people.knownFrom,
+  contact: m.people.contact,
+  notes: m.people.notes,
+};
+
+/** What changed elsewhere, in words. */
+function changesIn(theirs: Partial<PersonDraft>, mine: Partial<PersonDraft>): Newer[] {
+  return (Object.keys(theirs) as (keyof PersonDraft)[]).map((field) => ({
+    label: FIELD_LABELS[field],
+    value: theirs[field] ?? "",
+    changedHere: field in mine,
+  }));
 }
 
 function draftOf(person: Person): PersonDraft {

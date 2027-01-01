@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
 import type {
@@ -11,9 +11,11 @@ import type {
   JobChoice,
 } from "../api/types.ts";
 import { AiHelp } from "../app/ai-help.tsx";
+import { Conflict } from "../app/conflict.tsx";
 import { useApplications, useCv, useCvs } from "../app/data.ts";
 import { CvFileButton, UploadArea } from "../app/upload.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
+import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { navigate, useRoute } from "../lib/router.ts";
 import { isClosed } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -54,19 +56,60 @@ export function CvPage() {
   );
 }
 
-function Workspace({ info, all }: { info: CvInfo; all: CvInfo[] }) {
+const PASTE = "paste";
+
+/** What the CV is compared with. It stays when another page is opened, and so does pasted text. */
+type Comparison = {
+  /** Nothing, `PASTE`, or the id of a job. */
+  choice: string;
+  /** The job the user came from, which need not be in the pipeline. */
+  offered: { id: number; name: string } | null;
+  pasted: string;
+  /** The pasted text that was last compared. */
+  compared: string;
+};
+const NO_COMPARISON: Comparison = { choice: "", offered: null, pasted: "", compared: "" };
+
+/** A job in the address is what the user asked for last, so it comes before an earlier choice. */
+function useComparison() {
   const { params } = useRoute();
-  const asked = { id: Number(params.get("job")) || null, name: params.get("name") ?? "" };
-  const [job, setJob] = useState<JobChoice>(asked.id ? { job_id: asked.id } : {});
+  const asked = Number(params.get("job")) || null;
+  const name = params.get("name") ?? "";
+  const [kept, setKept] = useKept("cv comparison", NO_COMPARISON, (now) => now.pasted !== "");
+  const comparison: Comparison =
+    asked === null ? kept : { ...kept, choice: String(asked), offered: { id: asked, name } };
+  useEffect(() => {
+    if (asked === null) return;
+    setKept((now) => ({ ...now, choice: String(asked), offered: { id: asked, name } }));
+  }, [asked, name, setKept]);
+  const change = (next: Partial<Comparison>) => {
+    setKept({ ...comparison, ...next });
+    // From here on the address no longer says which job it is.
+    if (asked !== null) navigate("cv", { cv: params.get("cv") }, true);
+  };
+  return [comparison, change] as const;
+}
+
+/** What is shown must be about the text as it stands, so text that changed since chooses nothing. */
+function jobOf({ choice, pasted, compared }: Comparison): JobChoice | null {
+  if (choice === PASTE) {
+    return compared && pasted.trim() === compared ? { job_description: compared } : null;
+  }
+  return choice ? { job_id: Number(choice) } : null;
+}
+
+function Workspace({ info, all }: { info: CvInfo; all: CvInfo[] }) {
+  const [comparison, setComparison] = useComparison();
+  const job = jobOf(comparison);
   const choice: JobChoice = { ...job, cv_id: info.id };
   const review = useResource(`review?${JSON.stringify(choice)}`, () => api.reviewCv(choice));
-  const hasJob = job.job_id !== undefined || job.job_description !== undefined;
+  const hasJob = job !== null;
 
   return (
     <div className="grid items-start gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)]">
       <div className="space-y-6">
         {all.length > 1 && <CvPicker info={info} all={all} />}
-        <JobPicker asked={asked} onChoose={setJob} />
+        <JobPicker comparison={comparison} onChange={setComparison} />
         <CvCard info={info} />
       </div>
       <div className="space-y-10">
@@ -83,7 +126,7 @@ function Workspace({ info, all }: { info: CvInfo; all: CvInfo[] }) {
           </Loaded>
         </div>
         <Remember cv={info} />
-        <AiHelp job={hasJob ? choice : null} />
+        <AiHelp cv={info} job={hasJob ? choice : null} />
       </div>
     </div>
   );
@@ -107,27 +150,19 @@ function CvPicker({ info, all }: { info: CvInfo; all: CvInfo[] }) {
   );
 }
 
-const PASTE = "paste";
-
 /** Picks what the CV is compared with: nothing, a tracked job, or pasted text. */
 function JobPicker({
-  asked,
-  onChoose,
+  comparison: { choice, offered, pasted },
+  onChange,
 }: {
-  asked: { id: number | null; name: string };
-  onChoose: (job: JobChoice) => void;
+  comparison: Comparison;
+  onChange: (next: Partial<Comparison>) => void;
 }) {
   const applications = useApplications();
   const tracked = (applications.data ?? []).filter(
     (each) => each.job_id !== null && !isClosed(each.stage),
   );
-  const [choice, setChoice] = useState(asked.id ? String(asked.id) : "");
-  const [pasted, setPasted] = useState("");
-  const [compared, setCompared] = useState("");
-  const askedIsTracked = tracked.some((each) => each.job_id === asked.id);
-  // What is shown beside this must be about the text that stands here, so other text chooses nothing.
-  const choosePasted = (text: string) =>
-    onChoose(compared && text.trim() === compared ? { job_description: compared } : {});
+  const offeredIsTracked = tracked.some((each) => each.job_id === offered?.id);
 
   return (
     <Card>
@@ -136,18 +171,13 @@ function JobPicker({
       <SelectField
         label={m.cv.matchSource}
         value={choice}
-        onChange={(event) => {
-          const next = event.target.value;
-          setChoice(next);
-          if (next === PASTE) choosePasted(pasted);
-          else onChoose(next ? { job_id: Number(next) } : {});
-        }}
+        onChange={(event) => onChange({ choice: event.target.value })}
       >
         <option value="">{m.cv.matchNone}</option>
         <option value={PASTE}>{m.cv.matchPaste}</option>
-        {asked.id !== null && !askedIsTracked && (
+        {offered !== null && !offeredIsTracked && (
           <optgroup label={m.cv.matchThis}>
-            <option value={asked.id}>{asked.name || m.cv.matchThis}</option>
+            <option value={offered.id}>{offered.name || m.cv.matchThis}</option>
           </optgroup>
         )}
         {tracked.length > 0 && (
@@ -160,13 +190,17 @@ function JobPicker({
           </optgroup>
         )}
       </SelectField>
+      {applications.error !== undefined && applications.data === undefined && (
+        <div className="mt-4">
+          <Loaded resource={applications}>{() => null}</Loaded>
+        </div>
+      )}
       {choice === PASTE && (
         <form
           className="mt-5"
           onSubmit={(event) => {
             event.preventDefault();
-            setCompared(pasted.trim());
-            onChoose({ job_description: pasted.trim() });
+            onChange({ compared: pasted.trim() });
           }}
         >
           <TextArea
@@ -174,10 +208,7 @@ function JobPicker({
             rows={8}
             value={pasted}
             placeholder={m.cv.pastePlaceholder}
-            onChange={(event) => {
-              setPasted(event.target.value);
-              choosePasted(event.target.value);
-            }}
+            onChange={(event) => onChange({ pasted: event.target.value })}
           />
           <Button look="primary" type="submit" className="mt-3" disabled={!pasted.trim()}>
             {m.cv.compare}
@@ -188,11 +219,16 @@ function JobPicker({
   );
 }
 
+/** Notes and a new name that were typed for a CV, by the CV, so that they go when it goes. */
+const typedFor = (id: number, what: string) => `typed for cv ${id} ${what}`;
+
 /** The CV itself: its name, its file, what JobHelm read, and what can be done with it. */
 function CvCard({ info }: { info: CvInfo }) {
   const notify = useNotify();
-  const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState(info.name);
+  // Null while it is not being renamed.
+  const keptName = typedFor(info.id, "name");
+  const [name, setName] = useKept<string | null>(keptName, null, (now) => now !== info.name);
+  const renaming = name !== null;
   const [nameError, setNameError] = useState<string>();
   const [removing, setRemoving] = useState(false);
 
@@ -210,11 +246,12 @@ function CvCard({ info }: { info: CvInfo }) {
   };
   const rename = async (event: FormEvent) => {
     event.preventDefault();
+    if (name === null) return;
     setNameError(undefined);
     try {
       await api.renameCv(info.id, name);
       await invalidate("cvs", "cv", "applications");
-      setRenaming(false);
+      forget(keptName);
     } catch (error) {
       setNameError(messageOf(error));
     }
@@ -244,7 +281,7 @@ function CvCard({ info }: { info: CvInfo }) {
       <div className="mt-4 flex flex-wrap gap-2">
         <CvFileButton label={m.cv.replace} replaces={info} />
         {!renaming && (
-          <Button look="quiet" size="small" onClick={() => setRenaming(true)}>
+          <Button look="quiet" size="small" onClick={() => setName(info.name)}>
             {m.cv.rename}
           </Button>
         )}
@@ -268,7 +305,9 @@ function CvCard({ info }: { info: CvInfo }) {
           body={info.applications > 0 ? m.cv.removeUsed(info.applications) : m.cv.removeBody}
           confirm={m.common.remove}
           onConfirm={async () => {
-            await run(() => api.deleteCv(info), m.cv.removed(info.name));
+            if (await run(() => api.deleteCv(info), m.cv.removed(info.name))) {
+              forget(`typed for cv ${info.id}`);
+            }
             setRemoving(false);
           }}
           onCancel={() => setRemoving(false)}
@@ -314,8 +353,14 @@ function ExtractedText({ id }: { id: number }) {
 
 /** Questions that help people remember what they did. The answers are private notes. */
 function Remember({ cv }: { cv: CvInfo }) {
-  const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState("");
+  // Notes that were typed and not kept would be out of sight if this came back closed.
+  const [{ open, kind }, setShown] = useKept(
+    "cv questions",
+    { open: false, kind: "" },
+    () => false,
+  );
+  const setOpen = (next: boolean) => setShown((now) => ({ ...now, open: next }));
+  const setKind = (next: string) => setShown((now) => ({ ...now, kind: next }));
   const sets = useResource(open ? "cv-questions" : null, api.cvQuestions);
   const answers = useResource(open ? `cv-answers?${cv.id}` : null, () => api.cvAnswers(cv.id));
   if (!open) {
@@ -373,11 +418,8 @@ function Remember({ cv }: { cv: CvInfo }) {
   );
 }
 
-/**
- * What was typed and not kept yet, and the version it is based on. So it is still there after
- * looking at another page, and still cannot replace a newer note unseen.
- */
-const unsaved = new Map<string, { text: string; based: string | null }>();
+/** What was typed and not kept yet, and the note it was made from. */
+type Draft = { text: string; from: CvAnswer | null };
 
 function Question({
   cv,
@@ -388,50 +430,63 @@ function Question({
   question: CvQuestion;
   given: CvAnswer | undefined;
 }) {
-  const draftKey = `${cv.id} ${question.ask}`;
-  const [start] = useState(() => unsaved.get(draftKey));
-  const [text, setText] = useState(start?.text ?? given?.answer ?? "");
-  const [based, setBased] = useState(start ? start.based : (given?.updated_at ?? null));
-  const [kept, setKept] = useState(given?.answer ?? "");
+  const key = typedFor(cv.id, `note ${question.ask}`);
+  // Typed text stays with the version it was made from, so it cannot replace a newer one unseen.
+  const [{ text, from }, setDraft] = useKept<Draft>(
+    key,
+    { text: given?.answer ?? "", from: given ?? null },
+    (now) => now.text.trim() !== (now.from?.answer ?? ""),
+  );
+  /** The note as another window left it, until the user has chosen. Null: it was removed there. */
+  const [newer, setNewer] = useState<CvAnswer | null>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLLIElement>(null);
+  const stored = from?.answer ?? "";
+
+  /** The list these come from has to know, or coming back here would show the old note. */
+  const remember = (note: CvAnswer | null) => {
+    const all = peekResource<CvAnswer[]>(`cv-answers?${cv.id}`) ?? [];
+    const others = all.filter((each) => each.question !== question.ask);
+    setResource(`cv-answers?${cv.id}`, note ? [...others, note] : others);
+  };
+  const continueFrom = (note: CvAnswer | null, kept?: string) => {
+    remember(note);
+    if (kept === undefined) forget(key);
+    else keep(key, { text: kept, from: note } satisfies Draft);
+    setNewer(undefined);
+    field.current?.querySelector("textarea")?.focus();
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (newer !== undefined) return;
     setBusy(true);
     setError(undefined);
     try {
-      const change = { question: question.ask, answer: text, based_on: based };
+      const change = {
+        question: question.ask,
+        answer: text,
+        based_on: from?.updated_at ?? null,
+      };
       const saved = await api.setCvAnswer(cv.id, change);
-      setBased(saved?.updated_at ?? null);
-      // The list this came from has to know, or coming back here would show the old note.
-      const all = peekResource<CvAnswer[]>(`cv-answers?${cv.id}`) ?? [];
-      const others = all.filter((each) => each.question !== question.ask);
-      setResource(`cv-answers?${cv.id}`, saved ? [...others, saved] : others);
-      const now = saved?.answer ?? "";
-      setKept(now);
+      remember(saved);
       // Words typed while it was being saved stay.
-      setText((current) => (current === text ? now : current));
-      const since = unsaved.get(draftKey);
-      if (since && since.text !== text) {
-        unsaved.set(draftKey, { text: since.text, based: saved?.updated_at ?? null });
-      } else unsaved.delete(draftKey);
+      const now = keptValue<Draft>(key)?.text ?? text;
+      if (now === text) forget(key);
+      else keep(key, { text: now, from: saved } satisfies Draft);
       void invalidate("cvs");
     } catch (failure) {
-      setError(messageOf(failure));
-      if (isConflict(failure)) {
-        // What was typed stays here. Saving again replaces the other version, if the user wants.
-        const all = await api.cvAnswers(cv.id).catch(() => null);
-        const now = all?.find((each) => each.question === question.ask);
-        if (all) setBased(now?.updated_at ?? null);
-      }
+      const all = isConflict(failure) ? await api.cvAnswers(cv.id).catch(() => null) : null;
+      if (all) setNewer(all.find((each) => each.question === question.ask) ?? null);
+      else setError(messageOf(failure));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <li>
+    <li ref={field}>
       <form onSubmit={save}>
         <TextArea
           label={question.ask}
@@ -439,16 +494,29 @@ function Question({
           value={text}
           hint={m.cv.starter(question.starter)}
           error={error}
-          onChange={(event) => {
-            setText(event.target.value);
-            unsaved.set(draftKey, { text: event.target.value, based });
-          }}
+          onChange={(event) => setDraft((now) => ({ ...now, text: event.target.value }))}
         />
+        {newer !== undefined && (
+          <div className="mt-3">
+            <Conflict
+              title={m.cv.noteConflictTitle}
+              body={m.cv.noteConflictBody}
+              newer={[{ label: m.cv.note, value: newer?.answer ?? "", changedHere: true }]}
+              onKeep={() => continueFrom(newer, text)}
+              onUseNewer={() => continueFrom(newer)}
+            />
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-3">
-          <Button type="submit" size="small" busy={busy} disabled={text.trim() === kept}>
+          <Button
+            type="submit"
+            size="small"
+            busy={busy}
+            disabled={text.trim() === stored || newer !== undefined}
+          >
             {m.cv.keepNote}
           </Button>
-          {kept !== "" && text.trim() === kept && (
+          {stored !== "" && text.trim() === stored && (
             <span role="status" className="label-mono">
               {m.cv.noteKept}
             </span>
