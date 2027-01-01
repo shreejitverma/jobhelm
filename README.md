@@ -75,8 +75,8 @@ cargo install --path crates/app
 
 **Does it apply to jobs automatically?**
 No, and that is on purpose.
-Mass applying gets people filtered out, and can break the rules of job sites.
-JobHelm helps you prepare each application well, and you send it.
+Each application tends to do worse when people send many at once, and automatic applying can break the rules of job sites.
+JobHelm helps you prepare each one well, and you send it.
 A browser extension that fills in forms for you to check is planned.
 
 **Do I need AI?**
@@ -97,7 +97,8 @@ Outlook.com and Hotmail do not, so they are not supported yet.
 
 **How good is the CV score?**
 It is JobHelm's own guide, based on [checks you can read](docs/CV_CHECKS.md).
-Employers use different systems, so treat it as advice, not a prediction.
+Treat it as advice, not a prediction.
+You may have read that software rejects 75% of CVs before anyone sees them; we found no reliable source for that.
 
 ## Help make it better
 

@@ -234,6 +234,18 @@ Bundle the fonts; the page loads nothing from other sites.
 Plain words, short sentences, no jargon, no hype, no emoji, and a plain hyphen instead of an em dash.
 Say what happened, and what to do next.
 
+## Priorities, and why
+
+Set on 2027-01-01 from a review of other tools, user complaints, and outcome data.
+
+Before the first release:
+
+1. **More employers, in more fields**, searchable by name, with a location filter. People report more interviews from employers' own sites than from job boards.
+2. **People and sources.** Record who you know at a company and how you found a job. Referred applicants reach interviews far more often, though part of that is who gets referred.
+3. **Add any job** by pasting its link and text, and import a CSV. The text stays after the posting is gone.
+4. **A CV score that follows the evidence.** Clean writing has the best evidence behind it. Giving years of experience in place of dates is valid. Length is advice only.
+5. **Restore from a backup**, not only make one.
+
 ## Later
 
 - A browser extension (TypeScript) that fills in application forms from the saved profile, for the user to check and submit.
