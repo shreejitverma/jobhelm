@@ -32,7 +32,7 @@ describe("people", () => {
     const added = server.state.applications.at(-1);
     expect(added).toMatchObject({ job_id: job.id, stage: "saved" });
     expect(server.state.people[0]?.links).toEqual([
-      { application_id: added?.id, asked_on: today(), reminder_on: null },
+      { application_id: added?.id, asked_on: today(), reminder_on: addDays(today(), 7) },
     ]);
   });
 
