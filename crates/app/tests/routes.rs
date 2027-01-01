@@ -16,7 +16,7 @@ use common::{
 };
 use jiff::Timestamp;
 use jobhelm_app::{App, server};
-use jobhelm_core::{Level, Posting, Signal, WhenThere, Workplace};
+use jobhelm_core::{Level, Posting, Signal, Workplace};
 use jobhelm_mail::{Checkpoint, FolderRead, MailError};
 use jobhelm_sources::{BoardRead, SourceError};
 use serde_json::{Value, json};
@@ -1359,6 +1359,7 @@ async fn a_job_from_anywhere_else_is_kept_as_text() {
 
     // The same link with a better text brings the job up to date.
     new["text"] = "You must know Excel and QuickBooks.".into();
+    new["replace"] = true.into();
     let again = desk.post("/api/jobs", new.clone()).await.json();
     assert_eq!(
         (&again["is_new"], &again["job"]["id"]),
@@ -1626,7 +1627,7 @@ async fn an_old_description_is_fetched_again_and_kept_when_that_fails() {
         .app
         .with_store(move |store| {
             let ago = |days: i64| Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
-            let (job, _) = store.add_job(&listed, WhenThere::Update, ago(20))?;
+            let (job, _) = store.add_job(&listed, ago(20))?;
             store.set_description(job.id, "Old text", ago(8))?;
             Ok(job.id)
         })
@@ -2403,11 +2404,11 @@ async fn two_jobs_on_one_page_are_two_jobs() {
         (&json!("Cashier"), &json!("Work at the till."))
     );
 
-    // The same job with another text: the user is asked, since it was applied to.
+    // The same job with another text: the user is asked.
     let mut changed = job(" cashier ", "New text.");
     let asked = desk.post("/api/jobs", changed.clone()).await;
     assert_eq!(asked.status, StatusCode::CONFLICT);
-    assert!(asked.error().contains("Replace"));
+    assert!(asked.error().contains("what you applied to"));
     assert_eq!(
         desk.get(&path).await.json()["description"],
         "Work at the till."
@@ -2634,5 +2635,74 @@ async fn levels_are_worked_out_again_when_the_rule_is_newer() {
     assert_eq!(
         desk.get("/api/jobs?levels=entry").await.json()["total"],
         449
+    );
+}
+
+#[tokio::test]
+async fn two_openings_with_one_title_and_link_can_both_be_kept() {
+    let desk = Desk::new();
+    let job = |place: &str, text: &str| {
+        json!({
+            "url": "https://bakery.example/jobs", "title": "Baker", "company": "Bakery",
+            "location": place, "text": text,
+        })
+    };
+    let with = |mut job: Value, choice: &str| {
+        job[choice] = true.into();
+        job
+    };
+    let add = async |job: Value| desk.post("/api/jobs", job).await;
+    let texts = async || {
+        let jobs = desk.get("/api/jobs").await.json()["items"].clone();
+        let mut texts: Vec<String> = jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| format!("{} {}", job["location"], job["description"]))
+            .collect();
+        texts.sort();
+        texts.join(", ").replace('"', "")
+    };
+    add(job("Leeds", "Nights.")).await;
+    let asked = add(job("York", "Days.")).await;
+    assert_eq!(asked.status, StatusCode::CONFLICT);
+    assert!(asked.error().contains("in Leeds"), "{}", asked.error());
+    assert_eq!(texts().await, "Leeds Nights.");
+
+    let york = add(with(job("York", "Days."), "keep_both")).await.json();
+    assert_eq!(york["is_new"], true);
+    assert_eq!(texts().await, "Leeds Nights., York Days.");
+    // Each of them is known now, however often it is added.
+    for (place, text) in [("Leeds", "Nights."), ("York", "Days."), ("", " days. ")] {
+        for choice in ["keep_both", "other"] {
+            let again = add(with(job(place, text), choice)).await.json();
+            assert_eq!(again["is_new"], false, "{place} {text}");
+        }
+    }
+    // The same words for another place are another opening, too.
+    let hull = add(job("Hull", "Days.")).await;
+    assert_eq!(hull.status, StatusCode::CONFLICT);
+
+    // A change belongs to the one in the same place.
+    add(with(job("York", "Days and weekends."), "replace")).await;
+    assert_eq!(texts().await, "Leeds Nights., York Days and weekends.");
+    add(with(job("York", "Evenings."), "keep_both")).await;
+    assert_eq!(
+        texts().await,
+        "Leeds Nights., York Days and weekends., York Evenings."
+    );
+
+    // Undo brings back one that was removed, next to the others.
+    let id = &york["job"]["id"];
+    let now = desk.get(&format!("/api/jobs/{id}")).await.json();
+    let based = now["described_at"].as_str().unwrap();
+    desk.delete(&format!("/api/jobs/{id}?based_on={based}"))
+        .await;
+    let back = with(job("York", "Days and weekends."), "must_be_new");
+    assert_eq!(add(back.clone()).await.json()["is_new"], true);
+    assert_eq!(add(back).await.status, StatusCode::CONFLICT);
+    assert_eq!(
+        texts().await,
+        "Leeds Nights., York Days and weekends., York Evenings."
     );
 }

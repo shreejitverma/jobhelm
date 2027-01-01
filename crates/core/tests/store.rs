@@ -9,8 +9,7 @@ use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::Ti
 use jobhelm_core::{
     Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, Duplicate,
     FoundThrough, ImportDone, Imported, JobQuery, Level, Locations, PersonDraft, Posting,
-    ReadPostings, Reply, Signal, SourceVerdict, Stage, StageChange, Store, StoreError, WhenThere,
-    Workplace,
+    ReadPostings, Reply, Signal, SourceVerdict, Stage, StageChange, Store, StoreError, Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -1322,13 +1321,9 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
         source: "manual".into(),
         ..posting("1", "Nurse")
     };
-    let (job, new) = store
-        .add_job(&mine, WhenThere::Update, days_ago(3))
-        .unwrap();
+    let (job, new) = store.add_job(&mine, days_ago(3)).unwrap();
     assert!(new);
-    let (again, new) = store
-        .add_job(&mine, WhenThere::Update, days_ago(2))
-        .unwrap();
+    let (again, new) = store.add_job(&mine, days_ago(2)).unwrap();
     assert_eq!((again.id, new), (job.id, false));
     store.record_board(BOARD, &[], true, days_ago(1)).unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
@@ -1358,21 +1353,6 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
         .delete_job(job.id, "manual", again.described_at)
         .unwrap();
     assert_eq!(store.job(job.id).unwrap(), None);
-
-    // Undo brings it back, but never over one that was added in the meantime.
-    store
-        .add_job(&mine, WhenThere::Refuse, days_ago(1))
-        .unwrap();
-    let older = Posting {
-        description: "Older".into(),
-        ..mine
-    };
-    assert!(matches!(
-        store.add_job(&older, WhenThere::Refuse, days_ago(0)),
-        Err(StoreError::Conflict(_))
-    ));
-    let kept = store.job_by_url(&older.url).unwrap().unwrap();
-    assert_ne!(kept.posting.description, "Older");
 }
 
 #[test]
@@ -1389,9 +1369,7 @@ fn a_job_added_from_an_unwatched_board_stays_open() {
         )
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
-    store
-        .add_job(&all[0], WhenThere::Update, days_ago(3))
-        .unwrap();
+    store.add_job(&all[0], days_ago(3)).unwrap();
 
     // Read again for another job, after the first one was taken down.
     store
@@ -2128,42 +2106,33 @@ fn a_cv_that_cannot_be_read_is_not_thrown_away() {
 }
 
 #[test]
-fn the_text_of_a_job_with_an_application_is_not_replaced_without_asking() {
+fn adding_a_job_again_keeps_what_is_left_out() {
     let mut store = Store::in_memory().unwrap();
     let mine = Posting {
         source: "added".into(),
         location: "Leeds".into(),
         ..posting("1", "Cashier")
     };
-    let (job, _) = store.add_job(&mine, WhenThere::Ask, days_ago(3)).unwrap();
+    store.add_job(&mine, days_ago(3)).unwrap();
     let other = Posting {
         description: "Another text".into(),
         location: String::new(),
-        ..mine
+        ..mine.clone()
     };
-    let (job, _) = {
-        // Without an application, the new text takes its place.
-        assert_eq!(job.application_id, None);
-        store.add_job(&other, WhenThere::Ask, days_ago(2)).unwrap()
-    };
+    let (job, _) = store.add_job(&other, days_ago(2)).unwrap();
     assert_eq!(job.posting.description, "Another text");
-    assert_eq!(job.posting.location, "Leeds", "what is left out stays");
-    let mut linked = draft("Acme", "Cashier", Stage::Applied);
-    linked.job_id = Some(job.id);
-    store.add_application(&linked, days_ago(2)).unwrap();
-    let third = Posting {
-        description: "A third text".into(),
-        ..other.clone()
+    assert_eq!(job.posting.location, "Leeds");
+
+    let named = |id: &str| Posting {
+        external_id: id.into(),
+        ..mine.clone()
     };
-    assert!(matches!(
-        store.add_job(&third, WhenThere::Ask, days_ago(1)),
-        Err(StoreError::Conflict(_))
-    ));
-    store.add_job(&other, WhenThere::Ask, days_ago(1)).unwrap();
-    let (job, _) = store
-        .add_job(&third, WhenThere::Update, days_ago(0))
-        .unwrap();
-    assert_eq!(job.posting.description, "A third text");
+    for id in ["1 2", "12", "2"] {
+        store.add_job(&named(id), days_ago(1)).unwrap();
+    }
+    let found = store.jobs_named("added", "1").unwrap();
+    let ids: Vec<_> = found.iter().map(|job| &job.posting.external_id).collect();
+    assert_eq!(ids, ["1", "1 2"]);
 }
 
 #[test]
