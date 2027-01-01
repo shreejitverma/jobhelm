@@ -200,6 +200,14 @@ mod tests {
                 .advice
                 .contains("less sure about the possible ones")
         );
+        // Nothing is left to ask when the CV has every possible term, or there is none.
+        for (cv, job) in [
+            ("Kiln maintenance. Crop rotation planning. English.", job),
+            ("Cook", "Requirements\n- Salesforce"),
+        ] {
+            let (comparison, _) = compare(&from_text(cv).unwrap(), job);
+            assert!(!comparison.advice.contains("less sure"), "{cv}");
+        }
     }
 
     #[test]

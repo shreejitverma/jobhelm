@@ -212,9 +212,7 @@ fn same_capitals(written: &str, exact: &str) -> bool {
             .collect()
     };
     // `M.S.` is a degree, and `MS` is also a place, an illness, and a company.
-    let dotted =
-        !exact.contains('.') || written.contains('.') || !exact.ends_with(char::is_uppercase);
-    if !dotted {
+    if exact.contains('.') && !written.contains('.') {
         return false;
     }
     let (written, exact) = (plain(written), plain(exact));
@@ -425,6 +423,8 @@ mod tests {
             "one ring to rule them all",
             "the three C's of credit",
             "our Go-To-Market plan",
+            "based in Jackson, MS",
+            "lives in MA",
         ] {
             assert_eq!(names(text), Vec::<&str>::new(), "{text}");
         }

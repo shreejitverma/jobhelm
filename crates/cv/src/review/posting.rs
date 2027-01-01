@@ -119,7 +119,7 @@ fn read_lines(job: &str) -> Vec<Line<'_>> {
             .trim_end_matches(['*', '#', ' ']);
         if text.is_empty() {
             // Some boards put the bullet on a line of its own.
-            bullet_alone = !raw.is_empty() || bullet_alone && raw.is_empty();
+            bullet_alone |= !raw.is_empty();
             continue;
         }
         let marked = raw.starts_with(['-', '\u{2022}', '\u{b7}', '\u{25cf}', '\u{2013}'])
@@ -752,6 +752,242 @@ mod tests {
 
     #[test]
     fn a_huge_job_text_is_cut_at_a_character() {
-        assert_eq!(asks(&"\u{e9}".repeat(MAX_JOB_BYTES)), []);
+        for start in ["", "a"] {
+            assert_eq!(
+                asks(&format!("{start}{}", "\u{e9}".repeat(MAX_JOB_BYTES))),
+                []
+            );
+        }
+    }
+
+    #[test]
+    fn lines_that_look_like_headings_are_told_apart() {
+        let part = |line: &str| part_heading(line);
+        for (line, expected) in [
+            ("Requirements", Some(Part::Required)),
+            ("Requirements:", Some(Part::Required)),
+            ("Requirements: Excel", Some(Part::Required)),
+            ("requirements", None),
+            ("Requirements.", None),
+            ("Requirements,", None),
+            (
+                "What you will need to do this job well here",
+                Some(Part::Required),
+            ),
+            ("What you will need to do this job well with us here", None),
+            (
+                "We run nine shops in the north of England. We are seeking a cook who is:",
+                Some(Part::Required),
+            ),
+            ("About Brightwell", Some(Part::Ignored)),
+            ("About the role", Some(Part::Work)),
+            ("Who is Brightwell?", Some(Part::Ignored)),
+            ("MBA required", None),
+            ("Dental insurance benefits", Some(Part::Ignored)),
+            ("Experience with children", None),
+            ("Experience with children:", Some(Part::Required)),
+            ("Experience with children: two years", None),
+            ("Harrowgate Care", None),
+        ] {
+            assert_eq!(part(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn employers_are_named_in_a_few_ways() {
+        let skills = "Requirements\n- Experience with Figma and Excel\n";
+        for about in [
+            "At Figma, we draw.",
+            "Join Figma today.",
+            "Figma is a tool.",
+            "Why Figma? It is fun.",
+            "We love it at Figma.",
+        ] {
+            assert_eq!(terms(&format!("{about}\n{skills}")), ["Excel"], "{about}");
+        }
+        for other in [
+            "We draw.",
+            "People like to look at the sky.",
+            "We draw in Figma.",
+        ] {
+            assert_eq!(
+                terms(&format!("{other}\n{skills}")),
+                ["Figma", "Excel"],
+                "{other}"
+            );
+        }
+        let in_duties = "Duties\n- At Figma, you will draw\n- Figma is used all day, and you should be good at Excel\n";
+        assert_eq!(terms(in_duties), ["Excel"]);
+        let plain = "Duties\n- Figma is used all day\n- Good at Excel\n";
+        assert_eq!(terms(plain), ["Figma", "Excel"]);
+    }
+
+    #[test]
+    fn sentences_end_where_they_should() {
+        for (line, count) in [
+            ("Uses Node.js and a B.Sc. in physics", 1),
+            ("Tools, e.g. Excel", 1),
+            ("Know Excel. Know Word", 2),
+            ("Know Excel; Know Word", 2),
+            ("Know Excel! and Word", 2),
+            ("Know Excel. and Word", 1),
+        ] {
+            let found = sentences(line);
+            assert_eq!(found.len(), count, "{found:?}");
+            assert_eq!(found.concat(), line);
+        }
+    }
+
+    #[test]
+    fn markers_of_lists_are_seen_and_bold_text_is_not_one() {
+        for (line, listed) in [
+            ("- Mentoring", true),
+            ("\u{2022} Mentoring", true),
+            ("* Mentoring", true),
+            ("-\n\nMentoring", true),
+            ("**Mentoring**", false),
+            ("Mentoring", false),
+            ("\nMentoring", false),
+        ] {
+            let lines = read_lines(line);
+            assert_eq!(
+                (lines[0].text, lines[0].listed),
+                ("Mentoring", listed),
+                "{line}"
+            );
+        }
+        let lines = read_lines("-\nfirst\nsecond");
+        assert_eq!((lines[0].listed, lines[1].listed), (true, false));
+    }
+
+    #[test]
+    fn a_list_without_end_is_cut() {
+        let letters = || "BCDFGHJK".chars();
+        let names: Vec<String> = letters()
+            .flat_map(|a| {
+                letters().map(move |b| format!("- Current Q{a}{b}Z certificate and papers"))
+            })
+            .collect();
+        assert_eq!(names.len(), 64);
+        assert_eq!(
+            asks(&format!("Requirements\n{}", names.join("\n"))).len(),
+            MAX_TERMS
+        );
+    }
+
+    #[test]
+    fn capitals_decide_what_is_an_abbreviation() {
+        let is = |sentence: &str| -> Vec<String> {
+            tokens(sentence)
+                .iter()
+                .filter(|token| is_abbreviation(sentence, token))
+                .map(|token| sentence[token.start..token.end].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            is("hold a current JKLM card and a 4XYZ9 or X&YZ pass"),
+            ["JKLM", "4XYZ9", "X&YZ"]
+        );
+        for none in [
+            "hold a JK or a JKLMNOPQR card today",
+            "hold a JkLM card today",
+            "hold an A12 card today",
+            "MUST HOLD A JKLM CARD",
+            "work in the UTC and CET zones",
+        ] {
+            assert_eq!(is(none), Vec::<String>::new(), "{none}");
+        }
+        // Half of the letters or fewer are capitals in a normal sentence.
+        assert_eq!(is("JKLM abcd"), ["JKLM"]);
+        assert_eq!(is("JKLM abc"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_phrase_has_to_name_a_skill() {
+        for (line, found) in [
+            (
+                "Experience with the kiln maintenance of ovens",
+                vec!["kiln maintenance"],
+            ),
+            ("Experience with a kiln maintenance plan", vec![]),
+            ("Experience with our people", vec![]),
+            (
+                "Knowledge of glasswork and maintenance",
+                vec!["glasswork", "maintenance"],
+            ),
+            ("Knowledge of planning", vec![]),
+            ("Knowledge of letterpress", vec!["letterpress"]),
+            ("Knowledge of things", vec![]),
+            ("Experience with very old big red kiln maintenance", vec![]),
+            ("Experience with old big red kiln maintenance", vec![]),
+            (
+                "Experience with big red kiln maintenance",
+                vec!["big red kiln maintenance"],
+            ),
+            (
+                "Experience with kiln repair (glass), crane dispatch",
+                vec!["kiln repair", "crane dispatch"],
+            ),
+        ] {
+            assert_eq!(terms(&format!("Requirements\n- {line}\n")), found, "{line}");
+        }
+        // A short item stands on its own only in a list.
+        assert_eq!(
+            terms("Requirements\n- Kiln maintenance\n"),
+            ["Kiln maintenance"]
+        );
+        assert_eq!(
+            terms("Requirements\nkiln maintenance\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn only_neighbours_joined_by_or_are_alternatives() {
+        let groups = |job: &str| -> Vec<Option<usize>> {
+            asks(&format!("Requirements\n- {job}\n"))
+                .into_iter()
+                .map(|ask| ask.choice)
+                .collect()
+        };
+        assert_eq!(groups("Python, Java or Ruby"), [Some(1), Some(1), Some(1)]);
+        assert_eq!(groups("Python and Java"), [None, None]);
+        assert_eq!(groups("Python, Java"), [None, None]);
+        assert_eq!(groups("Python or similar"), [None]);
+        assert_eq!(
+            groups("Python or Java, and Docker or Terraform"),
+            [Some(1), Some(1), Some(2), Some(2)]
+        );
+        assert_eq!(
+            groups("Docker, and Python or Java"),
+            [None, Some(1), Some(1)]
+        );
+    }
+
+    #[test]
+    fn a_list_of_fields_ends_at_experience_and_needs_a_degree() {
+        for (line, found) in [
+            (
+                "Degree in biology with experience in history",
+                vec!["biology"],
+            ),
+            (
+                "Degree in biology, or a combination of education and physics",
+                vec!["biology"],
+            ),
+            ("Degree in computer science", vec!["computer science"]),
+            (
+                "Degree in supply chain management",
+                vec!["supply chain management"],
+            ),
+            (
+                "Degree in electrical or civil engineering",
+                vec!["electrical", "civil engineering"],
+            ),
+            ("Degree in electrical things", vec![]),
+            ("Interest in biology", vec![]),
+        ] {
+            assert_eq!(terms(&format!("Requirements\n- {line}\n")), found, "{line}");
+        }
     }
 }
