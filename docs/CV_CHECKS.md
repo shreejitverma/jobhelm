@@ -133,6 +133,7 @@ A false alarm is worse than a miss, so JobHelm is careful about what it question
 
 - A word is called misspelled only when it is on a short list of misspellings that are never right.
 - Misspellings that are also surnames, such as "teh", are only asked about.
+  So is "calender", and not at all next to words of its trade: a calender operator runs a machine.
   The list was compared with surnames from the US census and given names from the US census and France.
 - A word with a capital at the top of the CV, or next to the contact details, is taken as a name.
 - The person's word is final: a word they accept is never mentioned again.
@@ -180,6 +181,8 @@ A list with noise in it makes people doubt themselves, so a term has to earn its
 
 What the text stresses most comes first: requirements before the rest, and what is named often before what is named once.
 Plurals, hyphens, and accents do not matter, and one of several choices ("Java or C#") is enough.
+That holds too when the text names one of them elsewhere, unless it asks for that one by itself.
+"C" and "R" count as languages only where they can be: not in "grade C or above", "C-suite", or "Anna R. Lopez".
 
 The goal is not 100%.
 A third to a half is common, and the advice is always the same: if you have it, show it, and if you do not, leave it out.
@@ -211,6 +214,19 @@ A few mistakes that the judge found were corrected afterwards, and the figures a
 
 The list is not complete, and it says so by showing what it found and not what the job needs.
 
+## Reading the file
+
+What the person wrote stays as it is, since the text is saved and can be sent to an AI.
+
+- In Markdown, only marks in matching pairs are taken away, so "Maths (A*)", "5* hotel", and "C#" keep their signs.
+- The joiners that Persian, Hindi, and some emoji need are kept.
+- In a PDF, raised endings as in "18th" stay with their word.
+  A raised digit after a digit is written as one ("2022¹"), so that the number does not change.
+- Hebrew and Arabic in a PDF are put back in reading order, with the numbers and Latin names inside them.
+- Words split at line ends are joined again only in files from TeX programs, including XeLaTeX.
+- A PDF is refused as too large when the drawing program of one page, or of one form on it, unpacks to more than 4 MB, all forms to more than 32 MB, or one instruction shows more than 20,000 letters.
+  This is checked before anything is drawn, so a small file cannot fill the memory.
+
 ## Fairness
 
 Tests change the name, the country of education, and add an explained career break, and check that the score and the findings stay the same.
@@ -222,6 +238,9 @@ Tests change the name, the country of education, and add an explained career bre
   A CV counts as English when at least half of its longer words are in the word list. The English samples have 93% or more, and short samples in 15 other languages have under 10%.
 - "Present" counts as the end of the current year.
   It only affects when a CV is called long.
+  The first and the last month of a job both count, so January 2015 to December 2019 is five years.
+- The order of a mixed line of Hebrew or Arabic and Latin text cannot always be known from a PDF.
+  A file with letters from a font that does not name them still loses those letters, and the review says so.
 - Columns are judged from where words stand on the page, so an unusual layout can be missed.
 - A picture near the top is reported by its size and shape. JobHelm does not look at what it shows.
 - The time since the last job ended is not looked at.
