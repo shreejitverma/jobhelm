@@ -33,7 +33,7 @@ pub enum SourceError {
     RateLimited {
         /// The service's host name.
         host: String,
-        /// How long it asked to wait, when it said.
+        /// How long it asked to wait; see [`SourceError::retry_after`].
         retry_after: Option<Duration>,
     },
     /// The service answered with another error status.
@@ -43,6 +43,8 @@ pub enum SourceError {
         host: String,
         /// The HTTP status code.
         status: u16,
+        /// How long it asked to wait; see [`SourceError::retry_after`].
+        retry_after: Option<Duration>,
     },
     /// The service could not be reached, or stopped answering.
     #[error("could not reach {host}: {reason}")]
@@ -100,4 +102,19 @@ pub enum SourceError {
         /// What happened.
         reason: String,
     },
+}
+
+impl SourceError {
+    /// How long the service asked us to wait before the next request, counted
+    /// from when the error arrived. At most 24 hours, and `None` when it did not
+    /// ask. This also works for [`BoardRead::problem`](crate::BoardRead::problem).
+    #[must_use]
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } | Self::Status { retry_after, .. } => {
+                *retry_after
+            }
+            _ => None,
+        }
+    }
 }

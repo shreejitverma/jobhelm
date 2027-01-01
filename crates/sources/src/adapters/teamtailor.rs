@@ -5,6 +5,7 @@ use jiff::fmt::rfc2822;
 use jobhelm_core::Workplace;
 use serde::Deserialize;
 
+use super::position::Position;
 use super::{Draft, MAX_PAGES, Source, join, unreadable};
 use crate::{BoardRead, SourceError, text};
 
@@ -48,25 +49,27 @@ struct Location {
 pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, SourceError> {
     let host = format!("{slug}.teamtailor.com");
     let mut found = source.collector();
-    let mut offset = 0;
+    let mut position = Position::default();
     for _ in 0..MAX_PAGES {
-        let query = [("offset", &*offset.to_string()), ("per_page", "100")];
+        let query = [
+            ("offset", &*position.offset().to_string()),
+            ("per_page", "100"),
+        ];
         let page = match source.bytes(&host, &["jobs.rss"], &query).await {
             Ok(body) => parse(&body).ok_or_else(|| unreadable(&host)),
             Err(error) => Err(error),
         };
-        let page = match page {
+        let mut page = match page {
             Ok(page) => page,
             Err(error) => return found.stopped(error, &host),
         };
-        // Only an empty page proves the end, whatever page size the site allows.
-        if page.items.is_empty() {
-            return found.finish(true, &host);
-        }
-        offset += page.items.len();
+        let more = position.take(&mut page.items, |item| item.guid.clone());
         let company = source.company(page.title.as_deref());
         for item in page.items {
             found.push(draft(company.clone(), item));
+        }
+        if more.is_none() {
+            return found.finish(position.held(), &host);
         }
     }
     found.finish(false, &host)

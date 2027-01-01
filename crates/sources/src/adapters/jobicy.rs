@@ -1,4 +1,8 @@
 //! <https://jobicy.com/jobs-rss-feed>: pages by cursor through the last seven days.
+//!
+//! The documentation says that those days are fixed when a read starts, but not
+//! what the cursor does when a job goes. A job missed that way closes nothing,
+//! because a feed is never complete, and the next read finds it.
 
 use jobhelm_core::Workplace;
 use serde::Deserialize;

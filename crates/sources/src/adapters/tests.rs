@@ -129,6 +129,9 @@ macro_rules! fixture {
 
 const GREENHOUSE: &str =
     "/boards-api.greenhouse.io/v1/boards/maplewood/jobs?content=true&pay_transparency=true";
+/// The last posting of the Lever fixture, which is where its next page starts.
+const LEVER_LAST: &str =
+    r#"[{"id":"7aa","text":"Scheduler","hostedUrl":"https://jobs.lever.co/brightwire/7aa"}]"#;
 const REMOTIVE: &str = "/remotive.com/api/remote-jobs";
 
 #[tokio::test]
@@ -164,7 +167,7 @@ async fn greenhouse() {
 }
 
 #[tokio::test]
-async fn lever_reads_until_an_empty_page() {
+async fn lever_reads_until_nothing_new_comes() {
     let read = read(
         "lever:brightwire",
         [
@@ -173,8 +176,8 @@ async fn lever_reads_until_an_empty_page() {
                 vec![fixture!("lever")],
             ),
             (
-                "/api.lever.co/v0/postings/brightwire?mode=json&skip=2&limit=100",
-                vec![ok("[]")],
+                "/api.lever.co/v0/postings/brightwire?mode=json&skip=1&limit=100",
+                vec![ok(LEVER_LAST)],
             ),
         ],
     )
@@ -205,8 +208,8 @@ async fn lever_looks_in_europe_when_the_global_region_has_no_such_board() {
             vec![fixture!("lever")],
         ),
         (
-            "/api.eu.lever.co/v0/postings/brightwire?mode=json&skip=2&limit=100",
-            vec![ok("[]")],
+            "/api.eu.lever.co/v0/postings/brightwire?mode=json&skip=1&limit=100",
+            vec![ok(LEVER_LAST)],
         ),
     ])
     .await;
@@ -267,7 +270,7 @@ async fn workable() {
 }
 
 const SMART_1: &str = "/api.smartrecruiters.com/v1/companies/northmill/postings?limit=100&offset=0";
-const SMART_2: &str = "/api.smartrecruiters.com/v1/companies/northmill/postings?limit=100&offset=2";
+const SMART_2: &str = "/api.smartrecruiters.com/v1/companies/northmill/postings?limit=100&offset=1";
 
 #[tokio::test]
 async fn smartrecruiters_reads_every_page_and_descriptions_on_request() {
@@ -358,7 +361,11 @@ async fn a_failed_later_page_keeps_the_first_and_says_what_went_wrong() {
     let host = "api.smartrecruiters.com".to_owned();
     assert_eq!(
         board.problem,
-        Some(SourceError::Status { host, status: 500 })
+        Some(SourceError::Status {
+            host,
+            status: 500,
+            retry_after: None
+        })
     );
 
     let feed = read(
@@ -376,8 +383,111 @@ async fn a_failed_later_page_keeps_the_first_and_says_what_went_wrong() {
     let host = "www.arbeitnow.com".to_owned();
     assert_eq!(
         feed.problem,
-        Some(SourceError::Status { host, status: 500 })
+        Some(SourceError::Status {
+            host,
+            status: 500,
+            retry_after: None
+        })
     );
+}
+
+/// Four jobs in pages of two. The second is withdrawn after the first page, so
+/// the third moves up, and a page that started after the second would skip it.
+/// The totals agree, so only the overlap shows that something moved.
+#[tokio::test]
+async fn a_job_that_moves_up_between_pages_is_not_closed() {
+    let smart = |ids: &[u32], total: usize| {
+        let posting = |id| {
+            format!(r#"{{"id":"{id}","name":"Job {id}","company":{{"identifier":"NorthMill"}}}}"#)
+        };
+        let content: Vec<String> = ids.iter().map(posting).collect();
+        ok(&format!(
+            r#"{{"totalFound":{total},"content":[{}]}}"#,
+            content.join(",")
+        ))
+    };
+    let lever = |ids: &[u32]| {
+        let posting = |id| {
+            format!(
+                r#"{{"id":"{id}","text":"Job {id}","hostedUrl":"https://jobs.lever.co/brightwire/{id}"}}"#
+            )
+        };
+        ok(&format!(
+            "[{}]",
+            ids.iter().map(posting).collect::<Vec<_>>().join(",")
+        ))
+    };
+    let teamtailor = |ids: &[u32]| {
+        let item = |id| {
+            format!(
+                "<item><guid>{id}</guid><title>Job {id}</title><link>https://a.example/{id}</link></item>"
+            )
+        };
+        ok(&format!(
+            "<rss><channel>{}</channel></rss>",
+            ids.iter().map(item).collect::<String>()
+        ))
+    };
+    let smart_path = |offset| {
+        format!(
+            "/api.smartrecruiters.com/v1/companies/northmill/postings?limit=100&offset={offset}"
+        )
+    };
+    let lever_path =
+        |skip| format!("/api.lever.co/v0/postings/brightwire?mode=json&skip={skip}&limit=100");
+    let teamtailor_path =
+        |offset| format!("/fjordclinic.teamtailor.com/jobs.rss?offset={offset}&per_page=100");
+    for (key, host, pages) in [
+        (
+            "smartrecruiters:northmill",
+            "api.smartrecruiters.com",
+            vec![
+                (smart_path(0), smart(&[1, 2], 4)),
+                (smart_path(1), smart(&[3, 4], 3)),
+            ],
+        ),
+        (
+            "lever:brightwire",
+            "api.lever.co",
+            vec![
+                (lever_path(0), lever(&[1, 2])),
+                (lever_path(1), lever(&[3, 4])),
+                (lever_path(2), lever(&[4])),
+            ],
+        ),
+        (
+            "teamtailor:fjordclinic",
+            "fjordclinic.teamtailor.com",
+            vec![
+                (teamtailor_path(0), teamtailor(&[1, 2])),
+                (teamtailor_path(1), teamtailor(&[3, 4])),
+                (teamtailor_path(2), teamtailor(&[4])),
+            ],
+        ),
+    ] {
+        let routes = pages
+            .into_iter()
+            .map(|(path, answer)| (&*path.leak(), vec![answer]));
+        let found = read(key, routes).await;
+        let ids: Vec<&str> = found
+            .postings
+            .iter()
+            .map(|posting| posting.external_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["1", "2", "3", "4"],
+            "{key}: the overlap also finds the job that moved"
+        );
+        assert!(!found.complete, "{key}");
+        assert_eq!(
+            found.problem,
+            Some(SourceError::Shortened {
+                host: host.to_owned()
+            }),
+            "{key}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -415,7 +525,7 @@ async fn pay_is_taken_from_its_own_field() {
             .pay
     }
     let lever = "/api.lever.co/v0/postings/brightwire?mode=json&skip=0&limit=100";
-    let lever_end = "/api.lever.co/v0/postings/brightwire?mode=json&skip=2&limit=100";
+    let lever_end = "/api.lever.co/v0/postings/brightwire?mode=json&skip=1&limit=100";
     let ashby = "/api.ashbyhq.com/posting-api/job-board/tidy%20books?includeCompensation=true";
     let offers = "/canalpress.recruitee.com/api/offers/";
     for (got, want) in [
@@ -512,15 +622,18 @@ async fn a_recruitee_board_that_wants_a_token_says_it_is_no_longer_public() {
 }
 
 const TEAMTAILOR: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=0&per_page=100";
-const TEAMTAILOR_END: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=2&per_page=100";
+const TEAMTAILOR_END: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=1&per_page=100";
 
 #[tokio::test]
 async fn teamtailor() {
-    let empty = ok("<rss><channel><title>Fjord Clinic</title></channel></rss>");
+    let end = ok(
+        "<rss><channel><title>Fjord Clinic</title><item><guid>0c1</guid><title>Night receptionist</title>\
+         <link>https://fjordclinic.teamtailor.com/jobs/1</link></item></channel></rss>",
+    );
     let first = ok(include_str!("../../tests/fixtures/teamtailor.xml"));
     let read = read(
         "teamtailor:fjordclinic",
-        [(TEAMTAILOR, vec![first]), (TEAMTAILOR_END, vec![empty])],
+        [(TEAMTAILOR, vec![first]), (TEAMTAILOR_END, vec![end])],
     )
     .await;
     assert!(read.complete);
@@ -768,7 +881,14 @@ async fn retries_end() {
         .read(&board("greenhouse:maplewood"), None)
         .await;
     let host = "boards-api.greenhouse.io".to_owned();
-    assert_eq!(error, Err(SourceError::Status { host, status: 502 }));
+    assert_eq!(
+        error,
+        Err(SourceError::Status {
+            host,
+            status: 502,
+            retry_after: None
+        })
+    );
     assert_eq!(server.asked().len(), 3);
 }
 
@@ -792,6 +912,45 @@ async fn a_long_retry_after_is_reported_instead_of_waited_for() {
         })
     );
     assert_eq!(server.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn the_wait_a_service_asks_for_is_kept_with_the_error() {
+    const HOURS: fn(u64) -> Option<Duration> = |hours| Some(Duration::from_hours(hours));
+    for (status, headers, wait) in [
+        (429, "Retry-After: 3600\r\n", HOURS(1)),
+        (503, "Retry-After: 7200\r\n", HOURS(2)),
+        (429, "Retry-After: 9999999\r\n", HOURS(24)),
+        (429, "", None),
+        (503, "Retry-After: 0\r\n", None),
+        // Waiting does not open a closed door.
+        (403, "Retry-After: 3600\r\n", None),
+    ] {
+        let server = Server::start([(GREENHOUSE, vec![(status, headers, String::new())])]).await;
+        let error = server
+            .client()
+            .read(&board("greenhouse:maplewood"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.retry_after(), wait, "{status} {headers:?}");
+    }
+    // It is there too when only a later page was refused.
+    let limited = vec![(429, "Retry-After: 3600\r\n", String::new())];
+    let partly = read(
+        "smartrecruiters:northmill",
+        [
+            (SMART_1, vec![fixture!("smartrecruiters-1")]),
+            (SMART_2, limited),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (
+            partly.postings.len(),
+            partly.problem.and_then(|problem| problem.retry_after())
+        ),
+        (2, HOURS(1))
+    );
 }
 
 #[tokio::test]
