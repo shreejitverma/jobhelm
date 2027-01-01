@@ -1672,7 +1672,19 @@ async fn questions_and_their_answers_stay_with_a_cv() {
 #[tokio::test]
 async fn a_word_can_be_called_right_and_wrong_again() {
     let desk = Desk::new();
-    let text = CV.replace("Cared for patients", "Cared for custoemrs");
+    // A CV with very little text is not checked for spelling.
+    let more = "- Helped people in a busy shop, and trained the new staff in it
+"
+    .repeat(12);
+    let bullet = "- Cared for patients on night shifts
+";
+    let text = CV.replace(
+        bullet,
+        &format!(
+            "{bullet}- Served 80 custoemrs a day
+{more}"
+        ),
+    );
     desk.post("/api/cvs", json!({ "text": text })).await;
     let asked = async || {
         let review = desk.post("/api/cv/review", json!({})).await.json();
