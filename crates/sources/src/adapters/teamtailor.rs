@@ -57,7 +57,7 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
         };
         let page = match page {
             Ok(page) => page,
-            Err(error) => return found.stopped(error, &host),
+            Err(error) => return found.stopped(error),
         };
         // Only an empty page proves the end, whatever page size the site allows.
         if page.items.is_empty() {
@@ -94,6 +94,7 @@ fn draft(company: String, item: Item) -> Draft {
         })
         .collect();
     Draft {
+        pay: None,
         external_id: item.guid.unwrap_or_default(),
         company,
         title: item.title.unwrap_or_default(),

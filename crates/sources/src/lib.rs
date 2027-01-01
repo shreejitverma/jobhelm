@@ -34,6 +34,7 @@ mod error;
 mod fold;
 mod level;
 mod net;
+mod pay;
 mod place;
 mod text;
 

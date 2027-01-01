@@ -366,6 +366,7 @@ pub fn posting(id: &str, title: &str) -> Posting {
         level: None,
         posted_on: None,
         description: format!("Work as a {title}."),
+        pay: None,
     }
 }
 

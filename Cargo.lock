@@ -1751,7 +1751,6 @@ dependencies = [
  "icu_normalizer",
  "jiff",
  "jobhelm-core",
- "log",
  "quick-xml",
  "reqwest",
  "serde",

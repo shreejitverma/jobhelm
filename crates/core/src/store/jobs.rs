@@ -80,7 +80,8 @@ pub struct Page<T> {
 }
 
 const COLUMNS: &str = "j.id, j.source, j.external_id, j.company, j.title, j.url, j.location, \
-     j.workplace, j.level, j.posted_on, j.description, j.first_seen, j.closed_at, j.hidden, a.id";
+     j.workplace, j.level, j.posted_on, j.description, j.first_seen, j.closed_at, j.hidden, a.id, \
+     j.pay";
 const TABLES: &str = "jobs j LEFT JOIN applications a ON a.job_id = j.id";
 
 impl Store {
@@ -260,8 +261,8 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
     transaction
         .prepare_cached(
             "INSERT INTO jobs (source, external_id, company, title, url, location, workplace,
-                 level, posted_on, description, search_text, listed_on, first_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 level, posted_on, description, search_text, listed_on, first_seen, pay)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?
         .execute(params![
             posting.source,
@@ -277,6 +278,7 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
             search_text(posting),
             listed_on(posting, now),
             At(now),
+            posting.pay,
         ])?;
     Ok(())
 }
@@ -286,7 +288,7 @@ fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result
         .prepare_cached(
             "UPDATE jobs SET company = ?2, title = ?3, url = ?4, location = ?5, workplace = ?6,
                  level = ?7, posted_on = ?8, description = ?9, search_text = ?10, listed_on = ?11,
-                 closed_at = NULL
+                 closed_at = NULL, pay = ?12
              WHERE id = ?1",
         )?
         .execute(params![
@@ -301,6 +303,7 @@ fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result
             posting.description,
             search_text(posting),
             listed_on(posting, job.first_seen),
+            posting.pay,
         ])?;
     Ok(())
 }
@@ -342,6 +345,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
             level: row.get::<_, Option<Code<_>>>(8)?.map(|code| code.0),
             posted_on: row.get::<_, Option<Day>>(9)?.map(|day| day.0),
             description: row.get(10)?,
+            pay: row.get(15)?,
         },
         first_seen: row.get::<_, At>(11)?.0,
         closed_at: row.get::<_, Option<At>>(12)?.map(|at| at.0),

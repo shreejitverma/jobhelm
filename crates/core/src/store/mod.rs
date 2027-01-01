@@ -54,7 +54,7 @@ pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 
 /// Each step takes the database from one version to the next. Never edit a step
 /// that has been released; add another.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("pay.sql")];
 
 /// How long to wait while another JobHelm is writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);

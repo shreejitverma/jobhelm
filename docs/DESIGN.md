@@ -84,7 +84,7 @@ impl Board {
     pub fn is_feed(&self) -> bool;                // recent jobs only: never complete, and that is not a failure
     pub fn min_interval(&self) -> Duration;       // leave at least this long between reads
 }
-pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool }
+pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool, pub problem: Option<SourceError> } // problem: why some of it is missing; show it, for feeds too
 pub struct Client { .. }                          // Clone, Send, Sync: one for the whole app; polite: per-host concurrency limit, timeouts, retry with backoff on 429 and 5xx, honest User-Agent "JobHelm/<version> (+repo url)", size limits
 impl Client {
     pub fn new() -> Result<Client, SourceError>;

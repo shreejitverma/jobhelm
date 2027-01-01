@@ -341,6 +341,7 @@ export function makeJobs(): Job[] {
       level,
       posted_on: daysAgo === null ? null : addDays(today(), -daysAgo),
       description: daysAgo === null ? "" : ABOUT[kind],
+      pay: null,
     };
   });
 }

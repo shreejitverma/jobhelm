@@ -38,6 +38,10 @@ pub struct BoardRead {
     /// and understood, so a posting that is missing has closed. Always false
     /// for a [feed](Board::is_feed).
     pub complete: bool,
+    /// What went wrong although some postings were read: a later page failed,
+    /// some postings could not be understood, or the list ended too soon. An
+    /// employer's board without a problem is always `complete`.
+    pub problem: Option<SourceError>,
 }
 
 /// Reads job boards: few requests at once, retries that back off, size and
@@ -93,7 +97,7 @@ impl Client {
     ///
     /// `company` replaces the employer's name where a board does not give one,
     /// as Lever and Ashby do not. When a later page fails, the postings read so
-    /// far are returned with `complete: false`; when the first fails, the error is.
+    /// far are returned with the `problem`; when the first fails, the error is.
     pub async fn read(
         &self,
         board: &Board,

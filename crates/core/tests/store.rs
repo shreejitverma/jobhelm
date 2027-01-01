@@ -44,6 +44,7 @@ fn posting(external_id: &str, title: &str) -> Posting {
         level: None,
         posted_on: None,
         description: String::new(),
+        pay: None,
     }
 }
 
@@ -215,6 +216,7 @@ fn a_posting_is_stored_as_published() {
         level: Some(Level::Entry),
         posted_on: Some(day(3)),
         description: "Care for patients.\nNights.".into(),
+        pay: Some("GBP 30,000 to 35,000 a year".into()),
         ..posting("1", "Nurse")
     };
     store
@@ -224,6 +226,22 @@ fn a_posting_is_stored_as_published() {
     assert_eq!(listed.posting, full);
     assert_eq!(store.job(listed.id).unwrap(), Some(listed));
     assert_eq!(store.job(99).unwrap(), None);
+
+    // New pay replaces the old, and pay that is no longer published goes away.
+    for pay in [Some("GBP 31,000 a year".to_owned()), None] {
+        let changed = Posting {
+            pay,
+            ..full.clone()
+        };
+        let outcome = store
+            .record_board(BOARD, std::slice::from_ref(&changed), true, days_ago(0))
+            .unwrap();
+        assert_eq!(outcome.updated, 1);
+        assert_eq!(
+            store.jobs(&JobQuery::default()).unwrap().items[0].posting,
+            changed
+        );
+    }
 }
 
 #[test]

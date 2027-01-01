@@ -161,6 +161,8 @@ struct Draft {
     posted_on: Option<Date>,
     /// Plain text.
     description: String,
+    /// In plain words; see the `pay` module.
+    pay: Option<String>,
 }
 
 /// Gathers the postings of a board across its pages.
@@ -216,6 +218,7 @@ impl Collector<'_> {
             level: level_of(&title),
             posted_on: draft.posted_on,
             description: draft.description,
+            pay: draft.pay,
             title,
             location,
         })
@@ -228,32 +231,40 @@ impl Collector<'_> {
 
     /// Ends the read. `every_page` says whether the whole board was read.
     fn finish(self, every_page: bool, host: &str) -> Result<BoardRead, SourceError> {
-        if self.postings.is_empty() && self.unreadable > 0 {
-            return Err(SourceError::Format {
-                host: host.to_owned(),
-            });
+        let host = host.to_owned();
+        if self.unreadable == 0 {
+            let problem = (!every_page).then_some(SourceError::Shortened { host });
+            return Ok(self.read(problem));
         }
-        if self.unreadable > 0 {
-            log::warn!(
-                "{}: {} postings could not be read",
-                self.board,
-                self.unreadable
-            );
+        if self.postings.is_empty() {
+            return Err(SourceError::Format { host });
         }
-        let complete = every_page && self.unreadable == 0 && !self.board.is_feed();
-        Ok(BoardRead {
-            postings: self.postings,
-            complete,
-        })
+        let count = self.unreadable;
+        Ok(self.read(Some(SourceError::SomeUnreadable { host, count })))
+    }
+
+    /// Ends a read that found nothing where that may be a mistake.
+    fn nothing_listed(self, host: &str) -> BoardRead {
+        self.read(Some(SourceError::NoJobsListed {
+            host: host.to_owned(),
+        }))
     }
 
     /// Keeps what was read when a later page fails, but not when nothing was.
-    fn stopped(self, error: SourceError, host: &str) -> Result<BoardRead, SourceError> {
+    fn stopped(self, error: SourceError) -> Result<BoardRead, SourceError> {
         if self.postings.is_empty() {
-            return Err(error);
+            Err(error)
+        } else {
+            Ok(self.read(Some(error)))
         }
-        log::warn!("{}: only partly read: {error}", self.board);
-        self.finish(false, host)
+    }
+
+    fn read(self, problem: Option<SourceError>) -> BoardRead {
+        BoardRead {
+            postings: self.postings,
+            complete: problem.is_none() && !self.board.is_feed(),
+            problem,
+        }
     }
 }
 
