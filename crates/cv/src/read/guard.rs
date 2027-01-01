@@ -1,4 +1,7 @@
 //! Running a parser so that a panic, a hang, or a flood becomes an error.
+//!
+//! This needs panics to unwind, which is the default. With `panic = "abort"` in a profile, a
+//! broken file would end the whole program.
 
 use super::CvError;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
