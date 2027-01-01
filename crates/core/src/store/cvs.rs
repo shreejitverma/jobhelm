@@ -27,6 +27,19 @@ pub struct CvInfo {
     pub applications: u32,
 }
 
+/// What the user remembered when asked a question about their work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct CvAnswer {
+    /// The question, word for word.
+    pub question: String,
+    /// The user's own notes.
+    pub answer: String,
+    /// When they were last changed.
+    #[ts(type = "string")]
+    pub updated_at: Timestamp,
+}
+
 const COLUMNS: &str = "c.id, c.name, c.file_name, c.is_main, c.updated_at, \
      (SELECT count(*) FROM applications a WHERE a.cv_id = c.id)";
 
@@ -146,6 +159,67 @@ impl Store {
         Ok(info)
     }
 
+    /// The user's notes for a CV, by question.
+    pub fn cv_answers(&self, id: i64) -> Result<Vec<CvAnswer>> {
+        find(&self.connection, id)?;
+        Ok(self
+            .connection
+            .prepare(
+                "SELECT question, answer, updated_at FROM cv_answers
+                 WHERE cv_id = ?1 ORDER BY question",
+            )?
+            .query_map([id], answer_from_row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps a note for a CV; an empty one is removed. `based_on` is when the
+    /// note that was shown had changed, or `None` when there was none.
+    pub fn set_cv_answer(
+        &mut self,
+        id: i64,
+        question: &str,
+        answer: &str,
+        based_on: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Option<CvAnswer>> {
+        let transaction = self.write()?;
+        find(&transaction, id)?;
+        let stored = |transaction: &Transaction<'_>| -> Result<Option<CvAnswer>> {
+            Ok(transaction
+                .query_row(
+                    "SELECT question, answer, updated_at FROM cv_answers
+                     WHERE cv_id = ?1 AND question = ?2",
+                    params![id, question],
+                    answer_from_row,
+                )
+                .optional()?)
+        };
+        let before = stored(&transaction)?;
+        // A note that appeared or went away since counts as a change too.
+        let never = Timestamp::UNIX_EPOCH;
+        check_based_on(
+            before.map_or(never, |before| before.updated_at),
+            based_on.unwrap_or(never),
+        )?;
+        if answer.trim().is_empty() {
+            transaction.execute(
+                "DELETE FROM cv_answers WHERE cv_id = ?1 AND question = ?2",
+                params![id, question],
+            )?;
+        } else {
+            transaction.execute(
+                "INSERT INTO cv_answers (cv_id, question, answer, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (cv_id, question) DO UPDATE SET
+                     answer = excluded.answer, updated_at = excluded.updated_at",
+                params![id, question, answer.trim(), At(now)],
+            )?;
+        }
+        let after = stored(&transaction)?;
+        transaction.commit()?;
+        Ok(after)
+    }
+
     /// Removes a CV. Applications keep its name. When it was the main one, the
     /// one changed last takes its place.
     pub fn delete_cv(&mut self, id: i64) -> Result<()> {
@@ -199,6 +273,14 @@ fn find(connection: &Connection, id: i64) -> Result<CvInfo> {
         )
         .optional()?
         .ok_or(StoreError::NotFound("CV"))
+}
+
+fn answer_from_row(row: &Row<'_>) -> rusqlite::Result<CvAnswer> {
+    Ok(CvAnswer {
+        question: row.get(0)?,
+        answer: row.get(1)?,
+        updated_at: row.get::<_, At>(2)?.0,
+    })
 }
 
 fn info_from_row(row: &Row<'_>) -> rusqlite::Result<CvInfo> {

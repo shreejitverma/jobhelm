@@ -1506,3 +1506,37 @@ fn a_file_from_the_first_version_keeps_everything() {
     let outcome = store.record_board("greenhouse:acme", &listed, true, days_ago(0));
     assert_eq!(outcome.unwrap(), BoardOutcome::default());
 }
+
+#[test]
+fn notes_stay_with_their_cv() {
+    let mut store = Store::in_memory().unwrap();
+    let cv = store.add_cv("Ward", "", &"x", days_ago(9)).unwrap().id;
+    let other = store.add_cv("Clinic", "", &"x", days_ago(9)).unwrap().id;
+    let question = "What got better because of you?";
+    let first = store
+        .set_cv_answer(cv, question, " Fewer falls ", None, days_ago(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.answer, "Fewer falls");
+    assert_eq!(store.cv_answers(cv).unwrap(), vec![first.clone()]);
+    assert_eq!(store.cv_answers(other).unwrap(), vec![]);
+
+    let seen = Some(first.updated_at);
+    store
+        .set_cv_answer(cv, question, "Second", seen, days_ago(4))
+        .unwrap();
+    for stale in [None, seen] {
+        let refused = store.set_cv_answer(cv, question, "Old page", stale, days_ago(3));
+        assert!(matches!(refused, Err(StoreError::Conflict(_))), "{stale:?}");
+    }
+    let gone = store.set_cv_answer(cv, question, " ", Some(days_ago(4)), days_ago(2));
+    assert_eq!(gone.unwrap(), None);
+    store
+        .set_cv_answer(cv, question, "Again", None, days_ago(1))
+        .unwrap();
+    store.delete_cv(cv).unwrap();
+    assert!(matches!(
+        store.cv_answers(cv),
+        Err(StoreError::NotFound("CV"))
+    ));
+}

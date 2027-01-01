@@ -27,6 +27,54 @@ pub struct PastedCv {
     pub text: String,
 }
 
+/// A note to keep with a CV.
+#[derive(Clone, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct CvAnswerChange {
+    /// The question, word for word.
+    pub question: String,
+    /// The note. An empty one is removed.
+    pub answer: String,
+    /// The `updated_at` of the note that was shown, or `null` when there was none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[ts(type = "string | null")]
+    pub based_on: Option<Timestamp>,
+}
+
+/// A word the CV check asked about.
+#[derive(Clone, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct CvWord {
+    /// The word.
+    pub word: String,
+}
+
+/// A word the user said is right, under the word.
+const ACCEPTED: &str = "cv_word:";
+
+/// Words the user said are right, such as names of products.
+pub async fn accepted_words(app: &App) -> Result<Vec<String>, Problem> {
+    let words = app.with_store(|store| store.list::<bool>(ACCEPTED)).await?;
+    Ok(words.into_iter().map(|(word, _)| word).collect())
+}
+
+/// Remembers that a word is right, or with `false` that it is not after all.
+pub async fn accept_word(app: &App, word: &str, right: bool) -> Result<(), Problem> {
+    let word = word.trim().to_lowercase();
+    if word.is_empty() || word.contains(char::is_whitespace) {
+        return Err(Problem::invalid("Choose one word."));
+    }
+    app.with_store(move |store| {
+        let key = format!("{ACCEPTED}{word}");
+        if right {
+            store.put(&key, &true)
+        } else {
+            store.remove(&key)
+        }
+    })
+    .await
+}
+
 /// What a CV is called.
 #[derive(Debug, Clone, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]

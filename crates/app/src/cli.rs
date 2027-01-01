@@ -127,7 +127,7 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
         return Ok(ExitCode::SUCCESS);
     }
     if matches!(cli.command, Some(Command::Licenses)) {
-        print(out, jobhelm_sources::THIRD_PARTY_NOTICES)?;
+        print(out, &crate::licenses())?;
         return Ok(ExitCode::SUCCESS);
     }
     let Parts {

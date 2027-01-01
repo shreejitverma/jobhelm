@@ -15,10 +15,10 @@ use axum::{
 use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use jobhelm_ai::{CvAdvice, SuggestedModel};
 use jobhelm_core::{
-    Application, ApplicationDraft, BackupSummary, CvInfo, Decision, ImportDone, ImportRecord,
-    ImportUndone, JobQuery, Overview, Person, PersonDraft, StageChange, Suggestion,
+    Application, ApplicationDraft, BackupSummary, CvAnswer, CvInfo, Decision, ImportDone,
+    ImportRecord, ImportUndone, JobQuery, Overview, Person, PersonDraft, StageChange, Suggestion,
 };
-use jobhelm_cv::CvReview;
+use jobhelm_cv::{CvQuestionSet, CvReview};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use ts_rs::TS;
@@ -27,7 +27,7 @@ use crate::{
     App, Kind, Problem,
     assistant::{self, AiRequest, AiStatus, AiText, AiUpdate},
     boards::{self, BoardStatus, NewBoard, RefreshStatus, StarterBoard},
-    cv::{self, Arrived, CvName, JobChoice, PastedCv, SavedCv},
+    cv::{self, Arrived, CvAnswerChange, CvName, CvWord, JobChoice, PastedCv, SavedCv},
     data::{self, RestoreDone},
     export,
     import::{self, ImportPreview, ImportRequest},
@@ -96,6 +96,10 @@ pub(super) fn api(app: App) -> Router {
         )
         .route("/cvs/{id}/name", put(rename_cv))
         .route("/cvs/{id}/main", post(set_main_cv))
+        .route("/cvs/{id}/answers", get(cv_answers).put(set_cv_answer))
+        .route("/cv/questions", get(cv_questions))
+        .route("/cv/words", get(accepted_words).post(accept_word))
+        .route("/cv/words/{word}", delete(forget_word))
         .route("/cv/review", post(review_cv))
         .route("/ai", get(ai_status).put(update_ai))
         .route("/ai/models", get(suggested_models))
@@ -509,8 +513,8 @@ async fn restore(State(app): State<App>, body: Backup) -> Answer<RestoreDone> {
     Ok(Json(data::restore(&app, body.into_data_stream()).await?))
 }
 
-async fn licenses() -> &'static str {
-    jobhelm_sources::THIRD_PARTY_NOTICES
+async fn licenses() -> String {
+    crate::licenses()
 }
 
 // Mail
@@ -602,6 +606,47 @@ async fn set_main_cv(State(app): State<App>, Part(id): Part<i64>) -> Answer<CvIn
 
 async fn delete_cv(State(app): State<App>, Part(id): Part<i64>) -> Done {
     app.with_store(move |store| store.delete_cv(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cv_answers(State(app): State<App>, Part(id): Part<i64>) -> Answer<Vec<CvAnswer>> {
+    Ok(Json(
+        app.with_store(move |store| store.cv_answers(id)).await?,
+    ))
+}
+
+async fn set_cv_answer(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Body(change): Body<CvAnswerChange>,
+) -> Answer<Option<CvAnswer>> {
+    let CvAnswerChange {
+        question,
+        answer,
+        based_on,
+    } = change;
+    let kept = app.with_store(move |store| {
+        store.set_cv_answer(id, &question, &answer, based_on, Timestamp::now())
+    });
+    Ok(Json(kept.await?))
+}
+
+/// Questions that help people remember what they achieved.
+async fn cv_questions() -> Json<&'static [CvQuestionSet]> {
+    Json(jobhelm_cv::questions())
+}
+
+async fn accepted_words(State(app): State<App>) -> Answer<Vec<String>> {
+    Ok(Json(cv::accepted_words(&app).await?))
+}
+
+async fn accept_word(State(app): State<App>, Body(CvWord { word }): Body<CvWord>) -> Done {
+    cv::accept_word(&app, &word, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn forget_word(State(app): State<App>, Part(word): Part<String>) -> Done {
+    cv::accept_word(&app, &word, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

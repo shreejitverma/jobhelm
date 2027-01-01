@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub use cvs::CvInfo;
+pub use cvs::{CvAnswer, CvInfo};
 pub use imports::{ImportDone, ImportRecord, ImportUndone};
 pub use jobs::{BoardOutcome, JobQuery, Page};
 pub use overview::{

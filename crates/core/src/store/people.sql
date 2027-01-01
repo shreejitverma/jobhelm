@@ -23,6 +23,16 @@ SELECT
 FROM settings WHERE key = 'cv' AND json_valid(value) AND json_type(value) = 'object';
 DELETE FROM settings WHERE key = 'cv';
 
+-- What the user remembered when a question was put to them. Private notes: a
+-- CV never changes because of them.
+CREATE TABLE cv_answers (
+    cv_id      INTEGER NOT NULL REFERENCES cvs (id) ON DELETE CASCADE,
+    question   TEXT    NOT NULL,
+    answer     TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (cv_id, question)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE imports (
     id        INTEGER PRIMARY KEY,
     file_name TEXT    NOT NULL,

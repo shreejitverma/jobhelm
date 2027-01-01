@@ -10,7 +10,7 @@ mod store;
 
 pub use model::*;
 pub use store::{
-    BackupSummary, BoardOutcome, CvInfo, Decision, FollowUp, ImportDone, ImportRecord,
+    BackupSummary, BoardOutcome, CvAnswer, CvInfo, Decision, FollowUp, ImportDone, ImportRecord,
     ImportUndone, JobQuery, Overview, Page, Person, PersonDraft, PersonLink, Rates, Restored,
     SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication, Store, StoreError,
     WeekCount,

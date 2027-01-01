@@ -1641,5 +1641,44 @@ async fn a_backup_can_be_downloaded_looked_into_and_restored() {
 #[tokio::test]
 async fn the_licenses_are_shown() {
     let text = Desk::new().get("/api/licenses").await.text();
-    assert!(text.contains("CC BY 4.0") && text.contains("GeoNames"));
+    for notice in ["CC BY 4.0", "GeoNames", "## Word list"] {
+        assert!(text.contains(notice), "{notice}");
+    }
+}
+
+#[tokio::test]
+async fn questions_and_their_answers_stay_with_a_cv() {
+    let desk = Desk::new();
+    let sets = desk.get("/api/cv/questions").await.json();
+    let question = sets[0]["questions"][0]["ask"].clone();
+    let cv = desk.post("/api/cvs", json!({ "text": CV })).await.json();
+    let path = format!("/api/cvs/{}/answers", cv["id"]);
+    let mut change = json!({ "question": question, "answer": "Fewer falls", "based_on": null });
+    let kept = desk.put(&path, change.clone()).await.json();
+    assert_eq!(desk.get(&path).await.json(), json!([kept]));
+    assert_eq!(
+        desk.put(&path, change.clone()).await.status,
+        StatusCode::CONFLICT
+    );
+    change.as_object_mut().unwrap().remove("based_on");
+    assert_eq!(
+        desk.put(&path, change).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let after = desk.get(&format!("/api/cvs/{}", cv["id"])).await.json();
+    assert_eq!(after, cv, "nothing is added to the CV");
+}
+
+#[tokio::test]
+async fn a_word_can_be_called_right_and_wrong_again() {
+    let desk = Desk::new();
+    let accepted = desk.post("/api/cv/words", json!({ "word": "Acmeo" })).await;
+    assert_eq!(accepted.status, StatusCode::NO_CONTENT);
+    assert_eq!(desk.get("/api/cv/words").await.json(), json!(["acmeo"]));
+    let two = desk
+        .post("/api/cv/words", json!({ "word": "two words" }))
+        .await;
+    assert_eq!(two.status, StatusCode::BAD_REQUEST);
+    desk.delete("/api/cv/words/acmeo").await;
+    assert_eq!(desk.get("/api/cv/words").await.json(), json!([]));
 }
