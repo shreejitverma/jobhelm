@@ -27,9 +27,7 @@ struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct AiStatus {
-    /// True when AI help can be used.
-    pub connected: bool,
-    /// The kind of provider.
+    /// The kind of provider, or `null` when none is connected.
     pub provider: Option<AiProvider>,
     /// The model's name.
     pub model: Option<String>,
@@ -94,7 +92,6 @@ pub async fn status(app: &App) -> Result<AiStatus, Problem> {
     let settings = app.with_store(|store| store.get::<Settings>(AI)).await?;
     Ok(
         settings.map_or_else(AiStatus::default, |settings| AiStatus {
-            connected: true,
             provider: Some(settings.provider),
             model: Some(settings.model),
             base_url: settings.base_url,

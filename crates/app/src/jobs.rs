@@ -8,7 +8,7 @@ use jobhelm_sources::{Match, Place, SourceError, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, boards, live::sentence};
+use crate::{App, Kind, Problem, boards, live::sentence, state::short_code};
 
 /// The source of jobs the user added as text.
 pub const ADDED: &str = "added";
@@ -186,14 +186,16 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
     let pause = rules
         .and_then(|rules| SignedDuration::try_from(rules.min_interval).ok())
         .map_or(ASK_AGAIN, |interval| interval.min(ASK_AGAIN));
-    let claimed = app
-        .with_store(move |store| store.claim_description(id, pause, now))
-        .await?;
+    let claimed = !boards::is_waiting(app, &posting.source).await?
+        && app
+            .with_store(move |store| store.claim_description(id, pause, now))
+            .await?;
     if !claimed {
         let missing = posting.description.is_empty();
         return Ok(ListedJob {
             description_error: missing.then(|| {
-                "JobHelm asked for this text a moment ago. Try again in a minute.".to_owned()
+                "JobHelm may not ask for this text again so soon. Try again a little later."
+                    .to_owned()
             }),
             ..listed(app, job)
         });
@@ -222,10 +224,13 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
                 ..listed(app, job)
             }
         }
-        Err(error) => ListedJob {
-            description_error: Some(said(&error)),
-            ..listed(app, job)
-        },
+        Err(error) => {
+            boards::keep_wait(app, &job.posting.source, &error).await?;
+            ListedJob {
+                description_error: Some(said(&error)),
+                ..listed(app, job)
+            }
+        }
     })
 }
 
@@ -353,16 +358,10 @@ fn is_web_link(url: &str) -> bool {
         && !url.contains(char::is_whitespace)
 }
 
-/// A short name for a text that is the same in every version (64-bit FNV-1a,
-/// with the length).
+/// A name for a job that has no link.
 fn fingerprint(parts: &[&str]) -> String {
     let joined = parts.join("\n");
-    let hash = joined
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    format!("text:{hash:016x}:{}", joined.len())
+    format!("text:{}:{}", short_code(&joined), joined.len())
 }
 
 fn listed(app: &App, job: Job) -> ListedJob {

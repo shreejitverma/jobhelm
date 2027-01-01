@@ -1,13 +1,14 @@
 //! People the user knows, and who could help with which application.
 
 use jiff::{Timestamp, ToSpan, civil::Date};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
     Result, Store, StoreError, applications, check_based_on,
     sql::{At, Code, Day},
+    write::Write,
 };
 use crate::{Stage, matching::company_key};
 
@@ -257,7 +258,7 @@ impl Store {
     }
 }
 
-fn link(transaction: &Transaction<'_>, person_id: i64, application_id: i64) -> Result<()> {
+fn link(transaction: &Write<'_>, person_id: i64, application_id: i64) -> Result<()> {
     find(transaction, person_id)?;
     applications::find(transaction, application_id)?;
     transaction.execute(

@@ -95,6 +95,7 @@ fn list<T: DeserializeOwned>(&self, prefix: &str) -> Result<Vec<(String, T)>>; /
 fn job_by_url(&self, url: &str) -> Result<Option<Job>>; // the exact link, or the only job it leads to when it has extra parts
 fn open_jobs(&self) -> Result<HashMap<String, u32>>;     // by board key
 fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
+fn at_once<T, E>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E>; // several changes as one transaction
 fn inspect_backup(file: &Path, scratch: &Path) -> Result<BackupSummary>; // changes nothing
 fn restore(&mut self, file: &Path, folder: &Path, now: Timestamp) -> Result<Restored>;
 fn tidy_up(&mut self) -> Result<()>;                     // one file, before the program ends
@@ -264,6 +265,7 @@ The rule against proxies covers job boards (`crates/sources`), where a proxy wou
 Commands: `refresh`, `mail sync`, `cv check FILE [--job URL_OR_FILE]`, `list`, `export`, `backup FILE`, `restore FILE`, `shortcut [--remove]`, `where`, `licenses`.
 Options: `--data-dir FOLDER` (or `JOBHELM_DATA_DIR`), `--port`, `--no-open`.
 If JobHelm already has the port, a second start only opens the browser.
+That is so only for the same data folder; with another one it stops, and says to use `--port`.
 
 `shortcut` adds JobHelm to the user's apps: `~/Applications/JobHelm.app` on macOS, a `.desktop` file on Linux, a Start menu link on Windows.
 It holds the path of the program, so running it again after a move repairs it, and it never touches an app that is not JobHelm's.
@@ -290,6 +292,7 @@ A folder that is moved needs its passwords again.
 
 Job boards, mail, and AI sit behind the `Services` trait in `crates/app/src/services.rs`, and `live.rs` is the only file that calls them.
 A board is read again only after `Board::min_interval`, or 15 minutes after a read that failed, whatever asks for it.
+When the service says how long to stay away, for at most 24 hours, the longer pause counts.
 The start of a read is saved first, so a second click or a second copy of JobHelm leaves the board alone.
 This includes reading a board for one pasted link, and an employer that turned out to be gone.
 A single description is fetched when the job is opened, again when it is a week old, and at most once a minute.
@@ -306,8 +309,8 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 
 | Route | Body or query | Returns |
 |---|---|---|
-| `GET /health` | | `{ app: "jobhelm", version }` |
-| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
+| `GET /health` | | `{ app: "jobhelm", version, data }`; `data` is a short code for the data folder |
+| `GET /jobs` | `JobQuery` fields; lists joined with commas; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
 | `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new? }` | `AddedJob`; 422 when JobHelm needs the text |
 | `DELETE /jobs/{id}` | `based_on`, its `described_at` | 204; only for jobs the user added |
 | `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |

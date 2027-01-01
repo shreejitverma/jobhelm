@@ -11,7 +11,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use jiff::tz::TimeZone;
+use jiff::{Timestamp, tz::TimeZone};
 use jobhelm_core::Store;
 use jobhelm_cv::{CvReview, CvText};
 use tokio::net::TcpListener;
@@ -24,7 +24,7 @@ use crate::{
     server::{self, AssetSource},
     services::Services,
     shortcut::{self, Target},
-    state::blocking,
+    state::{blocking, folder_code},
 };
 
 const DATABASE: &str = "jobhelm.db";
@@ -189,11 +189,8 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(error) => {
-            let url = running_copy(address, &error).await?;
+            let url = running_copy(address, folder, &error).await?;
             print(out, &format!("JobHelm is already running at {url}\n"))?;
-            if cli.data_dir.is_some() {
-                print(out, "It may be using a different data folder.\n")?;
-            }
             return show(out, &url, cli.no_open, parts.open_browser);
         }
     };
@@ -348,25 +345,38 @@ fn show(
 
 /// The address of the JobHelm that already has this port. Any other reason for
 /// not getting the port is a problem.
-async fn running_copy(address: SocketAddr, error: &io::Error) -> Result<String, Problem> {
+async fn running_copy(
+    address: SocketAddr,
+    folder: &Path,
+    error: &io::Error,
+) -> Result<String, Problem> {
     if error.kind() != io::ErrorKind::AddrInUse {
         return Err(internal("JobHelm could not start", error));
     }
-    if blocking(move || is_jobhelm(address).unwrap_or(false)).await? {
-        return Ok(format!("http://{address}"));
-    }
+    let code = folder_code(folder);
+    let neighbour = blocking(move || ask_who(address, &code)).await?;
     let port = address.port();
-    let other = port.checked_add(1).unwrap_or(4627);
+    let other = port.checked_add(1).unwrap_or(DEFAULT_PORT);
+    let who = match neighbour.unwrap_or(Neighbour::Stranger) {
+        Neighbour::SameData => return Ok(format!("http://{address}")),
+        Neighbour::OtherData => "JobHelm is already running with another data folder, on",
+        Neighbour::Stranger => "Another program is using",
+    };
     Err(Problem::new(
         Kind::Conflict,
-        format!(
-            "Another program is using port {port}. Close it, or start JobHelm with --port {other}."
-        ),
+        format!("{who} port {port}. Close it, or start JobHelm with --port {other}."),
     ))
 }
 
+/// Who has the port.
+enum Neighbour {
+    SameData,
+    OtherData,
+    Stranger,
+}
+
 /// Asks whoever has the port what it is.
-fn is_jobhelm(address: SocketAddr) -> io::Result<bool> {
+fn ask_who(address: SocketAddr, folder_code: &str) -> io::Result<Neighbour> {
     const PATIENCE: Duration = Duration::from_secs(2);
     const ENOUGH: u64 = 8 * 1024;
     let mut stream = TcpStream::connect_timeout(&address, PATIENCE)?;
@@ -378,7 +388,12 @@ fn is_jobhelm(address: SocketAddr) -> io::Result<bool> {
     let mut answer = Vec::new();
     stream.take(ENOUGH).read_to_end(&mut answer)?;
     let answer = String::from_utf8_lossy(&answer);
-    Ok(answer.starts_with("HTTP/1.1 200") && answer.contains(r#""app":"jobhelm""#))
+    let is_jobhelm = answer.starts_with("HTTP/1.1 200") && answer.contains(r#""app":"jobhelm""#);
+    Ok(match (is_jobhelm, answer.contains(folder_code)) {
+        (true, true) => Neighbour::SameData,
+        (true, false) => Neighbour::OtherData,
+        (false, _) => Neighbour::Stranger,
+    })
 }
 
 // Commands
@@ -401,9 +416,15 @@ async fn refresh(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
     }
     if status.skipped > 0 {
         let skipped = count(status.skipped, "board was", "boards were");
+        let boards = boards::list(app).await?;
+        let next = boards.iter().filter_map(|board| board.next_read).min();
+        let again = next.map_or_else(
+            || "They can be read again now.".to_owned(),
+            |next| format!("The next one can be read on {}.", moment(next)),
+        );
         print(
             out,
-            &format!("{skipped} read a short while ago. Try again in an hour or so.\n"),
+            &format!("{skipped} left alone, because of a read a short while ago. {again}\n"),
         )?;
     }
     for failure in &status.failures {
@@ -507,14 +528,13 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
     let key = app.services().board_key(job).ok_or_else(missing)?;
     let read = boards::read_for_job(app, key).await?;
     if let Some(next_read) = read.too_soon_until {
-        let next_read = next_read.to_zoned_datetime(TimeZone::system());
         return Err(Problem::new(
             Kind::Conflict,
             format!(
                 "JobHelm asked this board for its jobs a short while ago, and does not have that \
                  one. The board can be read again on {}. To go on now, save the job's description \
                  to a text file, and use that file instead of the link.",
-                next_read.strftime("%-d %B at %H:%M")
+                moment(next_read)
             ),
         ));
     }
@@ -597,6 +617,13 @@ fn write(out: &mut dyn Write, bytes: &[u8]) -> Result<(), Problem> {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result.map_err(|error| internal("JobHelm could not write its answer", &error)),
     }
+}
+
+/// A moment as the user would say it, such as "1 January at 14:30".
+fn moment(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%-d %B at %H:%M")
+        .to_string()
 }
 
 fn count(number: u32, one: &str, many: &str) -> String {

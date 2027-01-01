@@ -392,22 +392,57 @@ fn neighbour(answer: &'static str) -> u16 {
     port
 }
 
-#[tokio::test]
-async fn a_second_copy_opens_the_first() {
+/// Sends one request to a running copy, once it answers.
+async fn ask(port: u16, method: &str, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-JobHelm: 1\r\n\
+         Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    loop {
+        let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        };
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        return answer;
+    }
+}
+
+fn free_port() -> u16 {
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    free.local_addr().unwrap().port()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_start_opens_the_first_copy_only_for_the_same_data() {
     static OPENED: AtomicUsize = AtomicUsize::new(0);
-    let port = neighbour("HTTP/1.1 200 OK\r\n\r\n{\"app\":\"jobhelm\",\"version\":\"0\"}");
-    let home = Home::new();
-    let (out, good) = home
-        .run_with(&["--port", &port.to_string()], |url| {
+    let (home, other) = (Home::new(), Home::new());
+    let port = free_port();
+    let number = port.to_string();
+    let arguments = ["--port", number.as_str()];
+    let first = ["--port", number.as_str(), "--no-open"];
+    let later = async {
+        ask(port, "GET", "/api/health").await;
+        let second = home.run_with(&arguments, |url| {
             assert!(url.starts_with("http://127.0.0.1:"));
             OPENED.fetch_add(1, Ordering::SeqCst);
             Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(good && out.contains("already running"));
+        });
+        let (out, good) = second.await.unwrap();
+        assert!(good && out.contains("already running"));
+        let problem = other.run(&arguments).await.unwrap_err();
+        assert_eq!(problem.kind, Kind::Conflict);
+        assert!(problem.message.contains("another data folder"), "{problem}");
+        assert!(problem.message.contains("--port"), "{problem}");
+        ask(port, "POST", "/api/quit").await;
+    };
+    let (ended, ()) = tokio::join!(home.run(&first), later);
+    assert!(ended.unwrap().1);
     assert_eq!(OPENED.load(Ordering::SeqCst), 1);
-    assert!(!home.data().exists(), "nothing was opened");
+    assert!(!other.data().exists(), "nothing was opened");
 }
 
 #[tokio::test]
@@ -423,33 +458,30 @@ async fn another_program_on_the_port_is_named_as_the_problem() {
 
 #[tokio::test]
 async fn it_stops_cleanly_when_the_user_quits() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
     let home = Home::new();
-    let quit = async {
-        let request = format!(
-            "POST /api/quit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-JobHelm: 1\r\n\
-             Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-        );
-        loop {
-            let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                continue;
-            };
-            stream.write_all(request.as_bytes()).await.unwrap();
-            let mut answer = String::new();
-            stream.read_to_string(&mut answer).await.unwrap();
-            return answer;
-        }
-    };
-    let port = port.to_string();
-    let arguments = ["--port", port.as_str(), "--no-open"];
-    let (ended, answer) = tokio::join!(home.run(&arguments), quit);
+    let port = free_port();
+    let number = port.to_string();
+    let arguments = ["--port", number.as_str(), "--no-open"];
+    let (ended, answer) = tokio::join!(home.run(&arguments), ask(port, "POST", "/api/quit"));
     assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
     assert!(ended.unwrap().1);
     // Everything is in the one file.
     let left = home.data().join("jobhelm.db-wal");
     assert_eq!(std::fs::metadata(left).map_or(0, |file| file.len()), 0);
+}
+
+#[tokio::test]
+async fn refresh_says_when_a_board_can_be_read_again() {
+    let home = Home::new();
+    *home.services.min_interval.lock().unwrap() = Duration::from_hours(6);
+    home.services.boards.lock().unwrap().insert(
+        "greenhouse:acme".into(),
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    let watched = json!({ "company": "Acme" });
+    home.store().put("board:greenhouse:acme", &watched).unwrap();
+    home.run(&["refresh"]).await.unwrap();
+    let (out, _) = home.run(&["refresh"]).await.unwrap();
+    assert!(out.starts_with("1 board was left alone"), "{out}");
+    assert!(out.contains("The next one can be read on "), "{out}");
 }

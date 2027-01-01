@@ -1,11 +1,11 @@
 //! Saved CVs. One of them is the main one.
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
-use super::{Result, Store, StoreError, check_based_on, sql::At};
+use super::{Result, Store, StoreError, check_based_on, sql::At, write::Write};
 
 /// A saved CV, without what it says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -189,7 +189,7 @@ impl Store {
     ) -> Result<Option<CvAnswer>> {
         let transaction = self.write()?;
         find(&transaction, id)?;
-        let stored = |transaction: &Transaction<'_>| -> Result<Option<CvAnswer>> {
+        let stored = |transaction: &Write<'_>| -> Result<Option<CvAnswer>> {
             Ok(transaction
                 .query_row(
                     "SELECT question, answer, updated_at FROM cv_answers
@@ -254,7 +254,7 @@ fn checked_name(name: &str) -> Result<String> {
 }
 
 /// The name, or the first of "name 2", "name 3" that no CV has.
-fn free_name(transaction: &Transaction<'_>, name: &str) -> Result<String> {
+fn free_name(transaction: &Write<'_>, name: &str) -> Result<String> {
     let mut taken = transaction.prepare("SELECT EXISTS (SELECT 1 FROM cvs WHERE name = ?1)")?;
     let mut candidate = name.to_owned();
     let mut number = 2;

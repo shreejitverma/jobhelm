@@ -12,7 +12,6 @@ const words = (title: string) =>
 
 const connectAi = (server: ReturnType<typeof useServer>) => {
   server.ai = {
-    connected: true,
     provider: "anthropic",
     model: "claude-opus-5-6",
     base_url: null,

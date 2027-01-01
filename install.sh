@@ -41,11 +41,15 @@ fi
 [ -n "$want" ] && [ "$want" = "$got" ] || fail "the downloaded file is not the one that was published."
 
 tar -xzf "$work/$file" -C "$work" jobhelm || fail "the download could not be unpacked."
+# It can be built for a newer system than this one. Find out before anything is replaced.
+"$work/jobhelm" --version >/dev/null 2>&1 || fail "the program does not start on this computer. See Build it yourself in the README."
 mkdir -p "$bin"
 mv -f "$work/jobhelm" "$bin/jobhelm"
 chmod 755 "$bin/jobhelm"
 
 echo "JobHelm is installed."
+# This is a help and not needed: there may be no desktop here.
+"$bin/jobhelm" shortcut 2>/dev/null || true
 case ":$PATH:" in
   *":$bin:"*) echo "Start it by typing: jobhelm" ;;
   *) echo "Start it by typing: $bin/jobhelm" ;;

@@ -6,11 +6,7 @@ import type { AiProvider } from "./AiProvider";
  */
 export type AiStatus = { 
 /**
- * True when AI help can be used.
- */
-connected: boolean, 
-/**
- * The kind of provider.
+ * The kind of provider, or `null` when none is connected.
  */
 provider: AiProvider | null, 
 /**

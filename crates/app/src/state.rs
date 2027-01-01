@@ -136,6 +136,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A short code for a text, the same in every version (64-bit FNV-1a). It tells
+/// texts apart, and hides nothing.
+pub(crate) fn short_code(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// A short code for a folder, whichever way its path is written.
+pub(crate) fn folder_code(folder: &Path) -> String {
+    let full = std::fs::canonicalize(folder).or_else(|_| std::path::absolute(folder));
+    short_code(&full.as_deref().unwrap_or(folder).to_string_lossy())
+}
+
 /// Runs a change of several steps to its end. The server drops a request when
 /// the browser hangs up, as on a reload, and the change must not stop halfway.
 pub(crate) async fn to_the_end<T: Send + 'static>(

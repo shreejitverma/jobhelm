@@ -1372,13 +1372,15 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
 fn a_job_added_from_an_unwatched_board_stays_open() {
     let mut store = Store::in_memory().unwrap();
     let all = [posting("1", "Nurse"), posting("2", "Cook")];
-    store.record_unwatched(BOARD, &all, days_ago(3)).unwrap();
+    store
+        .record_unwatched(BOARD, &all, true, None, days_ago(3))
+        .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
     store.add_job(&all[0], false, days_ago(3)).unwrap();
 
     // Read again for another job, after the first one was taken down.
     store
-        .record_unwatched(BOARD, &all[1..], days_ago(1))
+        .record_unwatched(BOARD, &all[1..], true, Some(days_ago(3)), days_ago(1))
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
     store.reopen_board(BOARD, days_ago(1)).unwrap();
@@ -1825,4 +1827,68 @@ fn notes_stay_with_their_cv() {
         store.cv_answers(cv),
         Err(StoreError::NotFound("CV"))
     ));
+}
+
+#[test]
+fn several_changes_at_once_all_happen_or_none_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("jobhelm.db");
+    let mut store = Store::open(&path).unwrap();
+    let acme = draft("Acme", "Nurse", Stage::Saved);
+    let add = |store: &mut Store| store.add_application(&acme, days_ago(1)).map(drop);
+
+    let failed: Result<(), StoreError> = store.at_once(|store| {
+        store.put("a", &1)?;
+        add(store)?;
+        Err(StoreError::NotFound("job"))
+    });
+    assert!(failed.is_err());
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.at_once(|store| -> Result<(), StoreError> {
+            add(store)?;
+            panic!("halfway");
+        })
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(store.get::<i32>("a").unwrap(), None);
+    assert_eq!(store.applications().unwrap(), vec![]);
+
+    // A part that fails takes back only itself, when the whole goes on.
+    let done: Result<(), StoreError> = store.at_once(|store| {
+        add(store)?;
+        let part: Result<(), StoreError> = store.at_once(|store| {
+            store.put("a", &1)?;
+            Err(StoreError::NotFound("job"))
+        });
+        assert!(part.is_err());
+        store.put("b", &2)
+    });
+    done.unwrap();
+    let other = Store::open(&path).unwrap();
+    assert_eq!(other.applications().unwrap().len(), 1);
+    assert_eq!(other.get::<i32>("a").unwrap(), None);
+    assert_eq!(other.get::<i32>("b").unwrap(), Some(2));
+}
+
+#[test]
+fn two_copies_of_the_program_do_not_overwrite_each_other() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("jobhelm.db");
+    Store::open(&path).unwrap().put("count", &0).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let mut store = Store::open(&path).unwrap();
+                for _ in 0..50 {
+                    let counted: Result<(), StoreError> = store.at_once(|store| {
+                        let count: i32 = store.get("count")?.unwrap();
+                        store.put("count", &(count + 1))
+                    });
+                    counted.unwrap();
+                }
+            });
+        }
+    });
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.get::<i32>("count").unwrap(), Some(100));
 }

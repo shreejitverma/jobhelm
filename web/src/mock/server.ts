@@ -158,7 +158,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
 
   const server: MockServer = {
     state,
-    ai: { connected: false, provider: null, model: null, base_url: null, has_key: false },
+    ai: { provider: null, model: null, base_url: null, has_key: false },
     requests: [],
     failNext: (path, status, body) => failures.set(path, { status, body }),
     handle: async (url, init) => {
@@ -690,7 +690,6 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         const same = server.ai.provider === draft.provider && server.ai.base_url === base;
         const hasKey = draft.provider !== null && (draft.key ? true : same && server.ai.has_key);
         server.ai = {
-          connected: draft.provider !== null,
           provider: draft.provider,
           model: draft.model ?? null,
           base_url: base,
@@ -701,7 +700,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "POST /ai/improve-cv":
       case "POST /ai/cover-letter":
       case "POST /ai/answer":
-        if (!server.ai.connected) throw new Refusal("Set up AI in Settings first.");
+        if (server.ai.provider === null) throw new Refusal("Set up AI in Settings first.");
         if (first === "improve-cv") return reply(ADVICE);
         return reply(
           first === "cover-letter"

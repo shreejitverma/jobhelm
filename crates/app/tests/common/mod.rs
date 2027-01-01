@@ -129,6 +129,10 @@ impl Services for FakeServices {
         link.strip_prefix("https://boards.example/")
             .map(|rest| format!("greenhouse:{}", rest.split(['/', '?']).next().unwrap()))
             .or_else(|| {
+                link.starts_with("https://remotive.com/")
+                    .then(|| "remotive".to_owned())
+            })
+            .or_else(|| {
                 let is_key = link.starts_with("greenhouse:") || link == "remotive";
                 is_key.then(|| link.to_owned())
             })

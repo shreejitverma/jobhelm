@@ -1,11 +1,12 @@
 //! Applications and the history of their stages.
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{
     Result, Store, StoreError,
     sql::{At, Code, Day},
+    write::Write,
 };
 use crate::{Application, ApplicationDraft, ApplicationUpdate, Stage, StageChange};
 
@@ -102,7 +103,7 @@ impl Store {
 
 /// Adds an application and the first entry of its history.
 pub(super) fn insert(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     draft: &ApplicationDraft,
     import_id: Option<i64>,
     now: Timestamp,
@@ -136,7 +137,7 @@ pub(super) fn insert(
     Ok(id)
 }
 
-fn check_cv(transaction: &Transaction<'_>, cv_id: Option<i64>) -> Result<()> {
+fn check_cv(transaction: &Write<'_>, cv_id: Option<i64>) -> Result<()> {
     let Some(cv_id) = cv_id else {
         return Ok(());
     };
@@ -190,11 +191,7 @@ pub(super) fn checked(draft: &ApplicationDraft) -> Result<ApplicationDraft> {
 }
 
 /// A posting must exist, and can have one application only.
-fn check_job(
-    transaction: &Transaction<'_>,
-    job_id: Option<i64>,
-    application: Option<i64>,
-) -> Result<()> {
+fn check_job(transaction: &Write<'_>, job_id: Option<i64>, application: Option<i64>) -> Result<()> {
     let Some(job_id) = job_id else {
         return Ok(());
     };
@@ -235,7 +232,7 @@ pub(super) fn find(connection: &Connection, id: i64) -> Result<Application> {
 }
 
 pub(super) fn save(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     id: i64,
     draft: &ApplicationDraft,
     now: Timestamp,
@@ -271,7 +268,7 @@ pub(super) fn save(
 }
 
 pub(super) fn record_change(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     application_id: i64,
     from: Option<Stage>,
     to: Stage,
@@ -289,7 +286,7 @@ pub(super) fn record_change(
 /// Removes the change that led from `back_to` to `undone`, as long as it is the
 /// newest one.
 fn take_back_change(
-    transaction: &Transaction<'_>,
+    transaction: &Write<'_>,
     application_id: i64,
     undone: Stage,
     back_to: Stage,

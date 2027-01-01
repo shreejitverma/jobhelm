@@ -26,6 +26,8 @@ const LOG: &str = "board_read:";
 
 /// How long to leave a board alone after a read that failed.
 const RETRY_AFTER: Duration = Duration::from_mins(15);
+/// The longest a service can ask JobHelm to stay away.
+const LONGEST_WAIT: Duration = Duration::from_hours(24);
 /// A feed only lists recent jobs. One that no read has listed for this long is
 /// taken to be closed.
 const FEED_JOB_LIFE: Duration = Duration::from_hours(30 * 24);
@@ -57,6 +59,9 @@ struct Log {
     /// Something to ask the user about, which is not a failure.
     #[serde(default)]
     question: Option<String>,
+    /// The service asked not to be read before this.
+    #[serde(default)]
+    wait_until: Option<Timestamp>,
     /// The last read found no such board.
     #[serde(default)]
     is_gone: bool,
@@ -74,7 +79,22 @@ impl Log {
         let after_try = tried
             .filter(|tried| read.is_none_or(|read| *tried > read))
             .and_then(|at| at.checked_add(interval.min(RETRY_AFTER)).ok());
-        after_read.max(after_try).filter(|next| *next > now)
+        // Further away than any service may ask for means the clock was wrong.
+        let asked = self.wait_until.filter(|until| {
+            now.checked_add(LONGEST_WAIT)
+                .is_ok_and(|last| *until <= last)
+        });
+        after_read
+            .max(after_try)
+            .max(asked)
+            .filter(|next| *next > now)
+    }
+
+    /// Keeps to what the service asked for when it refused, or forgets it.
+    fn wait_for(&mut self, refusal: Option<&SourceError>, now: Timestamp) {
+        self.wait_until = refusal
+            .and_then(SourceError::retry_after)
+            .and_then(|wait| now.checked_add(wait.min(LONGEST_WAIT)).ok());
     }
 }
 
@@ -191,19 +211,21 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
     let saved_key = key.clone();
     let statuses_before = app
         .with_store(move |store| {
-            let setting = format!("{WATCHED}{saved_key}");
-            let before: Option<Watched> = store.get(&setting)?;
-            let company = company.or(before.clone().and_then(|before| before.company));
-            store.put(&setting, &Watched { company })?;
-            // It may have been removed so recently that it cannot be read yet.
-            let log_key = format!("{LOG}{saved_key}");
-            if let Some(mut log) = store.get::<Log>(&log_key)?
-                && let Some(removed_at) = log.removed_at.take()
-            {
-                store.reopen_board(&saved_key, removed_at)?;
-                store.put(&log_key, &log)?;
-            }
-            Ok(before)
+            store.at_once(|store| {
+                let setting = format!("{WATCHED}{saved_key}");
+                let before: Option<Watched> = store.get(&setting)?;
+                let company = company.or(before.clone().and_then(|before| before.company));
+                store.put(&setting, &Watched { company })?;
+                // It may have been removed so recently that it cannot be read yet.
+                let log_key = format!("{LOG}{saved_key}");
+                if let Some(mut log) = store.get::<Log>(&log_key)?
+                    && let Some(removed_at) = log.removed_at.take()
+                {
+                    store.reopen_board(&saved_key, removed_at)?;
+                    store.put(&log_key, &log)?;
+                }
+                Ok(before)
+            })
         })
         .await?;
     // A failed read is kept with the board and shown with it. Only a board that
@@ -287,18 +309,20 @@ fn starter(entry: &CatalogEntry) -> StarterBoard {
 /// Stops watching a board. Its jobs count as closed; applications stay.
 pub async fn remove(app: &App, key: String) -> Result<(), Problem> {
     app.with_store(move |store| {
-        let setting = format!("{WATCHED}{key}");
-        if store.get::<Watched>(&setting)?.is_none() {
-            return Err(StoreError::NotFound("board"));
-        }
-        let now = Timestamp::now();
-        store.close_board(&key, now)?;
-        // What is kept stops a board that is added again from being read too often.
-        let log_key = format!("{LOG}{key}");
-        let mut log: Log = store.get(&log_key)?.unwrap_or_default();
-        log.removed_at = Some(now);
-        store.put(&log_key, &log)?;
-        store.remove(&setting)
+        store.at_once(|store| {
+            let setting = format!("{WATCHED}{key}");
+            if store.get::<Watched>(&setting)?.is_none() {
+                return Err(StoreError::NotFound("board"));
+            }
+            let now = Timestamp::now();
+            store.close_board(&key, now)?;
+            // What is kept stops a board that is added again from being read too often.
+            let log_key = format!("{LOG}{key}");
+            let mut log: Log = store.get(&log_key)?.unwrap_or_default();
+            log.removed_at = Some(now);
+            store.put(&log_key, &log)?;
+            store.remove(&setting)
+        })
     })
     .await
 }
@@ -391,6 +415,32 @@ pub(crate) async fn read_for_job(app: &App, key: String) -> Result<Read, Problem
     read_board(app, key).await
 }
 
+/// Says whether a board's service asked JobHelm to stay away for now.
+pub(crate) async fn is_waiting(app: &App, key: &str) -> Result<bool, Problem> {
+    let setting = format!("{LOG}{key}");
+    let log = app
+        .with_store(move |store| store.get::<Log>(&setting))
+        .await?;
+    let until = log.and_then(|log| log.wait_until);
+    Ok(until.is_some_and(|until| until > Timestamp::now()))
+}
+
+/// Keeps a wait that a service asked for while it was read for one job.
+pub(crate) async fn keep_wait(app: &App, key: &str, error: &SourceError) -> Result<(), Problem> {
+    if error.retry_after().is_none() {
+        return Ok(());
+    }
+    let (setting, error) = (format!("{LOG}{key}"), error.clone());
+    app.with_store(move |store| {
+        store.at_once(|store| {
+            let mut log: Log = store.get(&setting)?.unwrap_or_default();
+            log.wait_for(Some(&error), Timestamp::now());
+            store.put(&setting, &log)
+        })
+    })
+    .await
+}
+
 /// Reads a board that the user watches.
 async fn read_one(app: App, key: String) -> Result<Read, Problem> {
     let setting = format!("{WATCHED}{key}");
@@ -410,7 +460,7 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
     let rules = app.services().board_rules(&key);
     let claimed = {
         let key = key.clone();
-        app.with_store(move |store| claim(store, &key, rules.as_ref()))
+        app.with_store(move |store| store.at_once(|store| claim(store, &key, rules.as_ref())))
             .await?
     };
     let company = match claimed {
@@ -420,48 +470,56 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
     let board = app.services().read_board(&key, company.as_deref()).await;
     let is_feed = rules.is_some_and(|rules| rules.is_feed);
     app.with_store(move |store| {
-        let is_watched = store.get::<Watched>(&format!("{WATCHED}{key}"))?.is_some();
-        let now = Timestamp::now();
-        let log_key = format!("{LOG}{key}");
-        let mut log: Log = store.get(&log_key)?.unwrap_or_default();
-        log.is_gone = matches!(board, Err(SourceError::NotFound { .. }));
-        let outcome = match board {
-            Ok(board) => {
-                // A feed is never complete, and that is no failure.
-                let complete = board.complete && !is_feed && board.problem.is_none();
-                let outcome = if is_watched {
-                    store.record_board(&key, &board.postings, complete, now)?
-                } else {
-                    // It was read for one job, or removed in the meantime. Its jobs
-                    // are kept as those of a removed board are.
-                    log.removed_at = Some(now);
-                    store.record_unwatched(&key, &board.postings, now)?
-                };
-                log.read_at = Some(now);
-                log.company = single_company(&board.postings).or(log.company);
-                (log.error, log.question) = match &board.problem {
-                    None => (None, None),
-                    Some(problem @ SourceError::NoJobsListed { .. }) => (None, Some(said(problem))),
-                    Some(problem) if is_feed => (Some(said(problem)), None),
-                    Some(problem) => (Some(format!("{} {PARTIAL}", said(problem))), None),
-                };
-                outcome
+        store.at_once(|store| {
+            let is_watched = store.get::<Watched>(&format!("{WATCHED}{key}"))?.is_some();
+            let now = Timestamp::now();
+            let log_key = format!("{LOG}{key}");
+            let mut log: Log = store.get(&log_key)?.unwrap_or_default();
+            log.is_gone = matches!(board, Err(SourceError::NotFound { .. }));
+            let refusal = board
+                .as_ref()
+                .map_or_else(Some, |board| board.problem.as_ref());
+            log.wait_for(refusal, now);
+            let outcome = match board {
+                Ok(board) => {
+                    // A feed is never complete, and that is no failure.
+                    let complete = board.complete && !is_feed && board.problem.is_none();
+                    let outcome = if is_watched {
+                        store.record_board(&key, &board.postings, complete, now)?
+                    } else {
+                        // It was read for one job, or removed in the meantime. Its jobs
+                        // are kept as those of a removed board are.
+                        let before = log.removed_at.replace(now);
+                        store.record_unwatched(&key, &board.postings, complete, before, now)?
+                    };
+                    log.read_at = Some(now);
+                    log.company = single_company(&board.postings).or(log.company);
+                    (log.error, log.question) = match &board.problem {
+                        None => (None, None),
+                        Some(problem @ SourceError::NoJobsListed { .. }) => {
+                            (None, Some(said(problem)))
+                        }
+                        Some(problem) if is_feed => (Some(said(problem)), None),
+                        Some(problem) => (Some(format!("{} {PARTIAL}", said(problem))), None),
+                    };
+                    outcome
+                }
+                Err(error) => {
+                    log.error = Some(said(&error));
+                    log.question = None;
+                    BoardOutcome::default()
+                }
+            };
+            if is_feed && let Ok(since) = now.checked_sub(FEED_JOB_LIFE) {
+                store.close_unlisted(&key, since, now)?;
             }
-            Err(error) => {
-                log.error = Some(said(&error));
-                log.question = None;
-                BoardOutcome::default()
-            }
-        };
-        if is_feed && let Ok(since) = now.checked_sub(FEED_JOB_LIFE) {
-            store.close_unlisted(&key, since, now)?;
-        }
-        store.put(&log_key, &log)?;
-        Ok(Read {
-            outcome,
-            too_soon_until: None,
-            is_gone: log.is_gone,
-            error: log.error,
+            store.put(&log_key, &log)?;
+            Ok(Read {
+                outcome,
+                too_soon_until: None,
+                is_gone: log.is_gone,
+                error: log.error,
+            })
         })
     })
     .await
