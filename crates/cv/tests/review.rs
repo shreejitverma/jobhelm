@@ -8,10 +8,17 @@
 
 use jobhelm_cv::{
     CvFormat, CvGroup, CvImportance, CvLayout, CvReview, CvText, MAX_TEXT_CHARS, checks, from_text,
-    read, review,
+    read,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+/// The year "present" stands for in these tests.
+const THIS_YEAR: i16 = 2026;
+
+fn review(cv: &CvText, job: Option<&str>) -> CvReview {
+    jobhelm_cv::review(cv, job, THIS_YEAR)
+}
 
 fn fixtures(folder: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -860,4 +867,16 @@ fn only_a_very_low_share_of_the_job_brings_a_finding() {
     };
     assert!(!finds("Ana Ruiz\nPython", job));
     assert!(finds("Ana Ruiz\nPython", &format!("{job}\n- Ansible")));
+}
+
+#[test]
+fn present_is_the_year_the_caller_gives() {
+    let words = "cared for patients ".repeat(330);
+    let cv = from_text(&format!(
+        "Ana Ruiz\nana@example.org\n\nExperience\nNurse, Maplewood Care\n2024 - present\n{words}"
+    ))
+    .unwrap();
+    let is_long = |year| codes(&jobhelm_cv::review(&cv, None, year)).contains("long");
+    // About 1,000 words are many for one year of work, and usual for seven.
+    assert!(is_long(2024) && !is_long(2030));
 }

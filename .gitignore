@@ -4,5 +4,6 @@
 /mutants.out*
 .DS_Store
 *.db
+!crates/core/tests/fixtures/*.db
 *.db-*
 .env

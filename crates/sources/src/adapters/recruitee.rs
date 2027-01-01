@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Draft, Source, day, id};
-use crate::{BoardRead, SourceError, text};
+use crate::{BoardRead, SourceError, pay, text};
 
 #[derive(Deserialize)]
 struct Answer {
@@ -28,6 +28,18 @@ struct Offer {
     published_at: Option<String>,
     description: Option<String>,
     requirements: Option<String>,
+    #[serde(default, deserialize_with = "pay::lenient")]
+    salary: Option<Salary>,
+}
+
+#[derive(Deserialize)]
+struct Salary {
+    #[serde(default, deserialize_with = "pay::amount")]
+    min: Option<f64>,
+    #[serde(default, deserialize_with = "pay::amount")]
+    max: Option<f64>,
+    currency: Option<String>,
+    period: Option<String>,
 }
 
 pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, SourceError> {
@@ -41,6 +53,14 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
             offer.requirements.unwrap_or_default()
         );
         Some(Draft {
+            pay: offer.salary.and_then(|salary| {
+                pay::range(
+                    salary.currency.as_deref(),
+                    salary.min,
+                    salary.max,
+                    salary.period.as_deref(),
+                )
+            }),
             external_id: offer.id,
             company: source.company(offer.company_name.as_deref()),
             title: offer.title,

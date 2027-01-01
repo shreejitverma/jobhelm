@@ -7,8 +7,9 @@
 
 use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use jobhelm_core::{
-    Application, ApplicationDraft, BoardOutcome, Decision, JobQuery, Level, Posting, Reply, Signal,
-    Stage, StageChange, Store, StoreError, Workplace,
+    Application, ApplicationDraft, BoardOutcome, Decision, FoundThrough, ImportDone, JobQuery,
+    Level, PersonDraft, Posting, Reply, Signal, SourceVerdict, Stage, StageChange, Store,
+    StoreError, Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -44,6 +45,7 @@ fn posting(external_id: &str, title: &str) -> Posting {
         level: None,
         posted_on: None,
         description: String::new(),
+        pay: None,
     }
 }
 
@@ -58,6 +60,9 @@ fn draft(company: &str, role: &str, stage: Stage) -> ApplicationDraft {
         next_action: String::new(),
         next_action_on: None,
         notes: String::new(),
+        found_through: None,
+        worked_there_before: false,
+        cv_id: None,
     }
 }
 
@@ -215,6 +220,7 @@ fn a_posting_is_stored_as_published() {
         level: Some(Level::Entry),
         posted_on: Some(day(3)),
         description: "Care for patients.\nNights.".into(),
+        pay: Some("GBP 30,000 to 35,000 a year".into()),
         ..posting("1", "Nurse")
     };
     store
@@ -224,6 +230,99 @@ fn a_posting_is_stored_as_published() {
     assert_eq!(listed.posting, full);
     assert_eq!(store.job(listed.id).unwrap(), Some(listed));
     assert_eq!(store.job(99).unwrap(), None);
+
+    // New pay replaces the old, and pay that is no longer published goes away.
+    for pay in [Some("GBP 31,000 a year".to_owned()), None] {
+        let changed = Posting {
+            pay,
+            ..full.clone()
+        };
+        let outcome = store
+            .record_board(BOARD, std::slice::from_ref(&changed), true, days_ago(0))
+            .unwrap();
+        assert_eq!(outcome.updated, 1);
+        assert_eq!(
+            store.jobs(&JobQuery::default()).unwrap().items[0].posting,
+            changed
+        );
+    }
+}
+
+#[test]
+fn feed_postings_close_when_no_read_lists_them_for_a_while() {
+    let mut store = Store::in_memory().unwrap();
+    let feed = |id: &str| Posting {
+        source: "remotive".into(),
+        ..posting(id, id)
+    };
+    store
+        .record_board(
+            "remotive",
+            &[feed("stays"), feed("gone")],
+            false,
+            days_ago(40),
+        )
+        .unwrap();
+    store
+        .record_board(BOARD, &[posting("other", "other")], true, days_ago(40))
+        .unwrap();
+    store
+        .record_board("remotive", &[feed("stays")], false, days_ago(20))
+        .unwrap();
+    let mut close = |days| {
+        let now = days_ago(0);
+        store
+            .close_unlisted("remotive", days_ago(days), now)
+            .unwrap()
+    };
+    assert_eq!(close(41), 0);
+    assert_eq!(close(30), 1);
+    assert_eq!(close(30), 0);
+    assert_eq!(titles(&store, &JobQuery::default()), ["other", "stays"]);
+
+    // Listed again, it is open again.
+    let outcome = store
+        .record_board("remotive", &[feed("gone")], false, days_ago(0))
+        .unwrap();
+    assert_eq!(outcome.updated, 1);
+    assert_eq!(store.jobs(&JobQuery::default()).unwrap().total, 3);
+}
+
+#[test]
+fn closing_a_board_can_be_undone_exactly() {
+    let mut store = Store::in_memory().unwrap();
+    let both = [posting("1", "Nurse"), posting("2", "Cook")];
+    store.record_board(BOARD, &both, true, days_ago(5)).unwrap();
+    store
+        .record_board(BOARD, &both[..1], true, days_ago(4))
+        .unwrap();
+    store.close_board(BOARD, days_ago(3)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
+    store.reopen_board(BOARD, days_ago(3)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
+}
+
+#[test]
+fn a_description_fetched_later_is_kept_and_can_be_searched() {
+    let mut store = Store::in_memory().unwrap();
+    let listed = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    let read = [listed];
+    store.record_board(BOARD, &read, true, days_ago(2)).unwrap();
+    let id = store.jobs(&JobQuery::default()).unwrap().items[0].id;
+    let job = store
+        .set_description(id, "Care on a Night ward", days_ago(2))
+        .unwrap();
+    assert_eq!(job.posting.description, "Care on a Night ward");
+    let outcome = store.record_board(BOARD, &read, true, days_ago(1)).unwrap();
+    assert_eq!(outcome, BoardOutcome::default());
+    assert_eq!(titles(&store, &search("night")), ["Nurse"]);
+    assert!(matches!(
+        store.set_description(99, "x", days_ago(0)),
+        Err(StoreError::NotFound("job"))
+    ));
 }
 
 #[test]
@@ -926,4 +1025,484 @@ fn a_backup_is_a_complete_copy_and_never_overwrites() {
 fn the_store_can_move_between_threads() {
     fn assert_send<T: Send>() {}
     assert_send::<Store>();
+}
+
+// Pay and jobs the user adds
+
+#[test]
+fn pay_is_kept_as_written_and_can_be_asked_for() {
+    let mut store = Store::in_memory().unwrap();
+    let paid = Posting {
+        description: "Salary: £28,000 - £32,000 per year".into(),
+        ..posting("1", "Nurse")
+    };
+    store
+        .record_board(
+            BOARD,
+            &[paid.clone(), posting("2", "Cook")],
+            true,
+            days_ago(2),
+        )
+        .unwrap();
+    let states_pay = JobQuery {
+        states_pay: true,
+        ..JobQuery::default()
+    };
+    let page = store.jobs(&states_pay).unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(
+        page.items[0].posting.pay.as_deref(),
+        Some("£28,000 - £32,000 per year")
+    );
+
+    let unpaid = Posting {
+        description: "Competitive salary".into(),
+        ..paid
+    };
+    store
+        .record_board(BOARD, &[unpaid], false, days_ago(1))
+        .unwrap();
+    assert_eq!(store.jobs(&states_pay).unwrap().total, 0);
+}
+
+#[test]
+fn jobs_can_be_limited_to_locations() {
+    let mut store = Store::in_memory().unwrap();
+    let at = |id: &str, location: &str| Posting {
+        location: location.into(),
+        ..posting(id, id)
+    };
+    let postings = [at("a", "Leeds"), at("b", "York, \"Centre\""), at("c", "")];
+    store
+        .record_board(BOARD, &postings, true, days_ago(1))
+        .unwrap();
+    let mut locations = store.locations().unwrap();
+    locations.sort();
+    assert_eq!(locations, ["", "Leeds", "York, \"Centre\""]);
+    let within = |names: &[&str]| JobQuery {
+        locations: Some(names.iter().map(|name| (*name).to_owned()).collect()),
+        ..JobQuery::default()
+    };
+    assert_eq!(
+        titles(&store, &within(&["York, \"Centre\"", ""])),
+        ["c", "b"]
+    );
+    assert_eq!(titles(&store, &within(&[])), [""; 0]);
+}
+
+#[test]
+fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
+    let mut store = Store::in_memory().unwrap();
+    let mine = Posting {
+        source: "manual".into(),
+        ..posting("1", "Nurse")
+    };
+    let (job, new) = store.add_job(&mine, days_ago(3)).unwrap();
+    assert!(new);
+    let (again, new) = store.add_job(&mine, days_ago(2)).unwrap();
+    assert_eq!((again.id, new), (job.id, false));
+    store.record_board(BOARD, &[], true, days_ago(1)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
+
+    let mut linked = draft("Acme", "Nurse", Stage::Saved);
+    linked.job_id = Some(job.id);
+    let application = store.add_application(&linked, days_ago(1)).unwrap();
+    assert!(matches!(
+        store.delete_job(job.id, "manual"),
+        Err(StoreError::Conflict(_))
+    ));
+    store.delete_application(application.id).unwrap();
+    assert!(matches!(
+        store.delete_job(job.id, BOARD),
+        Err(StoreError::NotFound(_))
+    ));
+    store.delete_job(job.id, "manual").unwrap();
+    assert_eq!(store.job(job.id).unwrap(), None);
+}
+
+// People
+
+fn person(name: &str, company: &str) -> PersonDraft {
+    PersonDraft {
+        name: name.into(),
+        company: company.into(),
+        known_from: "School".into(),
+        ..PersonDraft::default()
+    }
+}
+
+#[test]
+fn people_are_found_by_company_however_it_is_written() {
+    let mut store = Store::in_memory().unwrap();
+    let ana = store
+        .add_person(&person(" Ana ", "Acme Foods Ltd"), days_ago(2))
+        .unwrap();
+    store
+        .add_person(&person("Ben", "Globex"), days_ago(2))
+        .unwrap();
+    store.add_person(&person("Cem", ""), days_ago(2)).unwrap();
+    assert_eq!(ana.draft.name, "Ana");
+    for company in ["ACME FOODS", "acme-foods, Inc."] {
+        assert_eq!(
+            store.people_at(company).unwrap(),
+            vec![ana.clone()],
+            "{company}"
+        );
+    }
+    for company in ["Acme", "Foods", "", "Ltd"] {
+        assert_eq!(store.people_at(company).unwrap(), [], "{company}");
+    }
+
+    let moved = store
+        .update_person(
+            ana.id,
+            &person("Ana", "Globex"),
+            ana.updated_at,
+            days_ago(1),
+        )
+        .unwrap();
+    assert_eq!(moved.updated_at, days_ago(1));
+    let stale = store.update_person(ana.id, &person("Anna", ""), ana.updated_at, days_ago(0));
+    assert!(matches!(stale, Err(StoreError::Conflict(_))));
+    let names: Vec<_> = store.people_at("globex").unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(matches!(
+        store.add_person(&person(" ", "Acme"), days_ago(1)),
+        Err(StoreError::Invalid(_))
+    ));
+    store.delete_person(ana.id).unwrap();
+    for missing in [
+        store.delete_person(ana.id),
+        store
+            .update_person(ana.id, &person("Ana", ""), days_ago(1), days_ago(0))
+            .map(drop),
+    ] {
+        assert!(matches!(missing, Err(StoreError::NotFound("person"))));
+    }
+    assert_eq!(store.people().unwrap().len(), 2);
+}
+
+#[test]
+fn a_referral_is_mentioned_once_after_a_week() {
+    let mut store = Store::in_memory().unwrap();
+    let ana = store
+        .add_person(&person("Ana", "Acme"), days_ago(30))
+        .unwrap()
+        .id;
+    let mut edited = draft("Acme", "Nurse", Stage::Applied);
+    let id = store.add_application(&edited, days_ago(30)).unwrap().id;
+    let waiting = |store: &Store| store.overview(today()).unwrap().follow_ups.len();
+
+    let linked = store.link_person(ana, id).unwrap();
+    assert_eq!(linked.links[0].asked_on, None);
+    assert_eq!(waiting(&store), 0);
+    for (days, shown) in [(6, 0), (7, 1), (21, 1), (22, 0)] {
+        store.set_asked(ana, id, Some(day(days))).unwrap();
+        assert_eq!(waiting(&store), shown, "{days} days");
+    }
+
+    store.set_asked(ana, id, Some(day(8))).unwrap();
+    let follow_up = store.overview(today()).unwrap().follow_ups.remove(0);
+    assert_eq!(
+        (follow_up.name.as_str(), follow_up.asked_on),
+        ("Ana", day(8))
+    );
+    store.link_person(ana, id).unwrap();
+    assert_eq!(waiting(&store), 1, "linking again changes nothing");
+    store.finish_follow_up(ana, id).unwrap();
+    assert_eq!(waiting(&store), 0);
+    store.set_asked(ana, id, Some(day(8))).unwrap();
+    assert_eq!(
+        waiting(&store),
+        0,
+        "saving the same date does not bring it back"
+    );
+
+    store.set_asked(ana, id, Some(day(9))).unwrap();
+    edited.stage = Stage::Interview;
+    store.update_application(id, &edited, days_ago(0)).unwrap();
+    assert_eq!(waiting(&store), 0, "there is nothing left to ask for");
+
+    store.unlink_person(ana, id).unwrap();
+    assert_eq!(store.people().unwrap()[0].links, []);
+    assert!(matches!(
+        store.finish_follow_up(ana, id),
+        Err(StoreError::NotFound(_))
+    ));
+    store.link_person(ana, id).unwrap();
+    store.delete_application(id).unwrap();
+    assert_eq!(store.people().unwrap()[0].links, []);
+}
+
+// Ways of finding jobs
+
+/// Adds applications that were sent a while ago, some of which got an interview.
+fn found(store: &mut Store, way: FoundThrough, sent: u32, interviews: u32) {
+    for number in 0..sent {
+        let stage = if number < interviews {
+            Stage::Interview
+        } else {
+            Stage::Applied
+        };
+        let mut new = draft("Acme", &format!("{way:?} {number}"), stage);
+        new.applied_on = Some(day(40));
+        new.found_through = Some(way);
+        store.add_application(&new, days_ago(1)).unwrap();
+    }
+}
+
+#[test]
+fn a_handful_of_applications_proves_nothing() {
+    let mut store = Store::in_memory().unwrap();
+    found(&mut store, FoundThrough::Referral, 9, 9);
+    found(&mut store, FoundThrough::JobBoard, 30, 0);
+    let sources = store.overview(today()).unwrap().sources;
+    assert_eq!(sources.verdict, SourceVerdict::NotEnough { needed: 10 });
+    let shown: Vec<_> = sources
+        .counts
+        .iter()
+        .map(|count| (count.found_through, count.applications, count.interviews))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (FoundThrough::JobBoard, 30, Some(0)),
+            (FoundThrough::Referral, 9, None),
+        ]
+    );
+}
+
+#[test]
+fn only_a_difference_beyond_chance_is_called_one() {
+    let verdict = |referral: (u32, u32), board: (u32, u32)| {
+        let mut store = Store::in_memory().unwrap();
+        found(&mut store, FoundThrough::Referral, referral.0, referral.1);
+        found(&mut store, FoundThrough::JobBoard, board.0, board.1);
+        store.overview(today()).unwrap().sources.verdict
+    };
+    assert_eq!(verdict((10, 4), (20, 3)), SourceVerdict::NoClearDifference);
+    assert_eq!(
+        verdict((12, 9), (40, 2)),
+        SourceVerdict::Clear {
+            best: FoundThrough::Referral
+        }
+    );
+}
+
+#[test]
+fn applications_that_are_still_waiting_do_not_count_against_a_way() {
+    let mut store = Store::in_memory().unwrap();
+    for (sent, stage) in [
+        (20, Stage::Applied),
+        (21, Stage::Applied),
+        (1, Stage::Rejected),
+    ] {
+        let mut new = draft("Acme", &format!("{sent}"), stage);
+        new.applied_on = Some(day(sent));
+        new.found_through = Some(FoundThrough::Event);
+        store.add_application(&new, days_ago(0)).unwrap();
+    }
+    let counts = store.overview(today()).unwrap().sources.counts;
+    assert_eq!(counts[0].applications, 2);
+}
+
+// CVs
+
+#[test]
+fn one_cv_is_always_the_main_one() {
+    let mut store = Store::in_memory().unwrap();
+    assert_eq!(store.cv::<String>(None).unwrap(), None);
+    let first = store
+        .add_cv("Ward", "ward.pdf", &"text 1", days_ago(5))
+        .unwrap();
+    let second = store.add_cv("Ward", "", &"text 2", days_ago(4)).unwrap();
+    assert!(first.is_main && !second.is_main);
+    assert_eq!(second.name, "Ward 2");
+    assert_eq!(store.cv::<String>(None).unwrap().unwrap().1, "text 1");
+    assert_eq!(
+        store.cv::<String>(Some(second.id)).unwrap().unwrap().1,
+        "text 2"
+    );
+
+    let second = store.rename_cv(second.id, " Clinic ").unwrap();
+    assert!(!second.is_main);
+    let second = store.set_main_cv(second.id).unwrap();
+    assert_eq!((second.name.as_str(), second.is_main), ("Clinic", true));
+    assert!(matches!(
+        store.rename_cv(second.id, "Ward"),
+        Err(StoreError::Conflict(_))
+    ));
+    let names: Vec<_> = store.cvs().unwrap().into_iter().map(|cv| cv.name).collect();
+    assert_eq!(names, ["Clinic", "Ward"]);
+
+    store
+        .replace_cv(second.id, "new.pdf", &"text 3", days_ago(4), days_ago(1))
+        .unwrap();
+    assert_eq!(store.cv::<String>(None).unwrap().unwrap().1, "text 3");
+    let stale = store.replace_cv(second.id, "", &"x", days_ago(4), days_ago(0));
+    assert!(matches!(stale, Err(StoreError::Conflict(_))));
+    store.delete_cv(second.id).unwrap();
+    assert!(store.cvs().unwrap()[0].is_main);
+    assert!(matches!(
+        store.cv::<String>(Some(second.id)),
+        Err(StoreError::NotFound("CV"))
+    ));
+    store.delete_cv(first.id).unwrap();
+    assert_eq!(store.cvs().unwrap(), []);
+}
+
+#[test]
+fn an_application_remembers_the_cv_that_was_sent() {
+    let mut store = Store::in_memory().unwrap();
+    let cv = store.add_cv("Ward", "", &"x", days_ago(5)).unwrap().id;
+    let mut sent = draft("Acme", "Nurse", Stage::Applied);
+    sent.cv_id = Some(cv);
+    let id = store.add_application(&sent, days_ago(4)).unwrap().id;
+    store.rename_cv(cv, "Hospital").unwrap();
+    assert_eq!(store.cvs().unwrap()[0].applications, 1);
+    store.delete_cv(cv).unwrap();
+    let mut application = store.applications().unwrap().remove(0);
+    assert_eq!(application.draft.cv_id, None);
+    assert_eq!(application.cv_name.as_deref(), Some("Hospital"));
+
+    application.draft.notes = "Called".into();
+    let saved = store
+        .update_application(id, &application.draft, days_ago(3))
+        .unwrap();
+    assert_eq!(
+        saved.cv_name.as_deref(),
+        Some("Hospital"),
+        "an edit keeps it"
+    );
+
+    sent.cv_id = Some(99);
+    assert!(matches!(
+        store.add_application(&sent, days_ago(1)),
+        Err(StoreError::NotFound("CV"))
+    ));
+    let other = store.add_cv("Clinic", "", &"x", days_ago(2)).unwrap().id;
+    application.draft.cv_id = Some(other);
+    store
+        .update_application(id, &application.draft, days_ago(2))
+        .unwrap();
+    application.draft.cv_id = None;
+    let cleared = store
+        .update_application(id, &application.draft, days_ago(1))
+        .unwrap();
+    assert_eq!(cleared.cv_name, None, "the user took it off");
+}
+
+// Importing
+
+#[test]
+fn an_import_leaves_out_what_is_there_and_is_undone_at_once() {
+    let mut store = Store::in_memory().unwrap();
+    let sent = |company: &str, role: &str, days: Option<i32>| {
+        let mut new = draft(company, role, Stage::Applied);
+        new.applied_on = days.map(day);
+        new
+    };
+    store
+        .add_application(&sent("Acme Ltd", "Nurse", Some(100)), days_ago(90))
+        .unwrap();
+    let mut linked = sent("Globex", "Cook", None);
+    linked.url = "https://jobs.example/1/".into();
+    let mut same_link = sent("Other name", "Other role", None);
+    same_link.url = "https://JOBS.example/1".into();
+    let rows = [
+        sent("ACME", "nurse", Some(99)),
+        sent("Acme", "Nurse", Some(10)),
+        sent("Acme", "Nurse", None),
+        linked,
+        same_link,
+        sent("Initech", "Clerk", None),
+    ];
+    let expected = [true, false, true, false, true, false];
+    assert_eq!(store.duplicates(&rows).unwrap(), expected);
+
+    let done = store.import("old.csv", &rows, days_ago(2)).unwrap();
+    assert_eq!((done.added, done.duplicates), (3, 3));
+    assert_eq!(store.applications().unwrap().len(), 4);
+    let again = store.import("old.csv", &rows, days_ago(1)).unwrap();
+    assert_eq!(
+        again,
+        ImportDone {
+            id: None,
+            added: 0,
+            duplicates: 6
+        }
+    );
+    let last = store.last_import().unwrap().unwrap();
+    assert_eq!((Some(last.id), last.applications), (done.id, 3));
+
+    // One of them has been worked on since.
+    let applications = store.applications().unwrap();
+    let clerk = applications
+        .iter()
+        .find(|a| a.draft.role == "Clerk")
+        .unwrap();
+    let mut edited = clerk.draft.clone();
+    edited.notes = "They called".into();
+    store
+        .update_application(clerk.id, &edited, days_ago(0))
+        .unwrap();
+    let undone = store.undo_import(last.id).unwrap();
+    assert_eq!((undone.removed, undone.kept), (2, 1));
+    assert_eq!(store.applications().unwrap().len(), 2);
+    assert_eq!(store.last_import().unwrap(), None);
+    assert!(matches!(
+        store.undo_import(last.id),
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn an_import_with_a_bad_row_adds_nothing() {
+    let mut store = Store::in_memory().unwrap();
+    let rows = [
+        draft("Acme", "Nurse", Stage::Applied),
+        draft("", "Cook", Stage::Applied),
+    ];
+    assert!(store.import("bad.csv", &rows, days_ago(1)).is_err());
+    assert_eq!(store.applications().unwrap(), vec![]);
+    assert_eq!(store.last_import().unwrap(), None);
+}
+
+/// `fixtures/first-release.db` was written by the version before people, pay,
+/// and several CVs (commit 1e35ddf).
+#[test]
+fn a_file_from_the_first_version_keeps_everything() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("jobhelm.db");
+    std::fs::copy("tests/fixtures/first-release.db", &path).unwrap();
+    let mut store = Store::open(&path).unwrap();
+
+    let jobs = store.jobs(&JobQuery::default()).unwrap();
+    assert_eq!(jobs.total, 2);
+    let nurse = store.job_by_url("https://jobs.example/1").unwrap().unwrap();
+    assert_eq!(
+        nurse.posting.pay.as_deref(),
+        Some("£28,000 - £32,000 per year")
+    );
+    let application = store.applications().unwrap().remove(0);
+    assert_eq!(application.draft.job_id, Some(nurse.id));
+    assert_eq!(application.draft.stage, Stage::Interview);
+    assert_eq!(application.draft.next_action, "Call back");
+    assert_eq!(application.draft.notes, "Ask about shifts");
+    assert_eq!(application.draft.found_through, None);
+    assert_eq!(store.history(application.id).unwrap().len(), 2);
+    let suggestion = store.suggestions().unwrap().remove(0);
+    assert_eq!(suggestion.proposed_stage, Some(Stage::Offer));
+    let board: serde_json::Value = store.get("board:greenhouse:acme").unwrap().unwrap();
+    assert_eq!(board["company"], "Acme");
+
+    let (cv, content) = store.cv::<serde_json::Value>(None).unwrap().unwrap();
+    assert_eq!((cv.name.as_str(), cv.is_main), ("sam.pdf", true));
+    assert_eq!(content["text"], "Sam Ruiz");
+    assert_eq!(store.get::<serde_json::Value>("cv").unwrap(), None);
+
+    // Reading its board again finds nothing to change.
+    let listed: Vec<Posting> = jobs.items.into_iter().map(|job| job.posting).collect();
+    let outcome = store.record_board("greenhouse:acme", &listed, true, days_ago(0));
+    assert_eq!(outcome.unwrap(), BoardOutcome::default());
 }

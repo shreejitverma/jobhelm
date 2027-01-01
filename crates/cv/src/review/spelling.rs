@@ -470,7 +470,7 @@ mod tests {
 
     fn slips(points: &str) -> Slips {
         let cv = from_text(&format!("Ana Ruiz\n\nExperience\n{points}")).unwrap();
-        find(&Document::new(&cv))
+        find(&Document::new(&cv, 2026))
     }
 
     fn pairs(slips: &[Slip]) -> Vec<(&str, &str)> {
@@ -658,7 +658,7 @@ mod tests {
                 "Ana Ruiz\n\n{heading}\nServed each custoemr and the team"
             ))
             .unwrap();
-            find(&Document::new(&cv)).unsure.len()
+            find(&Document::new(&cv, 2026)).unsure.len()
         };
         for (heading, count) in [
             ("Summary", 1),
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn the_number_of_lookups_is_limited() {
         let cv = from_text("Ana Ruiz\n\nExperience\n- Served custoemr after kitchin work").unwrap();
-        let document = Document::new(&cv);
+        let document = Document::new(&cv, 2026);
         let item = &document.items[1];
         let count = |mut left: usize| {
             let mut slips = Slips::default();

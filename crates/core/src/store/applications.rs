@@ -10,7 +10,8 @@ use super::{
 use crate::{Application, ApplicationDraft, Stage, StageChange};
 
 const COLUMNS: &str = "id, job_id, company, role, url, stage, applied_on, next_action, \
-     next_action_on, notes, created_at, updated_at";
+     next_action_on, notes, created_at, updated_at, found_through, worked_there_before, cv_id, \
+     cv_name";
 
 impl Store {
     /// Starts tracking an application.
@@ -22,25 +23,8 @@ impl Store {
         let draft = checked(draft)?;
         let transaction = self.write()?;
         check_job(&transaction, draft.job_id, None)?;
-        transaction.execute(
-            "INSERT INTO applications (job_id, company, role, url, stage, applied_on, next_action,
-                 next_action_on, notes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-            params![
-                draft.job_id,
-                draft.company,
-                draft.role,
-                draft.url,
-                Code(draft.stage),
-                draft.applied_on.map(Day),
-                draft.next_action,
-                draft.next_action_on.map(Day),
-                draft.notes,
-                At(now),
-            ],
-        )?;
-        let id = transaction.last_insert_rowid();
-        record_change(&transaction, id, None, draft.stage, now, false)?;
+        check_cv(&transaction, draft.cv_id)?;
+        let id = insert(&transaction, &draft, None, now)?;
         let application = find(&transaction, id)?;
         transaction.commit()?;
         Ok(application)
@@ -60,6 +44,7 @@ impl Store {
             return Ok(before);
         }
         check_job(&transaction, draft.job_id, Some(id))?;
+        check_cv(&transaction, draft.cv_id)?;
         save(&transaction, id, &draft, now)?;
         if before.draft.stage != draft.stage {
             let from = Some(before.draft.stage);
@@ -107,8 +92,54 @@ impl Store {
     }
 }
 
+/// Adds an application and the first entry of its history.
+pub(super) fn insert(
+    transaction: &Transaction<'_>,
+    draft: &ApplicationDraft,
+    import_id: Option<i64>,
+    now: Timestamp,
+) -> Result<i64> {
+    transaction
+        .prepare_cached(
+            "INSERT INTO applications (job_id, company, role, url, stage, applied_on, next_action,
+                 next_action_on, notes, created_at, updated_at, found_through,
+                 worked_there_before, cv_id, cv_name, import_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13,
+                 (SELECT name FROM cvs WHERE id = ?13), ?14)",
+        )?
+        .execute(params![
+            draft.job_id,
+            draft.company,
+            draft.role,
+            draft.url,
+            Code(draft.stage),
+            draft.applied_on.map(Day),
+            draft.next_action,
+            draft.next_action_on.map(Day),
+            draft.notes,
+            At(now),
+            draft.found_through.map(Code),
+            draft.worked_there_before,
+            draft.cv_id,
+            import_id,
+        ])?;
+    let id = transaction.last_insert_rowid();
+    record_change(transaction, id, None, draft.stage, now, false)?;
+    Ok(id)
+}
+
+fn check_cv(transaction: &Transaction<'_>, cv_id: Option<i64>) -> Result<()> {
+    let Some(cv_id) = cv_id else {
+        return Ok(());
+    };
+    let found = transaction
+        .query_row("SELECT 1 FROM cvs WHERE id = ?1", [cv_id], |_| Ok(()))
+        .optional()?;
+    found.ok_or(StoreError::NotFound("CV"))
+}
+
 /// The draft with stray spaces removed, or what is wrong with it.
-fn checked(draft: &ApplicationDraft) -> Result<ApplicationDraft> {
+pub(super) fn checked(draft: &ApplicationDraft) -> Result<ApplicationDraft> {
     let trim = |text: &str| text.trim().to_owned();
     let draft = ApplicationDraft {
         company: trim(&draft.company),
@@ -186,7 +217,13 @@ pub(super) fn save(
 ) -> Result<()> {
     transaction.execute(
         "UPDATE applications SET job_id = ?2, company = ?3, role = ?4, url = ?5, stage = ?6,
-             applied_on = ?7, next_action = ?8, next_action_on = ?9, notes = ?10, updated_at = ?11
+             applied_on = ?7, next_action = ?8, next_action_on = ?9, notes = ?10, updated_at = ?11,
+             found_through = ?12, worked_there_before = ?13, cv_id = ?14,
+             -- The name of a CV that was removed since stays, until another is chosen.
+             cv_name = CASE
+                 WHEN ?14 IS NOT NULL THEN (SELECT name FROM cvs WHERE id = ?14)
+                 WHEN cv_id IS NULL THEN cv_name
+             END
          WHERE id = ?1",
         params![
             id,
@@ -200,6 +237,9 @@ pub(super) fn save(
             draft.next_action_on.map(Day),
             draft.notes,
             At(now),
+            draft.found_through.map(Code),
+            draft.worked_there_before,
+            draft.cv_id,
         ],
     )?;
     Ok(())
@@ -234,7 +274,11 @@ fn application_from_row(row: &Row<'_>) -> rusqlite::Result<Application> {
             next_action: row.get(7)?,
             next_action_on: row.get::<_, Option<Day>>(8)?.map(|day| day.0),
             notes: row.get(9)?,
+            found_through: row.get::<_, Option<Code<_>>>(12)?.map(|code| code.0),
+            worked_there_before: row.get(13)?,
+            cv_id: row.get(14)?,
         },
+        cv_name: row.get(15)?,
         created_at: row.get::<_, At>(10)?.0,
         updated_at: row.get::<_, At>(11)?.0,
     })

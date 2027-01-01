@@ -8,9 +8,10 @@ mod lever;
 mod recruitee;
 mod remotive;
 mod smartrecruiters;
+mod teamtailor;
 mod workable;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use jobhelm_core::{Posting, Workplace};
@@ -41,6 +42,7 @@ pub(crate) async fn read(
         Board::Workable { slug } => workable::read(&source, slug).await,
         Board::SmartRecruiters { slug } => smartrecruiters::read(&source, slug).await,
         Board::Recruitee { slug } => recruitee::read(&source, slug).await,
+        Board::Teamtailor { slug } => teamtailor::read(&source, slug).await,
         Board::Remotive => remotive::read(&source).await,
         Board::Arbeitnow => arbeitnow::read(&source).await,
         Board::Jobicy => jobicy::read(&source).await,
@@ -82,21 +84,28 @@ impl Source<'_> {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<T, SourceError> {
-        let unreadable = || SourceError::Format {
-            host: host.to_owned(),
-        };
-        let mut url = Url::parse(&format!("https://{host}/")).map_err(|_| unreadable())?;
+        let body = self.bytes(host, path, query).await?;
+        // The parser's message could quote the answer, so it is not passed on.
+        serde_json::from_slice(&body).map_err(|_| unreadable(host))
+    }
+
+    /// Gets the body of `https://host/path...?query`.
+    async fn bytes(
+        &self,
+        host: &str,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Vec<u8>, SourceError> {
+        let mut url = Url::parse(&format!("https://{host}/")).map_err(|_| unreadable(host))?;
         // Each part is percent-encoded, so a name cannot add a path or a query.
         url.path_segments_mut()
-            .map_err(|()| unreadable())?
+            .map_err(|()| unreadable(host))?
             .clear()
             .extend(path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let body = self.client.get(self.board, url).await?;
-        // The parser's message could quote the answer, so it is not passed on.
-        serde_json::from_slice(&body).map_err(|_| unreadable())
+        self.client.get(self.board, url).await
     }
 
     /// The employer's name: what the user typed, else what the board says,
@@ -120,10 +129,16 @@ impl Source<'_> {
     fn collector(&self) -> Collector<'_> {
         Collector {
             board: self.board,
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             postings: Vec::new(),
             unreadable: 0,
         }
+    }
+}
+
+fn unreadable(host: &str) -> SourceError {
+    SourceError::Format {
+        host: host.to_owned(),
     }
 }
 
@@ -146,12 +161,15 @@ struct Draft {
     posted_on: Option<Date>,
     /// Plain text.
     description: String,
+    /// In plain words; see the `pay` module.
+    pay: Option<String>,
 }
 
 /// Gathers the postings of a board across its pages.
 struct Collector<'a> {
     board: &'a Board,
-    seen: HashSet<String>,
+    /// Where each posting is in `postings`, by its id.
+    seen: HashMap<String, usize>,
     postings: Vec<Posting>,
     unreadable: usize,
 }
@@ -167,17 +185,30 @@ impl Collector<'_> {
         for item in items {
             match serde_json::from_value::<T>(item).map(&convert) {
                 Ok(None) => {}
-                Ok(Some(draft)) => match self.posting(draft) {
-                    // Postings move between pages while a board is read.
-                    Some(posting) => {
-                        if self.seen.insert(posting.external_id.clone()) {
-                            self.postings.push(posting);
-                        }
-                    }
-                    None => self.unreadable += 1,
-                },
+                Ok(Some(draft)) => self.push(draft),
                 Err(_) => self.unreadable += 1,
             }
+        }
+    }
+
+    fn push(&mut self, draft: Draft) {
+        match self.posting(draft) {
+            Some(posting) => match self.seen.get(&posting.external_id) {
+                None => {
+                    self.seen
+                        .insert(posting.external_id.clone(), self.postings.len());
+                    self.postings.push(posting);
+                }
+                // Workable repeats a job for every city it is in. Elsewhere this
+                // is a posting that moved between pages during the read.
+                Some(&first) => {
+                    if let Some(first) = self.postings.get_mut(first) {
+                        first.location =
+                            join([Some(&*first.location), Some(&*posting.location)], "; ");
+                    }
+                }
+            },
+            None => self.unreadable += 1,
         }
     }
 
@@ -197,6 +228,7 @@ impl Collector<'_> {
             level: level_of(&title),
             posted_on: draft.posted_on,
             description: draft.description,
+            pay: draft.pay,
             title,
             location,
         })
@@ -209,32 +241,40 @@ impl Collector<'_> {
 
     /// Ends the read. `every_page` says whether the whole board was read.
     fn finish(self, every_page: bool, host: &str) -> Result<BoardRead, SourceError> {
-        if self.postings.is_empty() && self.unreadable > 0 {
-            return Err(SourceError::Format {
-                host: host.to_owned(),
-            });
+        let host = host.to_owned();
+        if self.unreadable == 0 {
+            let problem = (!every_page).then_some(SourceError::Shortened { host });
+            return Ok(self.read(problem));
         }
-        if self.unreadable > 0 {
-            log::warn!(
-                "{}: {} postings could not be read",
-                self.board,
-                self.unreadable
-            );
+        if self.postings.is_empty() {
+            return Err(SourceError::Format { host });
         }
-        let complete = every_page && self.unreadable == 0 && !self.board.is_feed();
-        Ok(BoardRead {
-            postings: self.postings,
-            complete,
-        })
+        let count = self.unreadable;
+        Ok(self.read(Some(SourceError::SomeUnreadable { host, count })))
+    }
+
+    /// Ends a read that found nothing where that may be a mistake.
+    fn nothing_listed(self, host: &str) -> BoardRead {
+        self.read(Some(SourceError::NoJobsListed {
+            host: host.to_owned(),
+        }))
     }
 
     /// Keeps what was read when a later page fails, but not when nothing was.
-    fn stopped(self, error: SourceError, host: &str) -> Result<BoardRead, SourceError> {
+    fn stopped(self, error: SourceError) -> Result<BoardRead, SourceError> {
         if self.postings.is_empty() {
-            return Err(error);
+            Err(error)
+        } else {
+            Ok(self.read(Some(error)))
         }
-        log::warn!("{}: only partly read: {error}", self.board);
-        self.finish(false, host)
+    }
+
+    fn read(self, problem: Option<SourceError>) -> BoardRead {
+        BoardRead {
+            postings: self.postings,
+            complete: problem.is_none() && !self.board.is_feed(),
+            problem,
+        }
     }
 }
 

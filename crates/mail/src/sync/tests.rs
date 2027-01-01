@@ -7,6 +7,7 @@ use jobhelm_core::Signal;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 use super::*;
+use crate::testing::trusting_anything;
 
 const ME: &str = "me@example.test";
 const PASSWORD: &str = "pass \"word\\";
@@ -302,7 +303,7 @@ fn account() -> Account {
 fn checkpoints(reads: &[FolderRead]) -> HashMap<String, Checkpoint> {
     reads
         .iter()
-        .filter_map(|read| Some((read.folder.clone(), read.checkpoint?)))
+        .filter_map(|read| Some((read.folder.clone(), read.checkpoint.clone()?)))
         .collect()
 }
 
@@ -382,6 +383,7 @@ async fn a_second_sync_reads_only_what_is_new() {
         uid_validity: 1,
         last_uid: 1,
         since: "2026-12-11".parse().unwrap(),
+        companies: Vec::new(),
     };
     assert_eq!(first[0].checkpoint, Some(want));
 
@@ -404,7 +406,7 @@ async fn a_second_sync_reads_only_what_is_new() {
         .sync(&checkpoints(&again), &SyncOptions::default())
         .await;
     assert_eq!(subjects(&third), ["Job offer"]);
-    assert_eq!(third[0].checkpoint.unwrap().last_uid, 2);
+    assert_eq!(third[0].checkpoint.as_ref().unwrap().last_uid, 2);
 }
 
 #[tokio::test]
@@ -425,7 +427,10 @@ async fn a_renumbered_folder_is_read_again_with_the_same_ids() {
         .await;
     assert_eq!(second[0].replies, first[0].replies);
     assert_eq!(
-        second[0].checkpoint.map(|c| (c.uid_validity, c.last_uid)),
+        second[0]
+            .checkpoint
+            .as_ref()
+            .map(|c| (c.uid_validity, c.last_uid)),
         Some((2, 1))
     );
 }
@@ -445,7 +450,7 @@ async fn more_days_later_reach_further_back_without_repeating() {
     let second = server.sync(&checkpoints(&first), &more).await;
     assert_eq!(subjects(&second), ["Interview in November"]);
     assert_eq!(
-        second[0].checkpoint.unwrap().since,
+        second[0].checkpoint.as_ref().unwrap().since,
         "2026-11-11".parse().unwrap()
     );
     let third = server
@@ -483,7 +488,10 @@ async fn a_folder_that_fails_does_not_stop_the_others() {
         let server = Server::new(two_folders()).with(fault);
         let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
         assert_eq!(reads[0].error.as_deref(), Some(error));
-        assert_eq!((reads[0].checkpoint, reads[0].replies.len()), (None, 0));
+        assert_eq!(
+            (reads[0].checkpoint.clone(), reads[0].replies.len()),
+            (None, 0)
+        );
         assert_eq!(subjects(&reads), ["Interview two"]);
         assert!(reads[1].checkpoint.is_some());
         assert_eq!(
@@ -528,7 +536,10 @@ async fn a_read_cut_short_gives_no_checkpoint() {
         let server = Server::new(vec![inbox(mails.clone())]).with(fault);
         let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
         assert_eq!(reads[0].error.as_deref(), Some(error));
-        assert_eq!((reads[0].checkpoint, reads[0].replies.len()), (None, 0));
+        assert_eq!(
+            (reads[0].checkpoint.clone(), reads[0].replies.len()),
+            (None, 0)
+        );
     }
 }
 
@@ -623,6 +634,79 @@ async fn a_tracked_company_is_recognised_by_name() {
 }
 
 #[tokio::test]
+async fn mail_from_before_a_company_was_added_is_found_later() {
+    let mut early = mail(1, "x@initech.example", "Initech: your documents", "early");
+    early.day = -15;
+    let mut before = mail(2, "x@initech.example", "Initech: older still", "before");
+    before.day = -40;
+    let server = Server::new(vec![inbox(vec![
+        early,
+        before,
+        mail(3, "a@acme.example", "Interview invitation", "known"),
+        mail(4, "friend@mail.example", "Dinner", "private"),
+    ])]);
+    let with = |names: &[&str]| SyncOptions {
+        companies: names.iter().map(|name| (*name).to_owned()).collect(),
+        ..SyncOptions::default()
+    };
+    let first = server.sync(&HashMap::new(), &with(&["Acme"])).await;
+    assert_eq!(subjects(&first), ["Interview invitation"]);
+
+    // Long after, when thirty days back no longer reach the message.
+    let later = "2027-03-01T12:00:00Z".parse().unwrap();
+    let options = with(&["ACME", "Initech"]);
+    let known = checkpoints(&first);
+    let second = sync_over(&server, &account(), PASSWORD, &known, &options, later)
+        .await
+        .unwrap();
+    assert_eq!(subjects(&second), ["Initech: your documents"]);
+    assert_eq!(second[0].read, 0, "no message is new");
+    assert_eq!(
+        server.bodies().len(),
+        2,
+        "no other message is downloaded, now or again"
+    );
+
+    // Once found, the older mail is left alone.
+    let third = server.sync(&checkpoints(&second), &options).await;
+    assert_eq!((third[0].read, third[0].replies.len()), (0, 0));
+    let searches = |server: &Server| {
+        let log = server.log();
+        log.iter().filter(|line| line.contains("SINCE")).count()
+    };
+    assert_eq!(searches(&server), 2);
+}
+
+#[tokio::test]
+async fn a_search_for_a_new_company_that_fails_is_done_again() {
+    let server = Server::new(vec![inbox(vec![mail(
+        1,
+        "x@initech.example",
+        "Initech: your documents",
+        "x",
+    )])]);
+    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let options = SyncOptions {
+        companies: vec!["Initech".to_owned()],
+        ..SyncOptions::default()
+    };
+    let known = checkpoints(&first);
+    let cut = server.clone().with(Fault::CutFetch);
+    let second = cut.sync(&known, &options).await;
+    assert_eq!(second[0].checkpoint, None);
+    assert!(second[0].error.is_some());
+    let third = server.sync(&known, &options).await;
+    assert_eq!(subjects(&third), ["Initech: your documents"]);
+}
+
+#[test]
+fn a_checkpoint_from_before_companies_were_kept_still_opens() {
+    let json = r#"{"uid_validity":1,"last_uid":42,"since":"2026-12-11"}"#;
+    let checkpoint: Checkpoint = serde_json::from_str(json).unwrap();
+    assert_eq!(checkpoint.companies, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn only_the_start_of_a_large_message_is_downloaded() {
     let body = format!(
         "We would like to invite you to an interview. {}",
@@ -648,7 +732,10 @@ async fn a_large_folder_is_read_in_batches() {
     let server = Server::new(vec![inbox(mails)]);
     let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
     assert_eq!(
-        (reads[0].read, reads[0].checkpoint.unwrap().last_uid),
+        (
+            reads[0].read,
+            reads[0].checkpoint.as_ref().unwrap().last_uid
+        ),
         (450, 900)
     );
     assert_eq!(
@@ -667,11 +754,12 @@ fn a_checkpoint_survives_being_stored() {
         uid_validity: u32::MAX,
         last_uid: 42,
         since: "2026-12-11".parse().unwrap(),
+        companies: Vec::new(),
     };
     let json = serde_json::to_string(&checkpoint).unwrap();
     assert_eq!(
         json,
-        r#"{"uid_validity":4294967295,"last_uid":42,"since":"2026-12-11"}"#
+        r#"{"uid_validity":4294967295,"last_uid":42,"since":"2026-12-11","companies":[]}"#
     );
     assert_eq!(
         serde_json::from_str::<Checkpoint>(&json).unwrap(),
@@ -704,7 +792,7 @@ fn a_sync_can_run_on_any_thread() {
 
 /// Against a real server with real TLS. See `README.md` for how to start it.
 ///
-/// Its certificate is signed by nobody, so this test alone accepts any.
+/// Its certificate is signed by nobody, so this test accepts any.
 #[tokio::test]
 #[ignore = "needs GreenMail; see README.md"]
 async fn greenmail_end_to_end() {
@@ -731,14 +819,7 @@ async fn greenmail_end_to_end() {
     )
     .await;
 
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AnyCertificate))
-        .with_no_client_auth();
-    let tls = Tls::with_config(&account, config);
+    let tls = trusting_anything(&account).unwrap();
     let options = SyncOptions::default();
 
     // The library itself refuses this certificate.
@@ -788,8 +869,8 @@ async fn greenmail_end_to_end() {
     .await
     .unwrap();
     assert_eq!(
-        (again[0].read, again[0].checkpoint),
-        (0, first[0].checkpoint)
+        (again[0].read, again[0].checkpoint.as_ref()),
+        (0, first[0].checkpoint.as_ref())
     );
 }
 
@@ -812,44 +893,4 @@ async fn send_mail(port: u16, from: &str, message: &str) {
         assert!(answer.starts_with(['2', '3']), "{step}: {answer}");
     }
     let _ = smtp.read_to_end(&mut Vec::new()).await;
-}
-
-#[derive(Debug)]
-struct AnyCertificate;
-
-impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
-    fn verify_server_cert(
-        &self,
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _: &[u8],
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _: &[u8],
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
 }

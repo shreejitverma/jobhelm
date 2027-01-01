@@ -3,7 +3,6 @@ import { CatalogPicker } from "../app/boards.tsx";
 import { useBoards, useCv, useMail } from "../app/data.ts";
 import { ANYTHING, LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail } from "../app/mail.tsx";
-import { useRefresh } from "../app/refresh.tsx";
 import { UploadArea } from "../app/upload.tsx";
 import { setPreference, usePreferences } from "../lib/preferences.ts";
 import { navigate } from "../lib/router.ts";
@@ -17,7 +16,6 @@ const STEPS = ["looking", "boards", "cv", "mail"] as const;
 /** Four short steps for the first visit. Each one saves as it goes, so leaving loses nothing. */
 export function SetupPage() {
   const notify = useNotify();
-  const { start } = useRefresh();
   const boards = useBoards();
   const cv = useCv();
   const mail = useMail();
@@ -43,8 +41,8 @@ export function SetupPage() {
   const finish = () => {
     setPreference("setupDone", true);
     navigate("today", {}, true);
-    if (watching > 0) void start();
-    else notify.say(m.setup.doneNoBoards);
+    // Each board was read when it was added, so there is nothing to start.
+    if (watching === 0) notify.say(m.setup.doneNoBoards);
   };
   const forward = () => (last ? finish() : setIndex(index + 1));
 

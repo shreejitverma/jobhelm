@@ -13,9 +13,22 @@ key: string,
  */
 company: string, 
 /**
+ * The service it is on, such as `Greenhouse`.
+ */
+service: string, 
+/**
+ * True for a feed of recent jobs from many employers.
+ */
+is_feed: boolean, 
+/**
  * When jobs were last read from it.
  */
 last_read: string | null, 
+/**
+ * When it may be read again, unless that is now: services ask for a pause
+ * between reads.
+ */
+next_read: string | null, 
 /**
  * Jobs it lists now.
  */
@@ -23,4 +36,8 @@ open_jobs: number,
 /**
  * What went wrong the last time, if anything did.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Something to check, such as whether the link is right. Not a failure.
+ */
+question: string | null, };

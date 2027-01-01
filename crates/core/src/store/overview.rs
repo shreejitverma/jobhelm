@@ -8,12 +8,17 @@ use ts_rs::TS;
 
 use super::{
     Result, Store, applications,
+    people::FollowUp,
     sql::{At, Code, local_day},
 };
-use crate::{Application, Stage};
+use crate::{Application, FoundThrough, Stage};
 
 /// Days without news after which an open application counts as stale.
 const STALE_AFTER_DAYS: i32 = 14;
+/// Days after which an application without an interview counts as not leading to one.
+const OUTCOME_AFTER_DAYS: i32 = 21;
+/// Applications a way of finding jobs needs before its interviews are shown.
+const ENOUGH: u32 = 10;
 /// Weeks of history in [`Overview::weeks`], with the current one.
 const WEEKS: i64 = 12;
 
@@ -34,6 +39,57 @@ pub struct Overview {
     pub stale: Vec<StaleApplication>,
     /// Applications sent in each of the last 12 weeks, oldest first.
     pub weeks: Vec<WeekCount>,
+    /// Referrals the user asked for about a week ago.
+    pub follow_ups: Vec<FollowUp>,
+    /// Which ways of finding a job lead to interviews, as far as that is known.
+    pub sources: SourceInsight,
+}
+
+/// What the user's own numbers say about ways of finding jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct SourceInsight {
+    /// Each way that was used, most used first.
+    pub counts: Vec<SourceCount>,
+    /// What can be said about them.
+    pub verdict: SourceVerdict,
+}
+
+/// How one way of finding jobs turned out.
+///
+/// Only applications with an outcome count: those that reached an interview,
+/// were closed, or have waited three weeks. Newer ones would make a way look
+/// worse than it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct SourceCount {
+    /// The way.
+    pub found_through: FoundThrough,
+    /// Applications with an outcome.
+    pub applications: u32,
+    /// How many of them reached an interview. `None` while there are too few
+    /// applications for that to mean anything.
+    pub interviews: Option<u32>,
+}
+
+/// What the numbers allow to be said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub enum SourceVerdict {
+    /// Fewer than two ways have enough applications to compare.
+    NotEnough {
+        /// How many applications a way needs.
+        needed: u32,
+    },
+    /// The differences are small enough to be chance.
+    NoClearDifference,
+    /// One way leads to interviews more often than every other, by more than
+    /// chance would explain.
+    Clear {
+        /// That way.
+        best: FoundThrough,
+    },
 }
 
 /// A stage and a number of applications.
@@ -156,6 +212,8 @@ impl Store {
             due: due.into_iter().cloned().collect(),
             stale,
             weeks: weeks(&tracks, today),
+            follow_ups: self.follow_ups(today)?,
+            sources: sources(&tracks, today),
         })
     }
 
@@ -236,6 +294,72 @@ fn quiet_days(track: &Track, today: Date) -> Option<u32> {
     (days >= STALE_AFTER_DAYS)
         .then(|| u32::try_from(days).ok())
         .flatten()
+}
+
+/// Compares ways of finding jobs, and says no more than the numbers allow.
+fn sources(tracks: &[Track], today: Date) -> SourceInsight {
+    let mut counts = Vec::new();
+    let mut ranges = Vec::new();
+    for found_through in FoundThrough::ALL {
+        let with_outcome = tracks.iter().filter(|track| {
+            track.application.draft.found_through == Some(found_through)
+                && has_outcome(track, today)
+        });
+        let (mut applications, mut interviews) = (0, 0);
+        for track in with_outcome {
+            applications += 1;
+            interviews += u32::from(track.furthest as u8 >= Stage::Interview as u8);
+        }
+        if applications == 0 {
+            continue;
+        }
+        let enough = applications >= ENOUGH;
+        if enough {
+            ranges.push((found_through, likely_share(interviews, applications)));
+        }
+        counts.push(SourceCount {
+            found_through,
+            applications,
+            interviews: enough.then_some(interviews),
+        });
+    }
+    counts.sort_by_key(|count| std::cmp::Reverse(count.applications));
+    let clear = ranges.iter().find(|(way, (lowest, _))| {
+        ranges
+            .iter()
+            .filter(|(other, _)| other != way)
+            .all(|(_, (_, highest))| lowest > highest)
+    });
+    SourceInsight {
+        counts,
+        verdict: match clear {
+            _ if ranges.len() < 2 => SourceVerdict::NotEnough { needed: ENOUGH },
+            Some((best, _)) => SourceVerdict::Clear { best: *best },
+            None => SourceVerdict::NoClearDifference,
+        },
+    }
+}
+
+/// True when the application was sent and is no longer simply waiting.
+fn has_outcome(track: &Track, today: Date) -> bool {
+    track.sent_on.is_some_and(|sent_on| {
+        track.furthest as u8 >= Stage::Interview as u8
+            || track.application.draft.stage.is_closed()
+            || (today - sent_on).get_days() >= OUTCOME_AFTER_DAYS
+    })
+}
+
+/// The range that holds the true share 19 times out of 20 (Wilson's interval).
+/// It is wide for small numbers, which is the point.
+fn likely_share(part: u32, whole: u32) -> (f64, f64) {
+    const Z: f64 = 1.96;
+    let (part, whole) = (f64::from(part), f64::from(whole));
+    let share = part / whole;
+    let spread = Z * Z / whole;
+    let middle = (share + spread / 2.0) / (1.0 + spread);
+    let reach =
+        Z * (share * (1.0 - share) / whole + spread / (4.0 * whole)).sqrt() / (1.0 + spread);
+    (middle - reach, middle + reach)
 }
 
 fn weeks(tracks: &[Track], today: Date) -> Vec<WeekCount> {

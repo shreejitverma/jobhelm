@@ -1,8 +1,8 @@
 //! Applications as a spreadsheet.
 
-use jobhelm_core::{Application, Stage};
+use jobhelm_core::{Application, FoundThrough, Stage};
 
-const HEADER: [&str; 11] = [
+const HEADER: [&str; 14] = [
     "Company",
     "Role",
     "Stage",
@@ -11,6 +11,9 @@ const HEADER: [&str; 11] = [
     "Next action on",
     "Link",
     "Notes",
+    "Found through",
+    "Worked there before",
+    "CV",
     "Added",
     "Changed",
     "Id",
@@ -32,6 +35,12 @@ pub(crate) fn csv(applications: &[Application]) -> Result<Vec<u8>, csv::Error> {
             day(draft.next_action_on).unwrap_or_default(),
             draft.url.clone(),
             draft.notes.clone(),
+            draft
+                .found_through
+                .map_or("", found_through_name)
+                .to_owned(),
+            if draft.worked_there_before { "Yes" } else { "" }.to_owned(),
+            application.cv_name.clone().unwrap_or_default(),
             application.created_at.to_string(),
             application.updated_at.to_string(),
             application.id.to_string(),
@@ -52,6 +61,18 @@ fn harmless(cell: String) -> String {
         format!("'{cell}")
     } else {
         cell
+    }
+}
+
+/// A way of finding a job as people say it.
+pub(crate) const fn found_through_name(way: FoundThrough) -> &'static str {
+    match way {
+        FoundThrough::EmployerSite => "Employer site",
+        FoundThrough::JobBoard => "Job board",
+        FoundThrough::Referral => "Referral",
+        FoundThrough::Recruiter => "Recruiter",
+        FoundThrough::Event => "Event",
+        FoundThrough::Other => "Other",
     }
 }
 

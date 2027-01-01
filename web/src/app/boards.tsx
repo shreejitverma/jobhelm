@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { BoardStatus, CatalogEntry } from "../api/types.ts";
-import { formatAgo } from "../lib/format.ts";
+import { formatAgo, formatTime } from "../lib/format.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
@@ -31,10 +31,12 @@ export function WatchedBoards() {
                     <p className="font-semibold">{board.company}</p>
                     <Facts
                       items={[
+                        board.service !== board.company && board.service,
                         m.boards.openJobs(board.open_jobs),
                         board.last_read
                           ? m.boards.lastRead(formatAgo(board.last_read))
                           : m.boards.neverRead,
+                        board.next_read && m.boards.nextRead(formatTime(board.next_read)),
                       ]}
                     />
                     {board.error && (
@@ -170,7 +172,7 @@ function CatalogList({ entries, watched }: { entries: CatalogEntry[]; watched: B
   const keys = new Set(watched.map((board) => board.key));
   // New choices come first. The order is set once, so rows stay put while you press buttons.
   const [ordered] = useState(() =>
-    [...entries].sort((a, b) => Number(keys.has(a.key)) - Number(keys.has(b.key))),
+    [...entries].sort((a, b) => Number(keys.has(a.board)) - Number(keys.has(b.board))),
   );
   const [word, setWord] = useState("");
   const [field, setField] = useState("");
@@ -214,7 +216,7 @@ function CatalogList({ entries, watched }: { entries: CatalogEntry[]; watched: B
       ) : (
         <ul aria-label={m.boards.catalogTitle} className="grid gap-3 sm:grid-cols-2">
           {shown.map((entry) => (
-            <CatalogRow key={entry.key} entry={entry} watched={keys.has(entry.key)} />
+            <CatalogRow key={entry.board} entry={entry} watched={keys.has(entry.board)} />
           ))}
         </ul>
       )}
@@ -233,9 +235,9 @@ function CatalogRow({ entry, watched }: { entry: CatalogEntry; watched: boolean 
   const toggle = async () => {
     setBusy(true);
     try {
-      if (watched) await api.removeBoard(entry.key);
+      if (watched) await api.removeBoard(entry.board);
       else {
-        const board = await api.addBoard({ url: entry.key, company: entry.company });
+        const board = await api.addBoard({ url: entry.board, company: entry.company });
         if (board.error) notify.problem(m.boards.addedButFailed(board.company));
       }
       await invalidate("boards", "jobs");

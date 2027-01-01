@@ -1,0 +1,359 @@
+//! Jobs: listing them, opening one, and adding one the user found elsewhere.
+
+use std::collections::HashMap;
+
+use jiff::{SignedDuration, Timestamp};
+use jobhelm_core::{Job, JobQuery, Posting, StoreError};
+use jobhelm_sources::{Match, Place, level_of, matches, place_of};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{App, Kind, Problem, boards, live::sentence};
+
+/// The source of jobs the user added as text.
+pub const ADDED: &str = "added";
+
+/// How long a description that was fetched on its own is good for.
+const DESCRIPTION_LIFE: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// A stored job and what to say about where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct ListedJob {
+    /// The job.
+    #[serde(flatten)]
+    pub job: Job,
+    /// The service it was read from, such as `Remotive`; empty when the user
+    /// added it as text.
+    pub service: String,
+    /// True when it comes from a feed of other sites' jobs. Show the service's
+    /// name next to a link to the posting: the feeds ask for that.
+    pub from_feed: bool,
+    /// The user added it as text, so no board keeps it up to date.
+    pub added_by_user: bool,
+    /// The place asked for may or may not be where this job is.
+    pub location_unclear: bool,
+    /// Why the description could not be fetched. Only when one job is opened.
+    pub description_error: Option<String>,
+}
+
+/// Jobs that fit a search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct JobList {
+    /// The jobs on this page.
+    pub items: Vec<ListedJob>,
+    /// How many there are on all pages.
+    pub total: u32,
+    /// The place asked for is not one JobHelm knows, so jobs everywhere are shown.
+    pub place_unknown: bool,
+}
+
+/// A job the user found somewhere.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct NewJob {
+    /// A link to it. Enough on its own when it is on a board JobHelm can read.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub url: Option<String>,
+    /// Its description, as text.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub text: Option<String>,
+    /// The job title. Needed with a text.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    /// The employer. Needed with a text.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub company: Option<String>,
+    /// Where it is.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub location: Option<String>,
+}
+
+/// What adding a job did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct AddedJob {
+    /// The job.
+    pub job: ListedJob,
+    /// False when it was there already.
+    pub is_new: bool,
+    /// The board it is on, when the user could follow it and does not yet.
+    pub can_follow: Option<String>,
+}
+
+/// The places that locations mean. Reading one takes a while, and many jobs
+/// share one, so each is read once.
+pub(crate) type Places = HashMap<String, Place>;
+
+/// Jobs that fit the query, newest first, and that are in `place` or may be.
+pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Problem> {
+    let place = place.trim();
+    let wanted = place_of(place);
+    let is_known = wanted.remote || !wanted.countries.is_empty();
+    let place_unknown = !place.is_empty() && !is_known;
+    if place.is_empty() || place_unknown {
+        let page = app.with_store(move |store| store.jobs(&query)).await?;
+        return Ok(JobList {
+            items: page.items.into_iter().map(|job| listed(app, job)).collect(),
+            total: page.total,
+            place_unknown,
+        });
+    }
+    let places = app.clone();
+    let (page, fits) = app
+        .with_store(move |store| {
+            let mut known = places.places();
+            let fits: HashMap<String, Match> = store
+                .locations()?
+                .into_iter()
+                .map(|location| {
+                    let place = known
+                        .entry(location.clone())
+                        .or_insert_with_key(|location| place_of(location));
+                    let fit = matches(place, &wanted);
+                    (location, fit)
+                })
+                .filter(|(_, fit)| *fit != Match::No)
+                .collect();
+            drop(known);
+            let query = JobQuery {
+                locations: Some(fits.keys().cloned().collect()),
+                ..query
+            };
+            Ok((store.jobs(&query)?, fits))
+        })
+        .await?;
+    let items = page.items.into_iter().map(|job| {
+        let location_unclear = fits.get(&job.posting.location) == Some(&Match::Maybe);
+        ListedJob {
+            location_unclear,
+            ..listed(app, job)
+        }
+    });
+    Ok(JobList {
+        items: items.collect(),
+        total: page.total,
+        place_unknown: false,
+    })
+}
+
+/// One job with its description, which some boards only give one at a time. It
+/// is fetched when the job is opened, and again after a week. If that fails,
+/// what is there stays, with the reason.
+pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
+    let job = app
+        .with_store(move |store| store.job(id)?.ok_or(StoreError::NotFound("job")))
+        .await?;
+    let posting = &job.posting;
+    let now = Timestamp::now();
+    let is_old = job
+        .described_at
+        .is_some_and(|at| now.duration_since(at) > DESCRIPTION_LIFE);
+    // A closed posting is gone from its board. What was kept is all there is.
+    let fetch = job.closed_at.is_none() && (posting.description.is_empty() || is_old);
+    if !fetch || posting.source == ADDED {
+        return Ok(listed(app, job));
+    }
+    let fetched = app
+        .services()
+        .description(&posting.source, &posting.external_id)
+        .await;
+    Ok(match fetched {
+        Ok(Some(text)) if !text.trim().is_empty() => {
+            let job = app
+                .with_store(move |store| store.set_description(id, text.trim(), now))
+                .await?;
+            listed(app, job)
+        }
+        Ok(_) => listed(app, job),
+        Err(error) => ListedJob {
+            description_error: Some(error.0),
+            ..listed(app, job)
+        },
+    })
+}
+
+/// Keeps a job the user found, so that it is still there when the posting is
+/// gone. A link is read only when it is on a board JobHelm may read.
+pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
+    let given = |field: &Option<String>| field.as_deref().unwrap_or_default().trim().to_owned();
+    let (url, text) = (given(&new.url), given(&new.text));
+    if !url.is_empty() && !is_web_link(&url) {
+        return Err(Problem::invalid(
+            "The link must start with https://. Copy it from the top of your browser.",
+        ));
+    }
+    if !url.is_empty() {
+        let link = url.clone();
+        let known = app.with_store(move |store| store.job_by_url(&link)).await?;
+        if let Some(job) = known.filter(|job| job.posting.source != ADDED || text.is_empty()) {
+            return finish(app, job, false).await;
+        }
+        // A shared link can have extra parts that the stored one does not.
+        if let Some(source) = app.services().board_key(&url) {
+            let link = url.clone();
+            let known = app
+                .with_store(move |store| {
+                    let links = store.links(&source)?;
+                    let all = links.iter().map(|(_, link)| link.as_str());
+                    match boards::find_by_link(all, &link) {
+                        Some(index) => store.job(links[index].0),
+                        None => Ok(None),
+                    }
+                })
+                .await?;
+            if let Some(job) = known {
+                return finish(app, job, false).await;
+            }
+        }
+    }
+    let posting = if text.is_empty() {
+        if url.is_empty() {
+            return Err(Problem::invalid("Paste a link or the text of the job."));
+        }
+        boards::posting_at(app, &url).await?
+    } else {
+        let (title, company) = (given(&new.title), given(&new.company));
+        if title.is_empty() || company.is_empty() {
+            return Err(Problem::invalid("Add the job title and the employer."));
+        }
+        Posting {
+            source: ADDED.into(),
+            // The same link, or the same text, is the same job.
+            external_id: if url.is_empty() {
+                fingerprint(&[&title, &company, &text])
+            } else {
+                url.clone()
+            },
+            level: level_of(&title),
+            company,
+            title,
+            url,
+            location: given(&new.location),
+            workplace: None,
+            posted_on: None,
+            description: text,
+            pay: None,
+        }
+    };
+    let (job, is_new) = app
+        .with_store(move |store| store.add_job(&posting, Timestamp::now()))
+        .await?;
+    finish(app, job, is_new).await
+}
+
+async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> {
+    let source = job.posting.source.clone();
+    let can_follow = source != ADDED && !boards::is_watched(app, &source).await?;
+    Ok(AddedJob {
+        job: listed(app, job),
+        is_new,
+        can_follow: can_follow.then_some(source),
+    })
+}
+
+/// Removes a job the user added as text.
+pub async fn remove(app: &App, id: i64) -> Result<(), Problem> {
+    app.with_store(move |store| store.delete_job(id, ADDED))
+        .await
+}
+
+fn is_web_link(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !url.contains(char::is_whitespace)
+}
+
+/// A short name for a text that is the same in every version (64-bit FNV-1a,
+/// with the length).
+fn fingerprint(parts: &[&str]) -> String {
+    let joined = parts.join("\n");
+    let hash = joined
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("text:{hash:016x}:{}", joined.len())
+}
+
+fn listed(app: &App, job: Job) -> ListedJob {
+    let source = &job.posting.source;
+    let added_by_user = source == ADDED;
+    let rules = app.services().board_rules(source);
+    ListedJob {
+        service: match rules {
+            Some(rules) => rules.service.to_owned(),
+            None if added_by_user => String::new(),
+            None => source.clone(),
+        },
+        from_feed: rules.is_some_and(|rules| rules.is_feed),
+        added_by_user,
+        location_unclear: false,
+        description_error: None,
+        job,
+    }
+}
+
+/// Why a link cannot be read, for the sites people ask about most, and what to
+/// do instead. `None` for a link that says nothing about why.
+pub(crate) fn why_not_readable(url: &str) -> Option<&'static str> {
+    let lower = url.to_lowercase();
+    let rest = lower
+        .split_once("://")
+        .map_or(lower.as_str(), |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    if under("linkedin.com") || host.contains("indeed.") || host.contains("glassdoor.") {
+        Some("This site does not allow apps to read its jobs.")
+    } else if host.contains("myworkdayjobs.") || under("workday.com") || under("myworkday.com") {
+        Some("JobHelm cannot read jobs on Workday yet.")
+    } else if host.contains("personio.") {
+        Some("JobHelm cannot read jobs on Personio yet.")
+    } else {
+        None
+    }
+}
+
+/// Asks for the text of a job, with the reason why the link is not enough.
+pub(crate) fn needs_text(reason: &str) -> Problem {
+    Problem::new(
+        Kind::NeedsText,
+        format!("{reason} Copy the text of the job and paste it here, and JobHelm will keep it."),
+    )
+}
+
+/// The problem with a board, as a sentence of its own.
+pub(crate) fn said(error: &jobhelm_sources::SourceError) -> String {
+    sentence(&error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sites_that_cannot_be_read_are_named() {
+        for (url, word) in [
+            ("https://www.linkedin.com/jobs/view/1", "does not allow"),
+            ("https://uk.indeed.com/viewjob?jk=1", "does not allow"),
+            ("https://acme.wd5.myworkdayjobs.com/en-US/x", "Workday"),
+            ("https://acme.jobs.personio.de/job/1", "Personio"),
+        ] {
+            assert!(why_not_readable(url).unwrap().contains(word), "{url}");
+        }
+        assert_eq!(why_not_readable("https://acme.example/linkedin.com"), None);
+    }
+
+    #[test]
+    fn a_fingerprint_depends_on_every_part() {
+        let one = fingerprint(&["Nurse", "Acme", "Care"]);
+        assert_eq!(one, fingerprint(&["Nurse", "Acme", "Care"]));
+        assert_ne!(one, fingerprint(&["Nurse", "Acme", "Cara"]));
+    }
+}

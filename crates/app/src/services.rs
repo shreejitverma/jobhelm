@@ -1,14 +1,15 @@
-//! The parts of JobHelm that other crates provide.
+//! What JobHelm asks of job boards, mail servers, and AI providers.
 //!
-//! Types those crates own pass through as JSON, so this crate does not depend
-//! on their shape.
+//! All of it reaches beyond this computer, so tests put a pretend version in its
+//! place. Checking a CV does not, and is called where it is needed.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
-use jobhelm_core::{Posting, Reply};
+use jobhelm_ai::{CvAdvice, SuggestedModel};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_sources::{BoardRead, SourceError};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ts_rs::TS;
 
 use crate::secrets::Secret;
@@ -21,46 +22,15 @@ pub struct ServiceError(pub String);
 /// Shorthand for results from the parts.
 pub type ServiceResult<T> = Result<T, ServiceError>;
 
-/// What one job board published.
-#[derive(Debug, Clone, Default)]
-pub struct BoardRead {
-    /// The postings. Their `source` is the board's key.
-    pub postings: Vec<Posting>,
-    /// False when some could not be read.
-    pub complete: bool,
-}
-
-/// A mailbox, without its password.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MailAccount {
-    /// The address, which is also the name to log in with.
-    pub address: String,
-    /// The IMAP server.
-    pub host: String,
-    /// Its TLS port.
-    pub port: u16,
-}
-
-/// What one mail folder held.
-#[derive(Debug, Clone, Default)]
-pub struct FolderRead {
-    /// The folder's name.
-    pub folder: String,
-    /// Messages about applications.
-    pub replies: Vec<Reply>,
-    /// Where to continue next time. Only after a complete read.
-    pub checkpoint: Option<Value>,
-    /// What went wrong, if anything did.
-    pub error: Option<String>,
-}
-
-/// A CV that could be read.
-#[derive(Debug, Clone)]
-pub struct ReadCv {
-    /// Its plain text.
-    pub text: String,
-    /// All that was read, for [`Services::review_cv`].
-    pub document: Value,
+/// What kind of board one is, and how it may be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardRules {
+    /// The service's name, to show as the source of its jobs.
+    pub service: &'static str,
+    /// It lists recent jobs only, so its reads are never complete.
+    pub is_feed: bool,
+    /// The shortest time to leave between two reads.
+    pub min_interval: Duration,
 }
 
 /// The kinds of AI provider.
@@ -87,37 +57,38 @@ pub struct AiConnection {
     pub key: Option<Secret>,
 }
 
-/// Everything JobHelm asks of its other parts.
+/// Everything JobHelm asks of the world outside.
 #[async_trait]
 pub trait Services: Send + Sync {
     /// The key of the board behind a link, or `None` when it is not one JobHelm
     /// can read. A board's own key is accepted too.
     fn board_key(&self, link: &str) -> Option<String>;
+    /// What to know about a board. `None` when this version cannot read it.
+    fn board_rules(&self, key: &str) -> Option<BoardRules>;
     /// Reads a board.
-    async fn read_board(&self, key: &str, company: Option<&str>) -> ServiceResult<BoardRead>;
-    /// The starter list of boards: `CatalogEntry[]`.
-    fn catalog(&self) -> ServiceResult<Value>;
+    async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError>;
+    /// Fetches one job's description, for boards whose list leaves it out.
+    async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>>;
 
     /// The mail server for an address, when it is a well-known one.
     fn guess_mail_host(&self, address: &str) -> Option<String>;
     /// Checks that the mailbox can be opened.
-    async fn test_login(&self, account: &MailAccount, password: &Secret) -> ServiceResult<()>;
+    async fn test_login(&self, account: &Account, password: &Secret) -> ServiceResult<()>;
     /// Reads what is new since the checkpoints, which are kept by folder.
     async fn read_mail(
         &self,
-        account: &MailAccount,
+        account: &Account,
         password: &Secret,
-        checkpoints: &HashMap<String, Value>,
-        companies: &[String],
+        checkpoints: &HashMap<String, Checkpoint>,
+        options: &SyncOptions,
     ) -> ServiceResult<Vec<FolderRead>>;
 
-    /// Reads a CV file. May block.
-    fn read_cv(&self, bytes: &[u8], file_name: &str) -> ServiceResult<ReadCv>;
-    /// Checks a CV, against a job when there is one: `CvReview`. May block.
-    fn review_cv(&self, document: &Value, job: Option<&str>) -> ServiceResult<Value>;
-
-    /// Suggests better wording: `CvAdvice`.
-    async fn improve_cv(&self, ai: &AiConnection, cv: &str, job: &str) -> ServiceResult<Value>;
+    /// Checks that a connection makes sense. Nothing is sent.
+    fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()>;
+    /// Models to offer.
+    fn suggested_models(&self) -> &'static [SuggestedModel];
+    /// Suggests better wording.
+    async fn improve_cv(&self, ai: &AiConnection, cv: &str, job: &str) -> ServiceResult<CvAdvice>;
     /// Drafts a cover letter.
     async fn cover_letter(
         &self,

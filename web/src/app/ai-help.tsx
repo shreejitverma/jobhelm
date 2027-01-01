@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
-import type { AiStatus, CvAdvice, JobChoice } from "../api/types.ts";
+import type { AiStatus, AiText, CvAdvice, FactWarning, JobChoice } from "../api/types.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -15,10 +15,13 @@ const TOOLS = (Object.keys(m.cv.aiTabs) as Tool[]).map((value) => ({
   label: m.cv.aiTabs[value],
 }));
 
-/** Names where the text would go, so the user can decide. */
-function destination(ai: AiStatus): string {
-  if (ai.provider === "anthropic") return "Anthropic";
-  return ai.base_url ?? ai.provider ?? "";
+/** Says where the text would go, so the user can decide. */
+function privacyNote(ai: AiStatus): string {
+  if (ai.provider === "anthropic") return m.cv.aiPrivacy("Anthropic");
+  const address = ai.base_url ?? "";
+  const host = URL.canParse(address) ? new URL(address).hostname : "";
+  const here = ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  return here ? m.cv.aiPrivacyLocal(address) : m.cv.aiPrivacy(address);
 }
 
 export function AiHelp({ job }: { job: JobChoice | null }) {
@@ -50,7 +53,7 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
                 onChange={setTool}
               />
               <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
-                {m.cv.aiPrivacy(destination(status))}
+                {privacyNote(status)}
               </p>
               {/* A new job starts each tool again, so a draft never belongs to the wrong one. */}
               {tool === "improve" && <Improve key={jobKey} job={job} />}
@@ -140,18 +143,19 @@ function Improve({ job }: { job: JobChoice }) {
   );
 }
 
-/** Marks each phrase the CV does not state. The words "Check these facts" follow in text too. */
-function marked(text: string, phrases: string[]): ReactNode {
-  const found = phrases.filter((phrase) => phrase && text.includes(phrase));
-  if (found.length === 0) return text;
-  const pattern = new RegExp(
-    `(${found
-      .sort((a, b) => b.length - a.length)
-      .map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("|")})`,
-  );
+/** Marks each fact the CV does not have. What to do about them follows in words. */
+function Marked({ text, warnings }: { text: string; warnings: FactWarning[] }) {
+  const phrases = warnings
+    .map((warning) => warning.text)
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (phrases.length === 0) return text;
+  // Whole words only, so that "4" is not marked inside "2014".
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(${phrases.join("|")})(?![\\p{L}\\p{N}])`, "gu");
+  // Every second piece is one of the phrases.
   return text.split(pattern).map((part, index) =>
-    found.includes(part) ? (
+    index % 2 === 1 ? (
       <mark
         // biome-ignore lint/suspicious/noArrayIndexKey: pieces of one fixed text
         key={index}
@@ -165,14 +169,27 @@ function marked(text: string, phrases: string[]): ReactNode {
   );
 }
 
+function FactsToCheck({ warnings }: { warnings: FactWarning[] }) {
+  if (warnings.length === 0) return null;
+  return (
+    <Note tone="warn" title={m.cv.checkFacts}>
+      <ul className="list-disc pl-4 text-foreground">
+        {warnings.map((warning) => (
+          <li key={warning.text}>{warning.message}</li>
+        ))}
+      </ul>
+    </Note>
+  );
+}
+
 export function Advice({ advice }: { advice: CvAdvice }) {
-  if (advice.edits.length === 0) return <p>{m.cv.improveNone}</p>;
   return (
     <div className="space-y-5">
       {advice.summary && <PlainText text={advice.summary} className="text-sm" />}
+      {advice.edits.length === 0 && <p>{m.cv.improveNone}</p>}
       <ol className="space-y-5">
         {advice.edits.map((edit, index) => (
-          <li key={edit.before + edit.after} className="rounded-card border bg-card">
+          <li key={edit.original} className="rounded-card border bg-card">
             <h3 className="label-mono border-b px-5 py-3">
               {m.cv.editTitle(index + 1, advice.edits.length)}
             </h3>
@@ -181,36 +198,32 @@ export function Advice({ advice }: { advice: CvAdvice }) {
                 <p className="mb-2 text-[0.8125rem] font-medium text-muted-foreground">
                   {m.cv.before}
                 </p>
-                <PlainText text={edit.before} className="text-sm text-muted-foreground" />
+                <PlainText text={edit.original} className="text-sm text-muted-foreground" />
               </div>
               <div className="p-5">
                 <p className="mb-2 text-[0.8125rem] font-medium text-accent">{m.cv.after}</p>
                 <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">
-                  {marked(edit.after, edit.check)}
+                  <Marked text={edit.suggested} warnings={edit.warnings} />
                 </p>
               </div>
             </div>
-            {edit.check.length > 0 && (
+            {edit.warnings.length > 0 && (
               <div className="border-t px-5 py-4">
-                <Note tone="warn" title={m.cv.checkFacts}>
-                  <ul className="list-disc pl-4 text-foreground">
-                    {edit.check.map((fact) => (
-                      <li key={fact}>{fact}</li>
-                    ))}
-                  </ul>
-                  <p className="mt-1">{m.cv.checkFactsBody}</p>
-                </Note>
+                <FactsToCheck warnings={edit.warnings} />
               </div>
             )}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
               <p className="min-w-0 flex-1 basis-52 text-[0.8125rem] leading-relaxed text-muted-foreground">
                 {edit.reason}
               </p>
-              <CopyButton text={edit.after} label={m.cv.copySuggestion(index + 1)} />
+              <CopyButton text={edit.suggested} label={m.cv.copySuggestion(index + 1)} />
             </div>
           </li>
         ))}
       </ol>
+      {advice.left_out > 0 && (
+        <p className="text-sm text-muted-foreground">{m.cv.leftOut(advice.left_out)}</p>
+      )}
       {advice.gaps.length > 0 && (
         <div>
           <p className="mb-2 text-sm font-semibold">{m.cv.gaps}</p>
@@ -255,11 +268,11 @@ function Writer({
   placeholder: string;
   button: string;
   optional?: boolean;
-  write: (input: string) => Promise<{ text: string }>;
+  write: (input: string) => Promise<AiText>;
 }) {
   const [input, setInput] = useState("");
   const [needed, setNeeded] = useState(false);
-  const { busy, error, result, run } = useRequest<{ text: string }>();
+  const { busy, error, result, run } = useRequest<AiText>();
   return (
     <form
       className="space-y-5"
@@ -292,7 +305,14 @@ function Writer({
             </div>
             <CopyButton text={result.text} />
           </div>
-          <PlainText text={result.text} className="max-w-prose text-[0.9375rem]" />
+          <p className="max-w-prose text-[0.9375rem] leading-relaxed break-words whitespace-pre-wrap">
+            <Marked text={result.text} warnings={result.warnings} />
+          </p>
+          {result.warnings.length > 0 && (
+            <div className="mt-5">
+              <FactsToCheck warnings={result.warnings} />
+            </div>
+          )}
         </Card>
       )}
     </form>

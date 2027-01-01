@@ -1,5 +1,6 @@
 //! Which messages are about a job application, judged from headers alone.
 
+use crate::message::Head;
 use crate::pattern::Pattern;
 
 /// Applicant tracking, scheduling, and assessment services. Their mail is about
@@ -90,6 +91,15 @@ impl Companies {
         // Two-letter names match too much ordinary text to be evidence on their own.
         let names = names.iter().map(|name| name.trim().to_lowercase());
         Self(names.filter(|name| name.chars().count() > 2).collect())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// True when the sender's name or the subject holds one of the names.
+    pub(crate) fn named_in_head(&self, head: &Head) -> bool {
+        self.named_in(&head.from_name) || self.named_in(&head.subject)
     }
 
     /// True when a name stands in the text as whole words.

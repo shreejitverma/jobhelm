@@ -39,11 +39,12 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
         let query = [("page", &*number.to_string())];
         let page: Answer = match source.get(HOST, &["api", "job-board-api"], &query).await {
             Ok(page) => page,
-            Err(error) => return found.stopped(error, HOST),
+            Err(error) => return found.stopped(error),
         };
-        let last = page.data.is_empty() || page.links.next.is_none();
+        let last = page.links.next.is_none();
         found.add(page.data, |job: Job| {
             Some(Draft {
+                pay: None,
                 external_id: job.slug,
                 company: job.company_name,
                 title: job.title,
@@ -58,8 +59,8 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
             })
         });
         if last {
-            break;
+            return found.finish(true, HOST);
         }
     }
-    found.finish(true, HOST)
+    found.finish(false, HOST)
 }

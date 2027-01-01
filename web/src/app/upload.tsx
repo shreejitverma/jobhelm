@@ -1,29 +1,25 @@
 import { type DragEvent, useId, useRef, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { invalidate, setResource } from "../api/store.ts";
+import type { SavedCv } from "../api/types.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
+import { TextArea } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
 const ACCEPTED = [".pdf", ".docx", ".md", ".txt"];
 
-/** Sends a CV file to JobHelm on this computer. Nothing leaves the machine. */
+/** Gives a CV to JobHelm on this computer. Nothing leaves the machine. */
 function useUpload() {
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const upload = async (file: File | undefined) => {
-    if (!file) return;
-    const name = file.name.toLowerCase();
-    if (!ACCEPTED.some((ending) => name.endsWith(ending))) {
-      setError(m.cv.wrongType);
-      return;
-    }
+  const keep = async (send: () => Promise<SavedCv>) => {
     setBusy(true);
     setError(undefined);
     try {
-      const cv = await api.uploadCv(file);
+      const cv = await send();
       setResource("cv", cv);
       await invalidate("review");
       notify.say(m.cv.uploaded(cv.file_name));
@@ -33,7 +29,13 @@ function useUpload() {
       setBusy(false);
     }
   };
-  return { busy, error, upload };
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    const name = file.name.toLowerCase();
+    if (ACCEPTED.some((ending) => name.endsWith(ending))) await keep(() => api.uploadCv(file));
+    else setError(m.cv.wrongType);
+  };
+  return { busy, error, upload, paste: (text: string) => keep(() => api.pasteCv(text)) };
 }
 
 function FileButton({
@@ -79,7 +81,8 @@ function FileButton({
 }
 
 export function UploadArea() {
-  const { busy, error, upload } = useUpload();
+  const { busy, error, upload, paste } = useUpload();
+  const [text, setText] = useState("");
   const [over, setOver] = useState(false);
   const hintId = useId();
   const hover = (event: DragEvent) => {
@@ -114,6 +117,28 @@ export function UploadArea() {
         onFile={(file) => void upload(file)}
       />
       <p className="mt-3 hidden text-sm text-muted-foreground sm:block">{m.cv.drop}</p>
+      <details className="mt-3 w-full max-w-md">
+        <summary className="inline-flex min-h-9 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+          {m.cv.pasteInstead}
+        </summary>
+        <form
+          className="mt-3 text-left"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void paste(text);
+          }}
+        >
+          <TextArea
+            label={m.cv.pasteCvLabel}
+            rows={8}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+          />
+          <Button type="submit" className="mt-3" busy={busy} disabled={!text.trim()}>
+            {m.cv.pasteCvButton}
+          </Button>
+        </form>
+      </details>
       {error && (
         <p role="alert" className="mt-4 text-sm text-bad">
           {error}

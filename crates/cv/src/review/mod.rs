@@ -17,9 +17,12 @@ const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and ea
 ///
 /// The score only concerns the CV itself. A job text adds [`CvReview::job`] and may add a
 /// finding, but never changes the score.
+///
+/// `this_year` is the year "present" stands for. The caller gives it, so that the same CV in
+/// the same year always gets the same review.
 #[must_use]
-pub fn review(cv: &CvText, job_description: Option<&str>) -> CvReview {
-    let document = Document::new(cv);
+pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvReview {
+    let document = Document::new(cv, i32::from(this_year));
     let mut found = checks::run(&document);
     let job = job_description
         .filter(|text| !text.trim().is_empty())

@@ -4,15 +4,11 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jobhelm_core::{Store, StoreError};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ts_rs::TS;
 
-use crate::{
-    App, Kind, Problem,
-    secrets::Secret,
-    services::{FolderRead, MailAccount},
-};
+use crate::{App, Kind, Problem, live::sentence, secrets::Secret};
 
 /// An account, under its address.
 const ACCOUNT: &str = "mail_account:";
@@ -115,7 +111,7 @@ pub async fn add_account(app: &App, new: NewMailAccount) -> Result<MailStatus, P
     app.with_store(move |store| {
         let address = &account.address;
         let setting = format!("{ACCOUNT}{address}");
-        let before: Option<MailAccount> = store.get(&setting)?;
+        let before: Option<Account> = store.get(&setting)?;
         if before.is_some_and(|before| before.host != account.host) {
             // The places in one server's folders mean nothing on another.
             store.remove(&format!("{CHECKPOINTS}{address}"))?;
@@ -132,7 +128,7 @@ pub async fn remove_account(app: &App, address: String) -> Result<(), Problem> {
     let _turn = take_turn(app)?;
     let setting = format!("{ACCOUNT}{address}");
     let known = app
-        .with_store(move |store| store.get::<MailAccount>(&setting))
+        .with_store(move |store| store.get::<Account>(&setting))
         .await?;
     if known.is_none() {
         return Err(StoreError::NotFound("mail account").into());
@@ -157,7 +153,7 @@ pub async fn sync(app: &App) -> Result<usize, Problem> {
     let _turn = take_turn(app)?;
     let (accounts, companies) = app
         .with_store(|store| {
-            let accounts = store.list::<MailAccount>(ACCOUNT)?;
+            let accounts = store.list::<Account>(ACCOUNT)?;
             let mut companies: Vec<String> = store
                 .applications()?
                 .into_iter()
@@ -171,12 +167,16 @@ pub async fn sync(app: &App) -> Result<usize, Problem> {
     if accounts.is_empty() {
         return Err(Problem::invalid("Add a mail account first."));
     }
+    let options = SyncOptions {
+        companies,
+        ..SyncOptions::default()
+    };
     let mut added = 0;
     for (_, account) in accounts {
         let address = account.address.clone();
         // In a task of its own, a crash while reading one mailbox is reported
         // and does not stop the others.
-        let read = tokio::spawn(read_account(app.clone(), account, companies.clone()))
+        let read = tokio::spawn(read_account(app.clone(), account, options.clone()))
             .await
             .unwrap_or_else(|_| Err("JobHelm stopped while reading this mailbox.".into()));
         added += app
@@ -188,8 +188,8 @@ pub async fn sync(app: &App) -> Result<usize, Problem> {
 
 async fn read_account(
     app: App,
-    account: MailAccount,
-    companies: Vec<String>,
+    account: Account,
+    options: SyncOptions,
 ) -> Result<Vec<FolderRead>, String> {
     let name = secret_name(&account.address);
     let password = app
@@ -199,12 +199,12 @@ async fn read_account(
         .ok_or("Its password is missing. Add the account again.")?;
     let setting = format!("{CHECKPOINTS}{}", account.address);
     let checkpoints = app
-        .with_store(move |store| store.get::<HashMap<String, Value>>(&setting))
+        .with_store(move |store| store.get::<HashMap<String, Checkpoint>>(&setting))
         .await
         .map_err(|problem| problem.message)?
         .unwrap_or_default();
     app.services()
-        .read_mail(&account, &password, &checkpoints, &companies)
+        .read_mail(&account, &password, &checkpoints, &options)
         .await
         .map_err(|error| error.0)
 }
@@ -243,11 +243,11 @@ fn save_read(
         failures.extend(
             folder
                 .error
-                .map(|error| failure(Some(folder.folder), error)),
+                .map(|error| failure(Some(folder.folder), sentence(&error))),
         );
     }
     let setting = format!("{CHECKPOINTS}{address}");
-    let mut checkpoints: HashMap<String, Value> = store.get(&setting)?.unwrap_or_default();
+    let mut checkpoints: HashMap<String, Checkpoint> = store.get(&setting)?.unwrap_or_default();
     checkpoints.extend(reached);
     store.put(&setting, &checkpoints)?;
     store.put(
@@ -269,7 +269,7 @@ fn take_turn(app: &App) -> Result<tokio::sync::MutexGuard<'_, ()>, Problem> {
     })
 }
 
-fn checked(app: &App, new: &NewMailAccount) -> Result<MailAccount, Problem> {
+fn checked(app: &App, new: &NewMailAccount) -> Result<Account, Problem> {
     let address = new.address.trim();
     let complete = address
         .split_once('@')
@@ -296,7 +296,7 @@ fn checked(app: &App, new: &NewMailAccount) -> Result<MailAccount, Problem> {
             "Enter only the name of the mail server, such as imap.example.com.",
         ));
     }
-    Ok(MailAccount {
+    Ok(Account {
         address: address.to_owned(),
         host,
         port: new.port.unwrap_or(IMAPS),
@@ -309,7 +309,7 @@ fn read_status(store: &Store) -> Result<MailStatus, StoreError> {
         last_sync: None,
         failures: Vec::new(),
     };
-    for (address, account) in store.list::<MailAccount>(ACCOUNT)? {
+    for (address, account) in store.list::<Account>(ACCOUNT)? {
         let log: Log = store.get(&format!("{LOG}{address}"))?.unwrap_or_default();
         status.accounts.push(MailAccountStatus {
             address,

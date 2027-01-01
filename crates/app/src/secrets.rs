@@ -1,6 +1,9 @@
 //! Passwords and keys, kept in the operating system's password store.
 
-use std::fmt;
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use keyring::{Entry, Error};
 use serde::Deserialize;
@@ -54,12 +57,36 @@ pub trait Secrets: Send + Sync {
 const SERVICE: &str = "JobHelm";
 
 /// Keychain on macOS, Credential Manager on Windows, Secret Service on Linux.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Keychain;
+///
+/// Every data folder has entries of its own, named after where it is. So a
+/// JobHelm started with another folder cannot read, change, or remove the
+/// passwords of the usual one. A folder that is moved needs them again.
+#[derive(Debug, Clone)]
+pub struct Keychain {
+    folder: PathBuf,
+}
+
+impl Keychain {
+    /// The entries of a data folder, which must exist.
+    pub fn new(folder: &Path) -> std::io::Result<Self> {
+        // The same folder must give the same names however it is written.
+        Ok(Self {
+            folder: folder.canonicalize()?,
+        })
+    }
+
+    fn name(&self, secret: &str) -> String {
+        format!("{secret} in {}", self.folder.display())
+    }
+
+    fn entry(&self, secret: &str) -> Result<Entry, SecretsError> {
+        Entry::new(SERVICE, &self.name(secret)).map_err(|error| failure(&error))
+    }
+}
 
 impl Secrets for Keychain {
     fn get(&self, name: &str) -> Result<Option<Secret>, SecretsError> {
-        match entry(name)?.get_password() {
+        match self.entry(name)?.get_password() {
             Ok(text) => Ok(Some(Secret(text))),
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(failure(&error)),
@@ -67,21 +94,17 @@ impl Secrets for Keychain {
     }
 
     fn set(&self, name: &str, secret: &Secret) -> Result<(), SecretsError> {
-        entry(name)?
+        self.entry(name)?
             .set_password(&secret.0)
             .map_err(|error| failure(&error))
     }
 
     fn delete(&self, name: &str) -> Result<(), SecretsError> {
-        match entry(name)?.delete_credential() {
+        match self.entry(name)?.delete_credential() {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(error) => Err(failure(&error)),
         }
     }
-}
-
-fn entry(name: &str) -> Result<Entry, SecretsError> {
-    Entry::new(SERVICE, name).map_err(|error| failure(&error))
 }
 
 /// Describes an error without the secret some of them carry.
@@ -103,6 +126,19 @@ mod tests {
     fn a_secret_never_prints() {
         let secret = Secret::new("hunter2");
         assert_eq!(format!("{secret:?}"), "Secret(hidden)");
+    }
+
+    #[test]
+    fn every_data_folder_has_entries_of_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let (usual, test) = (home.path().join("usual"), home.path().join("test"));
+        for folder in [&usual, &test] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let name = |folder: &Path| Keychain::new(folder).unwrap().name("ai");
+        assert_ne!(name(&usual), name(&test));
+        assert_eq!(name(&usual), name(&test.join("..").join("usual")));
+        assert!(Keychain::new(&home.path().join("missing")).is_err());
     }
 
     #[test]

@@ -28,6 +28,7 @@ keyring.workspace = true
 mime_guess.workspace = true
 open.workspace = true
 rust-embed.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 ts-rs.workspace = true
 serde.workspace = true
@@ -39,8 +40,9 @@ jobhelm-cv.workspace = true
 jobhelm-ai.workspace = true
 
 [dev-dependencies]
+# Reads a test mail server whose certificate nobody signed. Never part of a release.
+jobhelm-mail = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
-tempfile.workspace = true
 tower.workspace = true
 
 [lints]

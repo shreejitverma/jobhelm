@@ -38,6 +38,7 @@ impl IntoResponse for Problem {
             Kind::NotFound => StatusCode::NOT_FOUND,
             Kind::Conflict => StatusCode::CONFLICT,
             Kind::Forbidden => StatusCode::FORBIDDEN,
+            Kind::NeedsText => StatusCode::UNPROCESSABLE_ENTITY,
             Kind::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Kind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Kind::Outside => StatusCode::BAD_GATEWAY,

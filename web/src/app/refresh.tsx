@@ -33,8 +33,10 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
         label: m.refresh.seeWhy,
         run: () => navigate("settings", { section: "boards" }),
       });
+    } else if (status.total > 0 && status.skipped === status.total) {
+      notify.say(m.refresh.tooSoon);
     } else {
-      notify.say(m.refresh.finished);
+      notify.say(m.refresh.finished(status.added));
     }
     return undefined;
   }, [status, loading, error, reload, notify]);

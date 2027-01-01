@@ -409,7 +409,7 @@ pub(super) struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
-    pub(super) fn new(cv: &'a CvText) -> Self {
+    pub(super) fn new(cv: &'a CvText, this_year: i32) -> Self {
         let english = is_english(&cv.text);
         let mut document = Self {
             cv,
@@ -429,7 +429,7 @@ impl<'a> Document<'a> {
         document.read_items();
         for (index, line) in document.lines.iter().enumerate() {
             document.ranges.extend(
-                dates::ranges(line.text)
+                dates::ranges(line.text, this_year)
                     .into_iter()
                     .map(|range| (index, range)),
             );
@@ -833,7 +833,7 @@ mod tests {
     fn counts_work_by_dates_and_by_duration_once() {
         let months = |jobs: &str| {
             let cv = crate::from_text(&format!("Ana Ruiz\n\nExperience\n{jobs}\n\nEducation\nSchool, 1990 - 2000\n\nVolunteering\nFair helper (9 years)")).unwrap();
-            Document::new(&cv).months_of_work()
+            Document::new(&cv, 2026).months_of_work()
         };
         assert_eq!(months("Cook, January 2019 - January 2020"), 12);
         assert_eq!(
@@ -854,7 +854,7 @@ mod tests {
                 "Ana Ruiz\n\nExperience\nCook, March 2021 - May 2022\nBaker, January 2018 - {end}"
             ))
             .unwrap();
-            Document::new(&cv).gap()
+            Document::new(&cv, 2026).gap()
         };
         assert_eq!(gap("March 2020"), None);
         assert_eq!(gap("February 2020"), Some(3));

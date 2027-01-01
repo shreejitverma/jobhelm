@@ -43,6 +43,10 @@ fn record_board(&mut self, source: &str, postings: &[Posting], complete: bool, n
 fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, workplaces, posted_within_days, include_closed, include_hidden, limit, offset
 fn job(&self, id: i64) -> Result<Option<Job>>;
 fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
+fn close_unlisted(&mut self, source: &str, since: Timestamp, now: Timestamp) -> Result<u32>; // for feeds: closes what no read has listed since
+fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
+fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
+fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job>;      // fetched on its own; an empty one from a later read does not replace it
 // Applications. Every stage change is recorded in history.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
 fn update_application(&mut self, id: i64, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
@@ -75,7 +79,7 @@ A job can have one application.
 ### sources
 
 ```rust
-pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Remotive, Arbeitnow, Jobicy } // JSON form: its key
+pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Teamtailor { slug }, Remotive, Arbeitnow, Jobicy } // JSON form: its key
 impl Board {
     pub fn from_url(url: &str) -> Option<Board>;  // paste a careers link (or a key), get a board
     pub fn key(&self) -> String;                  // "greenhouse:acme"
@@ -84,7 +88,7 @@ impl Board {
     pub fn is_feed(&self) -> bool;                // recent jobs only: never complete, and that is not a failure
     pub fn min_interval(&self) -> Duration;       // leave at least this long between reads
 }
-pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool }
+pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool, pub problem: Option<SourceError> } // problem: why some of it is missing; show it, for feeds too
 pub struct Client { .. }                          // Clone, Send, Sync: one for the whole app; polite: per-host concurrency limit, timeouts, retry with backoff on 429 and 5xx, honest User-Agent "JobHelm/<version> (+repo url)", size limits
 impl Client {
     pub fn new() -> Result<Client, SourceError>;
@@ -92,7 +96,16 @@ impl Client {
     pub async fn description(&self, board: &Board, external_id: &str) -> Result<Option<String>, SourceError>; // SmartRecruiters lists have none; fetch one when it is opened
 }
 pub fn level_of(title: &str) -> Option<Level>;
-pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields } starter list across many professions, not only tech
+pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields, countries } starter list; no field above 15% of it
+pub fn search_directory(query: &str, limit: usize) -> Vec<CatalogEntry>; // about 25,000 employers by name; forgives case, accents, and small typos
+// Places. Read both the job's location and what the user typed, then compare.
+pub struct Place { pub countries: Vec<CountryCode>, pub spots: Vec<Spot>, pub remote: bool }
+pub struct Spot { pub city: Option<&'static str>, pub region: Option<&'static str>, pub country: CountryCode, pub certain: bool }
+pub enum Match { No, Maybe, Yes }
+pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Cambridge" keeps every likely one, uncertain
+pub fn matches(place: &Place, wanted: &Place) -> Match;
+pub fn countries() -> Vec<Country>;               // { code, name }, for a list to choose from
+pub const THIRD_PARTY_NOTICES: &str;              // docs/THIRD_PARTY.md; the licenses require the app to show it
 ```
 
 Use documented public endpoints only.
@@ -101,13 +114,15 @@ Only `https` links leave this crate.
 `crates/sources/README.md` lists every source with its terms.
 Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the posting.
 Recruitee boards stop being public on 10 February 2027.
+A board that has closed or moved fails with `SourceError::NotFound`, which the app shows with a way to remove it.
+Show a `Match::Maybe` as "location unclear" instead of hiding it.
 
 ### mail
 
 ```rust
 pub struct Account { pub address: String, pub host: String, pub port: u16 }
 pub fn guess_host(address: &str) -> Option<&'static str>;
-pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date }
+pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date, pub companies: Vec<String> }
 pub struct SyncOptions { pub companies: Vec<String>, pub days: u32, pub include_spam: bool } // Default: no companies, 30 days, no spam
 pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
 pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, options: &SyncOptions) -> Result<Vec<FolderRead>, MailError>;
@@ -119,13 +134,16 @@ pub fn classify(subject: &str, body: &str) -> Signal;
 TLS only. Folders are opened with `EXAMINE`; fetches use `BODY.PEEK`.
 Headers decide what is job mail, and no other body is downloaded.
 A checkpoint is returned only for a folder that was read completely, and the caller saves it only after the replies are stored.
+It names the companies that were looked for.
+When a company is added later, its folder is searched again from the first day that was read, for that company's name only.
+The `testing` feature accepts any certificate, for a test server; a release build with it does not compile.
 
 ### cv
 
 ```rust
 pub fn read(bytes: &[u8], file_name: &str) -> Result<CvText, CvError>;      // pdf, docx, md, txt
 pub fn from_text(text: &str) -> Result<CvText, CvError>;                     // typed or pasted text
-pub fn review(cv: &CvText, job_description: Option<&str>) -> CvReview;      // deterministic
+pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvReview; // deterministic; "present" is the end of this_year
 pub fn questions() -> &'static [CvQuestionSet];                             // helps people recall achievements, by kind of work
 ```
 
@@ -176,21 +194,29 @@ The policy allows no inline scripts or styles, so the web build must not produce
 Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.
 A saved AI key is dropped when the provider or its address changes, so it never goes to a place it was not entered for.
 
-The other crates sit behind the `Services` trait in `crates/app/src/services.rs`; `live.rs` is the only file that calls them.
+Every data folder has keychain entries of its own, named after its full path, so a test folder can never touch the real ones.
+A folder that is moved needs its passwords again.
+
+Job boards, mail, and AI sit behind the `Services` trait in `crates/app/src/services.rs`, and `live.rs` is the only file that calls them.
+A board is read again only after `Board::min_interval`, or 15 minutes after a read that failed, whatever asks for it.
+The start of a read is saved first, so a second click or a second copy of JobHelm leaves the board alone.
+Removing a board and adding it again does not get around that: its jobs close, and open again.
+A feed job closes when no read has listed it for 30 days.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
 | Route | Body or query | Returns |
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version }` |
-| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error | `Page<Job>` |
+| `GET /jobs` | `JobQuery` fields; lists repeated or joined with commas; an unknown field is an error | `Page<ListedJob>`: a `Job` with `service`, `from_feed`, and `description_error` |
+| `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |
 | `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |
-| `GET /boards` | | `BoardStatus[]` (key, company, last read, open jobs, error) |
+| `GET /boards` | | `BoardStatus[]` (key, company, service, last read, next read, open jobs, error) |
 | `POST /boards` | `{ url, company? }`; `url` can also be a board key | `BoardStatus`, after a first read |
 | `DELETE /boards/{key}` | | 204 |
 | `GET /catalog` | | `CatalogEntry[]` |
 | `POST /refresh` | | 202 and `RefreshStatus`; progress through `GET /refresh` |
-| `GET /refresh` | | `RefreshStatus` (running, done, total, failures) |
+| `GET /refresh` | | `RefreshStatus` (running, done, total, added, skipped, failures) |
 | `GET /applications` | | `Application[]` |
 | `POST /applications`, `PUT /applications/{id}` | `ApplicationDraft` | `Application` |
 | `DELETE /applications/{id}` | | 204 |
@@ -202,10 +228,11 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `POST /mail/sync` | | `MailStatus` |
 | `GET /suggestions` | | `Suggestion[]` |
 | `POST /suggestions/{id}` | `{ action: "approve", application_id, stage }` or `{ action: "dismiss" }` | 204 |
-| `GET /cv`, `PUT /cv` | `multipart/form-data` with one file, at most 10 MB | `{ file_name, text }`; `null` when there is no CV yet |
+| `GET /cv`, `PUT /cv` | `multipart/form-data` with one file, at most 10 MB, or `{ text }` | `{ file_name, text }`; `null` when there is no CV yet |
 | `POST /cv/review` | `{ job_id?, job_description? }` | `CvReview` |
 | `GET /ai`, `PUT /ai` | provider (`null` disconnects), model, base_url, key (left out keeps the saved one) | `AiStatus` (never the key) |
-| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text }` for the others |
+| `GET /ai/models` | | `SuggestedModel[]` |
+| `POST /ai/improve-cv`, `/ai/cover-letter`, `/ai/answer` | `{ job_id?, job_description?, notes?, question? }` | `CvAdvice` for the first, `{ text, warnings }` for the others |
 | `GET /export` | | CSV of applications |
 
 ### web

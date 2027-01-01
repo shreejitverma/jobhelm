@@ -48,6 +48,11 @@ pub enum Board {
         /// The employer's name in the board's address.
         slug: String,
     },
+    /// An employer's career site on Teamtailor.
+    Teamtailor {
+        /// The employer's name in the site's address.
+        slug: String,
+    },
     /// Remote jobs from Remotive.
     Remotive,
     /// Jobs in Germany and remote jobs from Arbeitnow.
@@ -93,7 +98,10 @@ impl Board {
             "remotive.com" => return Some(Self::Remotive),
             "arbeitnow.com" => return Some(Self::Arbeitnow),
             "jobicy.com" => return Some(Self::Jobicy),
-            "boards.greenhouse.io" | "job-boards.greenhouse.io" => {
+            "boards.greenhouse.io"
+            | "job-boards.greenhouse.io"
+            | "boards.eu.greenhouse.io"
+            | "job-boards.eu.greenhouse.io" => {
                 let embedded = url
                     .query_pairs()
                     .find(|(name, _)| name == "for")
@@ -133,6 +141,14 @@ impl Board {
                     "recruitee.com" if !matches!(slug, "api" | "docs" | "support" | "careers") => {
                         ("recruitee", slug.to_owned())
                     }
+                    "teamtailor.com"
+                        if !matches!(
+                            slug,
+                            "app" | "api" | "docs" | "support" | "partner" | "status"
+                        ) =>
+                    {
+                        ("teamtailor", slug.to_owned())
+                    }
                     _ => return None,
                 }
             }
@@ -164,6 +180,7 @@ impl Board {
             "workable" => Self::Workable { slug },
             "smartrecruiters" => Self::SmartRecruiters { slug },
             "recruitee" => Self::Recruitee { slug },
+            "teamtailor" => Self::Teamtailor { slug },
             _ => return None,
         };
         board.validated().is_ok().then_some(board)
@@ -177,7 +194,8 @@ impl Board {
             | Self::Ashby { slug }
             | Self::Workable { slug }
             | Self::SmartRecruiters { slug }
-            | Self::Recruitee { slug } => *slug = slug.to_lowercase(),
+            | Self::Recruitee { slug }
+            | Self::Teamtailor { slug } => *slug = slug.to_lowercase(),
             Self::Lever { .. } | Self::Remotive | Self::Arbeitnow | Self::Jobicy => {}
         }
         self
@@ -193,6 +211,7 @@ impl Board {
             Self::Workable { slug } => format!("workable:{slug}"),
             Self::SmartRecruiters { slug } => format!("smartrecruiters:{slug}"),
             Self::Recruitee { slug } => format!("recruitee:{slug}"),
+            Self::Teamtailor { slug } => format!("teamtailor:{slug}"),
             Self::Remotive => "remotive".to_owned(),
             Self::Arbeitnow => "arbeitnow".to_owned(),
             Self::Jobicy => "jobicy".to_owned(),
@@ -212,6 +231,7 @@ impl Board {
             Self::Workable { .. } => "Workable",
             Self::SmartRecruiters { .. } => "SmartRecruiters",
             Self::Recruitee { .. } => "Recruitee",
+            Self::Teamtailor { .. } => "Teamtailor",
             Self::Remotive => "Remotive",
             Self::Arbeitnow => "Arbeitnow",
             Self::Jobicy => "Jobicy",
@@ -246,7 +266,8 @@ impl Board {
             | Self::Ashby { slug }
             | Self::Workable { slug }
             | Self::SmartRecruiters { slug }
-            | Self::Recruitee { slug } => Some(slug),
+            | Self::Recruitee { slug }
+            | Self::Teamtailor { slug } => Some(slug),
             Self::Remotive | Self::Arbeitnow | Self::Jobicy => None,
         }
     }
@@ -258,7 +279,9 @@ impl Board {
         };
         let allowed = |c: char| match self {
             // Part of a host name.
-            Self::Recruitee { .. } => c.is_ascii_alphanumeric() || c == '-',
+            Self::Recruitee { .. } | Self::Teamtailor { .. } => {
+                c.is_ascii_alphanumeric() || c == '-'
+            }
             Self::Ashby { .. } => c.is_alphanumeric() || " -_.&+'".contains(c),
             _ => c.is_ascii_alphanumeric() || "-_.".contains(c),
         };
@@ -363,6 +386,14 @@ mod tests {
                 "smartrecruiters:acmegroup",
             ),
             ("https://acme.recruitee.com/o/teacher", "recruitee:acme"),
+            (
+                "https://acme-clinic.teamtailor.com/jobs/123-nurse",
+                "teamtailor:acme-clinic",
+            ),
+            (
+                "https://job-boards.eu.greenhouse.io/acme/jobs/1",
+                "greenhouse:acme",
+            ),
             ("http://www.arbeitnow.com/jobs", "arbeitnow"),
             ("https://remotive.com/remote-jobs", "remotive"),
             ("https://jobicy.com/", "jobicy"),
@@ -438,6 +469,9 @@ mod tests {
                 slug: slug("AcmeGroup1"),
             },
             Board::Recruitee { slug: slug("acme") },
+            Board::Teamtailor {
+                slug: slug("acme-1694"),
+            },
             Board::Remotive,
             Board::Arbeitnow,
             Board::Jobicy,

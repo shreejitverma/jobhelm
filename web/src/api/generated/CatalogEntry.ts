@@ -15,4 +15,8 @@ board: string,
 /**
  * Kinds of work it mostly hires for.
  */
-fields: Array<string>, };
+fields: Array<string>, 
+/**
+ * Countries it is known to hire in. Empty when not known.
+ */
+countries: Array<string>, };

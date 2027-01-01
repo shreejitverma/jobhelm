@@ -1,38 +1,48 @@
-//! The user's CV: reading it, keeping its text, and checking it.
+//! The user's CV: reading it, keeping what was read, and checking it.
 
-use std::sync::Arc;
-
-use jobhelm_core::{Posting, StoreError};
+use jiff::{Timestamp, ZonedDateTime};
+use jobhelm_core::{CvInfo, Posting};
+use jobhelm_cv::{CvReview, CvText};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, services::ReadCv, state::blocking};
+use crate::{App, Kind, Problem, jobs, state::blocking};
 
-const CV: &str = "cv";
-
-/// What is kept of the CV. The file itself is not.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Kept {
-    file_name: String,
-    text: String,
-    document: Value,
-}
-
-/// The saved CV.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// A saved CV with its text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct SavedCv {
-    /// The name of the file it came from.
-    pub file_name: String,
+    /// Which one it is.
+    #[serde(flatten)]
+    pub info: CvInfo,
     /// Its text, as employers' systems are likely to see it.
     pub text: String,
+}
+
+/// A CV as text.
+#[derive(Clone, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct PastedCv {
+    /// The whole text.
+    pub text: String,
+}
+
+/// What a CV is called.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct CvName {
+    /// The name.
+    pub name: String,
 }
 
 /// A job to check the CV against, or to write for.
 #[derive(Debug, Clone, Default, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct JobChoice {
+    /// The CV. Left out, it is the main one.
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub cv_id: Option<i64>,
     /// A job in the list.
     #[serde(default)]
     #[ts(optional, type = "number | null")]
@@ -43,96 +53,158 @@ pub struct JobChoice {
     pub job_description: Option<String>,
 }
 
-/// The saved CV, if there is one.
-pub async fn saved(app: &App) -> Result<Option<SavedCv>, Problem> {
-    let kept = app.with_store(|store| store.get::<Kept>(CV)).await?;
-    Ok(kept.map(|kept| SavedCv {
-        file_name: kept.file_name,
-        text: kept.text,
-    }))
+/// A job to compare with or write for.
+pub(crate) struct ChosenJob {
+    /// All that is known about it.
+    pub text: String,
+    /// The employer, when it is a job in the list.
+    pub company: String,
 }
 
-/// Reads a CV file and keeps it in place of the one before. When it cannot be
-/// read, the one before stays.
-pub async fn save(app: &App, file_name: &str, bytes: Vec<u8>) -> Result<SavedCv, Problem> {
-    // Some browsers send a whole path.
-    let file_name = file_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_owned();
-    let cv = read(app, file_name.clone(), bytes).await?;
-    let saved = SavedCv {
-        file_name,
+impl ChosenJob {
+    /// The text with the employer's name left out, since a CV does not need it
+    /// and a comparison would call it a missing term.
+    fn without_company(&self) -> String {
+        if self.company.is_empty() {
+            return self.text.clone();
+        }
+        self.text.replace(&self.company, "")
+    }
+}
+
+/// A CV as it arrived: a file, or pasted text.
+pub enum Arrived {
+    /// A file and its name.
+    File(String, Vec<u8>),
+    /// Text.
+    Text(String),
+}
+
+impl Arrived {
+    /// Reads it. The layout is kept too, since it is part of a review.
+    async fn read(self) -> Result<CvText, Problem> {
+        match self {
+            Self::File(name, bytes) => {
+                // Some browsers send a whole path.
+                let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+                read(name.to_owned(), bytes).await
+            }
+            Self::Text(text) => {
+                jobhelm_cv::from_text(&text).map_err(|error| Problem::invalid(error.to_string()))
+            }
+        }
+    }
+}
+
+/// Every saved CV, without its text.
+pub async fn list(app: &App) -> Result<Vec<CvInfo>, Problem> {
+    app.with_store(|store| store.cvs()).await
+}
+
+/// One saved CV.
+pub async fn get(app: &App, id: i64) -> Result<SavedCv, Problem> {
+    let (info, cv) = find(app, Some(id)).await?;
+    Ok(SavedCv {
+        info,
         text: cv.text,
-    };
-    let kept = Kept {
-        file_name: saved.file_name.clone(),
-        text: saved.text.clone(),
-        document: cv.document,
-    };
-    app.with_store(move |store| store.put(CV, &kept)).await?;
-    Ok(saved)
+    })
+}
+
+/// Saves another CV, named after its file.
+pub async fn add(app: &App, arrived: Arrived) -> Result<SavedCv, Problem> {
+    let cv = arrived.read().await?;
+    let name = cv.file_name.rsplit_once('.').map_or("", |(name, _)| name);
+    let name = if name.trim().is_empty() {
+        "My CV"
+    } else {
+        name
+    }
+    .to_owned();
+    app.with_store(move |store| {
+        let info = store.add_cv(&name, &cv.file_name, &cv, Timestamp::now())?;
+        Ok(SavedCv {
+            info,
+            text: cv.text,
+        })
+    })
+    .await
+}
+
+/// Replaces what a CV says. When the new file cannot be read, or the CV has
+/// changed since `based_on`, the old text stays.
+pub async fn replace(
+    app: &App,
+    id: i64,
+    arrived: Arrived,
+    based_on: Timestamp,
+) -> Result<SavedCv, Problem> {
+    let cv = arrived.read().await?;
+    app.with_store(move |store| {
+        let info = store.replace_cv(id, &cv.file_name, &cv, based_on, Timestamp::now())?;
+        Ok(SavedCv {
+            info,
+            text: cv.text,
+        })
+    })
+    .await
 }
 
 /// Reads a CV file without keeping it.
-pub(crate) async fn read(app: &App, file_name: String, bytes: Vec<u8>) -> Result<ReadCv, Problem> {
-    if bytes.is_empty() {
-        return Err(Problem::invalid("That file is empty. Choose another one."));
-    }
-    let services = Arc::clone(app.services());
-    blocking(move || services.read_cv(&bytes, &file_name))
-        .await
-        .map_err(|_| {
-            Problem::invalid("JobHelm could not read that file. Save it in another format first.")
-        })?
-        .map_err(|error| Problem::invalid(error.0))
+pub(crate) async fn read(file_name: String, bytes: Vec<u8>) -> Result<CvText, Problem> {
+    blocking(move || jobhelm_cv::read(&bytes, &file_name))
+        .await?
+        .map_err(|error| Problem::invalid(error.to_string()))
 }
 
 /// Checks the saved CV, against a job when one is chosen.
-pub async fn review(app: &App, choice: JobChoice) -> Result<Value, Problem> {
-    let job = job_text(app, choice).await?;
-    let kept = kept(app).await?;
-    review_document(app, kept.document, job).await
+pub async fn review(app: &App, choice: JobChoice) -> Result<CvReview, Problem> {
+    let cv = find(app, choice.cv_id).await?.1;
+    let job = chosen_job(app, choice).await?;
+    check(cv, job.map(|job| job.without_company())).await
 }
 
-/// Checks a CV that was read before.
-pub(crate) async fn review_document(
-    app: &App,
-    document: Value,
-    job: Option<String>,
-) -> Result<Value, Problem> {
-    let services = Arc::clone(app.services());
-    let review = blocking(move || services.review_cv(&document, job.as_deref())).await?;
-    review.map_err(|error| Problem::new(Kind::Internal, error.0))
+/// Checks a CV as of this year.
+pub(crate) async fn check(cv: CvText, job: Option<String>) -> Result<CvReview, Problem> {
+    let this_year = ZonedDateTime::now().year();
+    blocking(move || jobhelm_cv::review(&cv, job.as_deref(), this_year)).await
 }
 
-/// The saved CV's text, or a request to add one.
-pub(crate) async fn text(app: &App) -> Result<String, Problem> {
-    Ok(kept(app).await?.text)
+/// The text of a CV, or a request to add one.
+pub(crate) async fn text(app: &App, id: Option<i64>) -> Result<String, Problem> {
+    Ok(find(app, id).await?.1.text)
 }
 
-async fn kept(app: &App) -> Result<Kept, Problem> {
-    app.with_store(|store| store.get(CV))
+/// This CV, or the main one.
+async fn find(app: &App, id: Option<i64>) -> Result<(CvInfo, CvText), Problem> {
+    app.with_store(move |store| store.cv(id))
         .await?
         .ok_or_else(|| Problem::new(Kind::Conflict, "Add your CV first."))
 }
 
-/// The text of the chosen job, or `None` when none was chosen.
-pub(crate) async fn job_text(app: &App, choice: JobChoice) -> Result<Option<String>, Problem> {
+/// The chosen job, or `None` when none was chosen.
+pub(crate) async fn chosen_job(app: &App, choice: JobChoice) -> Result<Option<ChosenJob>, Problem> {
     let pasted = choice
         .job_description
         .filter(|description| !description.trim().is_empty());
-    if pasted.is_some() {
-        return Ok(pasted);
+    if let Some(text) = pasted {
+        return Ok(Some(ChosenJob {
+            text,
+            company: String::new(),
+        }));
     }
     let Some(id) = choice.job_id else {
         return Ok(None);
     };
-    let job = app
-        .with_store(move |store| store.job(id)?.ok_or(StoreError::NotFound("job")))
-        .await?;
-    Ok(Some(describe(&job.posting)))
+    let opened = jobs::open(app, id).await?;
+    if let Some(error) = opened.description_error {
+        // Comparing with the title alone would look like a result, and not be one.
+        return Err(Problem::new(Kind::Outside, error));
+    }
+    let posting = opened.job.posting;
+    Ok(Some(ChosenJob {
+        text: describe(&posting),
+        company: posting.company,
+    }))
 }
 
 /// A posting as one text.

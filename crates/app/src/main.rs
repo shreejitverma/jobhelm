@@ -15,9 +15,16 @@ const LAST_MOMENTS: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let services = match Live::new() {
+        Ok(services) => services,
+        Err(error) => {
+            eprintln!("JobHelm could not start. {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let parts = Parts {
-        services: Arc::new(Live),
-        secrets: Arc::new(Keychain),
+        services: Arc::new(services),
+        secrets: Box::new(|folder| Ok(Arc::new(Keychain::new(folder)?))),
         assets: server::embedded,
         open_browser: |url| open::that_detached(url),
     };

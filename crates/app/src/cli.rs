@@ -12,11 +12,13 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use jobhelm_core::Store;
-use serde_json::Value;
+use jobhelm_cv::{CvReview, CvText};
 use tokio::net::TcpListener;
 
 use crate::{
-    App, Kind, Problem, boards, cv, export, mail,
+    App, Kind, Problem, boards,
+    cv::{self, JobChoice},
+    data, export, mail,
     secrets::Secrets,
     server::{self, AssetSource},
     services::Services,
@@ -71,8 +73,15 @@ pub enum Command {
         /// The file to create.
         file: PathBuf,
     },
+    /// Go back to a backup. Your current data is kept as a dated copy.
+    Restore {
+        /// A file made with "backup".
+        file: PathBuf,
+    },
     /// Show where your data is kept.
     Where,
+    /// Show the licenses and credits of what JobHelm is made from.
+    Licenses,
 }
 
 /// What JobHelm can do with mail.
@@ -95,12 +104,15 @@ pub enum CvCommand {
     },
 }
 
+/// Finds the password store for a data folder.
+pub type SecretsFor = Box<dyn Fn(&Path) -> io::Result<Arc<dyn Secrets>>>;
+
 /// What the program needs from outside itself.
 pub struct Parts {
-    /// Job boards, mail, CV checks, and AI.
+    /// Job boards, mail, and AI.
     pub services: Arc<dyn Services>,
-    /// The password store.
-    pub secrets: Arc<dyn Secrets>,
+    /// The password store for a data folder, which exists by then.
+    pub secrets: SecretsFor,
     /// The web app.
     pub assets: AssetSource,
     /// Opens an address in the browser.
@@ -112,6 +124,10 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
     let folder = data_folder(cli.data_dir.as_deref())?;
     if matches!(cli.command, Some(Command::Where)) {
         print(out, &format!("{}\n", folder.join(DATABASE).display()))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(cli.command, Some(Command::Licenses)) {
+        print(out, jobhelm_sources::THIRD_PARTY_NOTICES)?;
         return Ok(ExitCode::SUCCESS);
     }
     let Parts {
@@ -134,11 +150,13 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
                 return Ok(ExitCode::SUCCESS);
             }
         };
-        let app = App::new(open_store(&folder)?, services, secrets);
+        let app = open_app(&folder, services, &secrets)?;
         let url = address_of(&listener)?;
         print(out, &format!("JobHelm is running at {url}\n"))?;
         print(out, "Keep this window open. Press Ctrl+C to stop.\n")?;
         show(out, &url, cli.no_open, open_browser)?;
+        // Unpacking the list of employers takes a moment. Do it before someone waits.
+        tokio::task::spawn_blocking(|| jobhelm_sources::search_directory("a", 1));
         let serving = server::serve(listener, server::router(app, assets));
         // Every change is complete or not there at all, so stopping at once is safe.
         tokio::select! {
@@ -149,7 +167,7 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
         }
         return Ok(ExitCode::SUCCESS);
     };
-    let app = App::new(open_store(&folder)?, services, secrets);
+    let app = open_app(&folder, services, &secrets)?;
     match command {
         Command::Refresh => refresh(&app, out).await,
         Command::Mail {
@@ -173,8 +191,23 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
             print(out, "Passwords and keys are not in it.\n")?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Restore { file } => {
+            let done = data::restore_file(&app, file).await?;
+            let held = format!(
+                "{}, {}, and {}",
+                count(done.now.applications, "application", "applications"),
+                count(done.now.jobs, "job", "jobs"),
+                count(done.now.people, "person", "people"),
+            );
+            print(out, &format!("Restored {held}.\n"))?;
+            print(
+                out,
+                &format!("Your data from before is in {}\n", done.previous),
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
         // Answered before anything was opened.
-        Command::Where => Ok(ExitCode::SUCCESS),
+        Command::Where | Command::Licenses => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -194,8 +227,12 @@ fn data_folder(chosen: Option<&Path>) -> Result<PathBuf, Problem> {
         })
 }
 
-/// Opens the database, which only this user of the computer can read.
-fn open_store(folder: &Path) -> Result<Store, Problem> {
+/// Opens the data folder, which only this user of the computer can read.
+fn open_app(
+    folder: &Path,
+    services: Arc<dyn Services>,
+    secrets: &SecretsFor,
+) -> Result<App, Problem> {
     let failed = |error: io::Error| {
         Problem::new(
             Kind::Internal,
@@ -217,7 +254,13 @@ fn open_store(folder: &Path) -> Result<Store, Problem> {
     builder.create(folder).map_err(failed)?;
     let database = folder.join(DATABASE);
     options.open(&database).map_err(failed)?;
-    Ok(Store::open(&database)?)
+    let secrets = secrets(folder).map_err(failed)?;
+    Ok(App::new(
+        Store::open(&database)?,
+        folder.to_owned(),
+        services,
+        secrets,
+    ))
 }
 
 fn address_of(listener: &TcpListener) -> Result<String, Problem> {
@@ -289,10 +332,19 @@ async fn refresh(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
         return Ok(ExitCode::SUCCESS);
     }
     let (boards, jobs) = (
-        count(status.total, "board", "boards"),
+        count(status.total - status.skipped, "board", "boards"),
         count(status.added, "new job", "new jobs"),
     );
-    print(out, &format!("Read {boards}. Found {jobs}.\n"))?;
+    if status.skipped < status.total {
+        print(out, &format!("Read {boards}. Found {jobs}.\n"))?;
+    }
+    if status.skipped > 0 {
+        let skipped = count(status.skipped, "board was", "boards were");
+        print(
+            out,
+            &format!("{skipped} read a short while ago. Try again in an hour or so.\n"),
+        )?;
+    }
     for failure in &status.failures {
         print(out, &format!("{}: {}\n", failure.company, failure.error))?;
     }
@@ -355,16 +407,16 @@ async fn check_cv(
         Some(job) => Some(job_description(app, job).await?),
         None => None,
     };
-    let cv = read_document(app, file).await?;
-    let review = cv::review_document(app, cv.document, job).await?;
+    let cv = read_document(file).await?;
+    let review = cv::check(cv, job).await?;
     print(out, &describe_review(&review))?;
     Ok(ExitCode::SUCCESS)
 }
 
-async fn read_document(app: &App, file: &Path) -> Result<crate::services::ReadCv, Problem> {
+async fn read_document(file: &Path) -> Result<CvText, Problem> {
     let bytes = fs::read(file).map_err(|error| unreadable(file, &error))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    cv::read(app, name.into_owned(), bytes).await
+    cv::read(name.into_owned(), bytes).await
 }
 
 /// The description behind a link, or in a file.
@@ -375,83 +427,59 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
             extension.eq_ignore_ascii_case("pdf") || extension.eq_ignore_ascii_case("docx")
         });
         return if is_document {
-            Ok(read_document(app, file).await?.text)
+            Ok(read_document(file).await?.text)
         } else {
             fs::read_to_string(file).map_err(|error| unreadable(file, &error))
         };
     }
     let url = job.to_owned();
     if let Some(job) = app.with_store(move |store| store.job_by_url(&url)).await? {
-        return Ok(cv::describe(&job.posting));
+        return stored_job(app, job.id).await;
     }
-    // JobHelm only visits job boards, so a link elsewhere is not followed.
-    let missing = || {
+    let posting = boards::posting_at(app, job).await.map_err(|problem| {
+        if problem.kind != Kind::NeedsText {
+            return problem;
+        }
         Problem::invalid(
             "JobHelm could not find that job. Save its description to a text file, and use that \
              file instead of the link.",
         )
-    };
-    let key = app.services().board_key(job).ok_or_else(missing)?;
-    let postings = app.services().read_board(&key, None).await?.postings;
-    let exact = postings.iter().find(|posting| posting.url == job);
-    exact
-        .or_else(|| {
-            // A shared link often has extra parts at its end. They only count as
-            // extra when one job fits without them: some boards put its id there.
-            let mut close = postings
-                .iter()
-                .filter(|posting| same_page(&posting.url, job));
-            close.next().filter(|_| close.next().is_none())
-        })
-        .map(cv::describe)
-        .ok_or_else(missing)
+    })?;
+    Ok(cv::describe(&posting))
 }
 
-/// True when two links differ only in what follows the page's address.
-fn same_page(one: &str, other: &str) -> bool {
-    fn page(url: &str) -> &str {
-        let end = url.find(['?', '#']).unwrap_or(url.len());
-        url[..end].trim_end_matches('/')
-    }
-    page(one) == page(other)
+async fn stored_job(app: &App, id: i64) -> Result<String, Problem> {
+    let choice = JobChoice {
+        job_id: Some(id),
+        ..JobChoice::default()
+    };
+    let job = cv::chosen_job(app, choice).await?;
+    Ok(job.map_or_default(|job| job.text))
 }
 
-/// A `CvReview` as text. The names are those in `docs/DESIGN.md`.
-fn describe_review(review: &Value) -> String {
-    let Some(score) = review.get("score").and_then(Value::as_f64) else {
-        // Showing it as it is beats hiding what it says.
-        return format!("{review:#}\n");
-    };
-    let mut text = vec![format!("Score: {score:.0} out of 100\n")];
-    text.push("This is JobHelm's own guide. Employers' systems differ.\n".to_owned());
-    let word = |value: &Value, name: &str| {
-        value
-            .get(name)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    let findings = review.get("findings").and_then(Value::as_array);
-    for finding in findings.into_iter().flatten() {
-        text.push(format!("\n- {}\n", word(finding, "message")));
-        for (name, label) in [("where", "Where"), ("fix", "What to do")] {
-            let detail = word(finding, name);
+fn describe_review(review: &CvReview) -> String {
+    let mut text = vec![format!(
+        "Score: {} out of 100\n{}\n",
+        review.score, review.note
+    )];
+    for finding in &review.findings {
+        text.push(format!("\n- {}\n", finding.message));
+        for (label, detail) in [("Where", &finding.location), ("What to do", &finding.fix)] {
             if !detail.is_empty() {
                 text.push(format!("  {label}: {detail}\n"));
             }
         }
     }
-    for (name, label) in [("matched", "In your CV"), ("missing", "Not in your CV")] {
-        let keywords: Vec<&str> = review
-            .get(name)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        if !keywords.is_empty() {
-            text.push(format!("\n{label}: {}\n", keywords.join(", ")));
+    for (label, terms) in [
+        ("In your CV", &review.matched),
+        ("Not in your CV", &review.missing),
+    ] {
+        if !terms.is_empty() {
+            text.push(format!("\n{label}: {}\n", terms.join(", ")));
         }
+    }
+    if let Some(job) = &review.job {
+        text.push(format!("\n{}\n", job.advice));
     }
     text.concat()
 }

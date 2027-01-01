@@ -291,6 +291,16 @@ function EditApplication({
         {application.job_id !== null && (
           <LinkButton
             size="small"
+            icon="jobs"
+            href={href("jobs", { job: application.job_id })}
+            onClick={onClose}
+          >
+            {m.application.viewJob}
+          </LinkButton>
+        )}
+        {application.job_id !== null && (
+          <LinkButton
+            size="small"
             icon="cv"
             href={href("cv", {
               job: application.job_id,

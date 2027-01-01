@@ -2,6 +2,8 @@ import type {
   Application,
   BoardStatus,
   CvAdvice,
+  FactKind,
+  FactWarning,
   Job,
   MailAccountStatus,
   SavedCv,
@@ -11,7 +13,7 @@ import type {
   Suggestion,
 } from "../api/types.ts";
 import { addDays, today } from "../lib/format.ts";
-import { EMPLOYERS, makeJobs } from "./jobs.ts";
+import { EMPLOYERS, makeJobs, rulesOf } from "./jobs.ts";
 
 export type State = {
   jobs: Job[];
@@ -255,35 +257,43 @@ SKILLS
 Spreadsheets, SQL, clear writing, communication, planning rotas
 `;
 
+/** A claim the CV does not make, worded as JobHelm words it. */
+export const fact = (kind: FactKind, text: string): FactWarning => ({
+  kind,
+  text,
+  message: `"${text}" is not in your CV. Keep it only if it is true.`,
+});
+
 export const ADVICE: CvAdvice = {
   summary:
     "Your experience fits this job better than your CV shows. Lead with the work you did with data.",
   edits: [
     {
-      before: "Responsible for weekly reports to managers",
-      after:
+      original: "Responsible for weekly reports to managers",
+      suggested:
         "Wrote a weekly report for 4 managers that showed visits, costs, and staff hours, and explained what had changed",
       reason:
         "The job asks for someone who can explain numbers. This says what you did and who used it.",
-      check: ["4 managers", "costs"],
+      warnings: [fact("number", "4"), fact("skill", "costs")],
     },
     {
-      before:
+      original:
         "Built a spreadsheet that showed missed visits by area, and cut them by 18 percent in six months",
-      after:
+      suggested:
         "Found out why visits were missed by comparing 240 visits a week by area, then cut missed visits by 18 percent in six months",
       reason: "It starts with the question you answered, which is the heart of an analyst's work.",
-      check: [],
+      warnings: [],
     },
     {
-      before: "Final project: bus delays in Leeds, using open data",
-      after:
+      original: "Final project: bus delays in Leeds, using open data",
+      suggested:
         "Final project: used SQL to find the causes of bus delays in Leeds, and built a dashboard to show them",
       reason: "The job asks for SQL and dashboards. This shows both in one real project.",
-      check: ["used SQL", "built a dashboard"],
+      warnings: [fact("tool", "SQL"), fact("skill", "dashboard")],
     },
   ],
   gaps: ["Python or a similar language (the job says helpful, not required)"],
+  left_out: 1,
 };
 
 export const COVER_LETTER = `Dear hiring team,
@@ -365,7 +375,9 @@ export function fullState(): State {
     boards: EMPLOYERS.filter((each) => each.watched).map((each) => ({
       key: each.key,
       company: each.name,
+      ...rulesOf(each.key),
       last_read: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+      next_read: null,
       open_jobs: jobs.filter((job) => job.source === each.key && !job.closed_at).length,
       error:
         each.key === "recruitee:larkspur"
