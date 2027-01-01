@@ -5,7 +5,7 @@ use super::posting::{Ask, asks};
 use crate::model::{CvConfidence, CvImportance, CvJobMatch, CvKeyword, CvText};
 use crate::terms;
 use crate::words::{phrases, tokens};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// Below this share of the terms, in percent, a finding points to the lists. The usual share is
 /// about a third, so most people should not see it.
@@ -44,7 +44,7 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
         let words: Vec<&str> = text[said.start..said.end].split_whitespace().collect();
         Some(words.join(" "))
     };
-    let chosen: HashSet<usize> = wanted
+    let chosen: BTreeSet<usize> = wanted
         .iter()
         .filter(|term| has(term))
         .flat_map(|term| term.choices.iter().copied())
@@ -61,22 +61,12 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
             general: general(term),
             alternatives: wanted
                 .iter()
-                .filter(|other| {
-                    other.key != term.key
-                        && other
-                            .choices
-                            .iter()
-                            .any(|choice| term.choices.contains(choice))
-                })
+                .filter(|other| other.key != term.key && !other.choices.is_disjoint(&term.choices))
                 .map(|other| other.term.clone())
                 .collect(),
         })
         .zip(&wanted)
-        .filter(|(keyword, term)| {
-            keyword.in_cv
-                || term.alone
-                || !term.choices.iter().any(|choice| chosen.contains(choice))
-        })
+        .filter(|(keyword, term)| keyword.in_cv || term.alone || term.choices.is_disjoint(&chosen))
         .map(|(keyword, _)| keyword)
         .collect();
     keywords.sort_by_key(|keyword| {

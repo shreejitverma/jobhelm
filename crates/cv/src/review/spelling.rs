@@ -6,7 +6,7 @@ use super::patterns::{ARTICLE, EMAIL, LOWER_I, PHONE_LABEL, PHRASES};
 use crate::dictionary::{is_known, near};
 use crate::terms;
 use crate::words::{Token, fold, tokens};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Misspellings that are never right, and what was meant.
 const CERTAIN: &[(&str, &str)] = &[
@@ -352,15 +352,13 @@ pub(super) fn find(document: &Document<'_>, accepted: &[String]) -> Slips {
     }
     // A word used again and again is a term of the trade, and not a slip.
     let unsure = std::mem::take(&mut slips.unsure);
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for slip in &unsure {
+        *uses.entry(&slip.written).or_default() += 1;
+    }
     slips.unsure = unsure
         .iter()
-        .filter(|slip| {
-            unsure
-                .iter()
-                .filter(|other| other.written == slip.written)
-                .count()
-                < 3
-        })
+        .filter(|slip| uses[slip.written.as_str()] < 3)
         .cloned()
         .collect();
     for list in [&mut slips.certain, &mut slips.unsure, &mut slips.grammar] {
