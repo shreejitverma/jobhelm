@@ -1,0 +1,4 @@
+{"offset":0,"limit":2,"totalFound":3,"content":[
+{"id":"744000168756468","name":"Machine Operator","uuid":"e1","company":{"identifier":"NorthMill","name":"North Mill"},"releasedDate":"2026-12-23T14:20:29.232Z","location":{"city":"Lille","region":"Hauts-de-France","country":"fr","remote":false,"hybrid":false,"fullLocation":"Lille, Hauts-de-France, France"},"visibility":"PUBLIC","ref":"https://api.smartrecruiters.com/v1/companies/NorthMill/postings/744000168756468"},
+{"id":"744000168756469","name":"Payroll Specialist","company":{"identifier":"NorthMill","name":"North Mill"},"releasedDate":"2026-12-22T10:00:00.000Z","location":{"city":"Lille","region":"Hauts-de-France","country":"fr","remote":true,"hybrid":true},"visibility":"PUBLIC"}
+]}

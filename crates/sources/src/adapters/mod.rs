@@ -1,0 +1,305 @@
+//! One module per source, each turning its documented answer into postings.
+
+mod arbeitnow;
+mod ashby;
+mod greenhouse;
+mod jobicy;
+mod lever;
+mod recruitee;
+mod remotive;
+mod smartrecruiters;
+mod workable;
+
+use std::collections::HashSet;
+
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jobhelm_core::{Posting, Workplace};
+use serde::Deserialize;
+use serde::de::{DeserializeOwned, Deserializer};
+use serde_json::Value;
+use url::Url;
+
+use crate::{Board, BoardRead, Client, SourceError, level_of, text};
+
+/// More pages than any real board has; a guard against a server that never ends.
+const MAX_PAGES: usize = 200;
+
+pub(crate) async fn read(
+    client: &Client,
+    board: &Board,
+    company: Option<&str>,
+) -> Result<BoardRead, SourceError> {
+    let source = Source {
+        client,
+        board,
+        company,
+    };
+    match board {
+        Board::Greenhouse { slug } => greenhouse::read(&source, slug).await,
+        Board::Lever { slug } => lever::read(&source, slug).await,
+        Board::Ashby { slug } => ashby::read(&source, slug).await,
+        Board::Workable { slug } => workable::read(&source, slug).await,
+        Board::SmartRecruiters { slug } => smartrecruiters::read(&source, slug).await,
+        Board::Recruitee { slug } => recruitee::read(&source, slug).await,
+        Board::Remotive => remotive::read(&source).await,
+        Board::Arbeitnow => arbeitnow::read(&source).await,
+        Board::Jobicy => jobicy::read(&source).await,
+    }
+}
+
+pub(crate) async fn description(
+    client: &Client,
+    board: &Board,
+    external_id: &str,
+) -> Result<Option<String>, SourceError> {
+    match board {
+        Board::SmartRecruiters { slug } => {
+            let source = Source {
+                client,
+                board,
+                company: None,
+            };
+            smartrecruiters::description(&source, slug, external_id)
+                .await
+                .map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The board being read, and how to ask it for a page.
+struct Source<'a> {
+    client: &'a Client,
+    board: &'a Board,
+    company: Option<&'a str>,
+}
+
+impl Source<'_> {
+    /// Gets `https://host/path...?query` as JSON.
+    async fn get<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<T, SourceError> {
+        let unreadable = || SourceError::Format {
+            host: host.to_owned(),
+        };
+        let mut url = Url::parse(&format!("https://{host}/")).map_err(|_| unreadable())?;
+        // Each part is percent-encoded, so a name cannot add a path or a query.
+        url.path_segments_mut()
+            .map_err(|()| unreadable())?
+            .clear()
+            .extend(path);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let body = self.client.get(self.board, url).await?;
+        // The parser's message could quote the answer, so it is not passed on.
+        serde_json::from_slice(&body).map_err(|_| unreadable())
+    }
+
+    /// The employer's name: what the user typed, else what the board says,
+    /// else the name in its address made readable.
+    fn company(&self, published: Option<&str>) -> String {
+        let named = [self.company, published]
+            .into_iter()
+            .flatten()
+            .map(text::one_line)
+            .find(|name| !name.is_empty());
+        named.unwrap_or_else(|| {
+            let slug = self.board.slug().unwrap_or_default();
+            slug.split(['-', '_', ' '])
+                .filter(|word| !word.is_empty())
+                .map(capitalized)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    fn collector(&self) -> Collector<'_> {
+        Collector {
+            board: self.board,
+            seen: HashSet::new(),
+            postings: Vec::new(),
+            unreadable: 0,
+        }
+    }
+}
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map_or_default(|first| first.to_uppercase().chain(chars).collect())
+}
+
+/// A posting as an adapter found it, before cleaning and checks.
+#[derive(Default)]
+struct Draft {
+    external_id: String,
+    company: String,
+    title: String,
+    url: String,
+    location: String,
+    workplace: Option<Workplace>,
+    posted_on: Option<Date>,
+    /// Plain text.
+    description: String,
+}
+
+/// Gathers the postings of a board across its pages.
+struct Collector<'a> {
+    board: &'a Board,
+    seen: HashSet<String>,
+    postings: Vec<Posting>,
+    unreadable: usize,
+}
+
+impl Collector<'_> {
+    /// Adds one page. `convert` returns `None` for a posting its employer chose
+    /// not to list. One that cannot be read is counted, not dropped silently.
+    fn add<T: DeserializeOwned>(
+        &mut self,
+        items: Vec<Value>,
+        convert: impl Fn(T) -> Option<Draft>,
+    ) {
+        for item in items {
+            match serde_json::from_value::<T>(item).map(&convert) {
+                Ok(None) => {}
+                Ok(Some(draft)) => match self.posting(draft) {
+                    // Postings move between pages while a board is read.
+                    Some(posting) => {
+                        if self.seen.insert(posting.external_id.clone()) {
+                            self.postings.push(posting);
+                        }
+                    }
+                    None => self.unreadable += 1,
+                },
+                Err(_) => self.unreadable += 1,
+            }
+        }
+    }
+
+    fn posting(&self, draft: Draft) -> Option<Posting> {
+        let title = text::one_line(&draft.title);
+        let external_id = text::one_line(&draft.external_id);
+        if title.is_empty() || external_id.is_empty() {
+            return None;
+        }
+        let location = text::one_line(&draft.location);
+        Some(Posting {
+            source: self.board.key(),
+            external_id,
+            company: text::one_line(&draft.company),
+            url: https_link(&draft.url)?,
+            workplace: draft.workplace.or_else(|| workplace_in(&location)),
+            level: level_of(&title),
+            posted_on: draft.posted_on,
+            description: draft.description,
+            title,
+            location,
+        })
+    }
+
+    /// Postings seen so far, readable or not.
+    fn count(&self) -> usize {
+        self.seen.len() + self.unreadable
+    }
+
+    /// Ends the read. `every_page` says whether the whole board was read.
+    fn finish(self, every_page: bool, host: &str) -> Result<BoardRead, SourceError> {
+        if self.postings.is_empty() && self.unreadable > 0 {
+            return Err(SourceError::Format {
+                host: host.to_owned(),
+            });
+        }
+        if self.unreadable > 0 {
+            log::warn!(
+                "{}: {} postings could not be read",
+                self.board,
+                self.unreadable
+            );
+        }
+        let complete = every_page && self.unreadable == 0 && !self.board.is_feed();
+        Ok(BoardRead {
+            postings: self.postings,
+            complete,
+        })
+    }
+
+    /// Keeps what was read when a later page fails, but not when nothing was.
+    fn stopped(self, error: SourceError, host: &str) -> Result<BoardRead, SourceError> {
+        if self.postings.is_empty() {
+            return Err(error);
+        }
+        log::warn!("{}: only partly read: {error}", self.board);
+        self.finish(false, host)
+    }
+}
+
+/// The link, when it is a plain `https` one. Old `http` links are upgraded.
+fn https_link(link: &str) -> Option<String> {
+    let mut url = Url::parse(link.trim()).ok()?;
+    if url.scheme() == "http" && url.port().is_none() {
+        url.set_scheme("https").ok()?;
+    }
+    let plain = url.scheme() == "https"
+        && url.domain().is_some()
+        && url.username().is_empty()
+        && url.password().is_none();
+    plain.then(|| url.into())
+}
+
+/// Where the work is done, when a location says so in words.
+fn workplace_in(location: &str) -> Option<Workplace> {
+    let location = location.to_lowercase();
+    let says = |word: &str| {
+        location
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| part == word)
+    };
+    if says("hybrid") {
+        Some(Workplace::Hybrid)
+    } else if says("remote") {
+        Some(Workplace::Remote)
+    } else if says("onsite") || location.contains("on-site") || location.contains("in-office") {
+        Some(Workplace::OnSite)
+    } else {
+        None
+    }
+}
+
+/// The non-empty parts, each once, joined.
+fn join<'a>(parts: impl IntoIterator<Item = Option<&'a str>>, separator: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for part in parts.into_iter().flatten().map(str::trim) {
+        if !part.is_empty() && !kept.contains(&part) {
+            kept.push(part);
+        }
+    }
+    kept.join(separator)
+}
+
+/// The day at the start of an ISO date or time, as its publisher wrote it.
+fn day(text: Option<&str>) -> Option<Date> {
+    text?.get(..10)?.parse().ok()
+}
+
+fn day_of(timestamp: Result<Timestamp, jiff::Error>) -> Option<Date> {
+    timestamp
+        .ok()
+        .map(|at| at.to_zoned_datetime(TimeZone::UTC).date())
+}
+
+/// Reads an id that is a number in some answers and text in others.
+fn id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(text) => Ok(text),
+        Value::Number(number) => Ok(number.to_string()),
+        _ => Err(serde::de::Error::custom("expected an id")),
+    }
+}
+
+#[cfg(test)]
+mod tests;
