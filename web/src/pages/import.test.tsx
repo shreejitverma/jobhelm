@@ -21,13 +21,12 @@ describe("bringing in a spreadsheet", () => {
     const skipped = within(await screen.findByRole("list", { name: m.importing.skippedTitle(2) }));
     expect(skipped.getByText("It has no company.")).toBeVisible();
     expect(skipped.getByText("Looks like an application you already have.")).toBeVisible();
-    const add = screen.getByRole("button", { name: m.importing.add(2) });
-    expect(add).toBeDisabled();
+    // Nothing can be added while an answer is missing.
+    expect(screen.queryByRole("button", { name: m.importing.add(2) })).toBeNull();
     expect(server.state.applications).toHaveLength(before);
 
     await user.selectOptions(screen.getByLabelText(m.importing.wordMeans("Ghosted")), "rejected");
-    await waitFor(() => expect(add).toBeEnabled());
-    await user.click(add);
+    await user.click(await screen.findByRole("button", { name: m.importing.add(2) }));
     expect(await screen.findByText(m.importing.done(2))).toBeVisible();
     expect(server.state.applications).toHaveLength(before + 2);
 

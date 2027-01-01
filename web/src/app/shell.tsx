@@ -152,7 +152,8 @@ function BottomBar({
             onClick={() => setMore(true)}
           >
             <Icon name="more" className="size-5" />
-            {inMore ? m.pages[page] : m.app.more}
+            {/* A page without a place in the menus can have a long name. */}
+            {inMore && pages.includes(page) ? m.pages[page] : m.app.more}
           </button>
         </li>
       </ul>

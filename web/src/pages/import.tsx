@@ -175,15 +175,21 @@ export function ImportPage() {
                 )}
                 <p>{preview.blocked ?? m.importing.ready(preview.to_add, preview.to_skip)}</p>
               </div>
-              {isWaiting(preview) && <Button onClick={goToQuestion}>{m.importing.answer}</Button>}
-              <Button
-                look="primary"
-                busy={busy}
-                disabled={preview.blocked !== null}
-                onClick={() => void run()}
-              >
-                {m.importing.add(preview.to_add)}
-              </Button>
+              {/* One way on at a time: on a phone, two buttons would cover the question itself. */}
+              {isWaiting(preview) ? (
+                <Button look="primary" onClick={goToQuestion}>
+                  {m.importing.answer}
+                </Button>
+              ) : (
+                <Button
+                  look="primary"
+                  busy={busy}
+                  disabled={preview.blocked !== null}
+                  onClick={() => void run()}
+                >
+                  {m.importing.add(preview.to_add)}
+                </Button>
+              )}
             </div>
           </>
         )}
