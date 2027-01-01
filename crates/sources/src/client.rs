@@ -111,6 +111,7 @@ impl Client {
     ///
     /// Only SmartRecruiters does; every other board gives `None` without a
     /// request, because `Posting::description` already holds the text.
+    /// A job that is gone fails with [`SourceError::JobClosed`].
     pub async fn description(
         &self,
         board: &Board,

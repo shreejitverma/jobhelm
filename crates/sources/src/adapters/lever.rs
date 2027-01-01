@@ -76,7 +76,7 @@ async fn read_region(
         ];
         let page: Vec<Value> = match source.get(host, &["v0", "postings", slug], &query).await {
             Ok(page) => page,
-            Err(error) => return found.stopped(error),
+            Err(error) => return found.stopped(error, host),
         };
         // Only an empty page proves the end: the service could lower its page
         // size, and then a short page would look like the last.

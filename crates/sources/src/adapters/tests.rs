@@ -303,6 +303,46 @@ async fn smartrecruiters_reads_every_page_and_descriptions_on_request() {
     assert_eq!(other, Ok(None));
 }
 
+/// The board is fine, and only this job is gone. The service still shows a
+/// closed job, marked as inactive, and answers 404 for one it has deleted.
+#[tokio::test]
+async fn a_job_that_closed_is_not_taken_for_a_missing_board() {
+    let posting = "/api.smartrecruiters.com/v1/companies/northmill/postings/744000168756468";
+    let (status, headers, body) = fixture!("smartrecruiters-posting");
+    let inactive = body.replace(r#""active":true"#, r#""active":false"#);
+    assert_ne!(inactive, body);
+    for answer in [(status, headers, inactive), (404, "", String::new())] {
+        let server = Server::start([(posting, vec![answer])]).await;
+        let client = server.client();
+        let closed = client
+            .description(&board("smartrecruiters:northmill"), "744000168756468")
+            .await;
+        assert_eq!(closed, Err(SourceError::JobClosed));
+        assert!(
+            closed
+                .unwrap_err()
+                .to_string()
+                .starts_with("this job is no longer listed")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_missing_later_page_does_not_mean_a_missing_board() {
+    let board = read(
+        "smartrecruiters:northmill",
+        [(SMART_1, vec![fixture!("smartrecruiters-1")])],
+    )
+    .await;
+    assert_eq!((board.postings.len(), board.complete), (2, false));
+    assert_eq!(
+        board.problem,
+        Some(SourceError::Shortened {
+            host: "api.smartrecruiters.com".to_owned()
+        })
+    );
+}
+
 #[tokio::test]
 async fn a_failed_later_page_keeps_the_first_and_says_what_went_wrong() {
     let down = || vec![(500, "", String::new())];

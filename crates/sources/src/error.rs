@@ -18,6 +18,10 @@ pub enum SourceError {
         /// The board's key.
         board: String,
     },
+    /// The employer took one job down since its board was last read. The board
+    /// itself may be fine.
+    #[error("this job is no longer listed; the employer has closed it or taken it down")]
+    JobClosed,
     /// The service wants credentials, or has blocked the request.
     #[error("{host} refused to share this board; it may no longer be public")]
     Refused {
