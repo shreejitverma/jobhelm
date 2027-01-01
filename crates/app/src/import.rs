@@ -1824,7 +1824,7 @@ mod tests {
             heads
         });
         let mut rows: Vec<(u32, Vec<String>)> = Vec::new();
-        for _ in 0..=dice.roll(4) {
+        for _ in 0..=dice.roll(7) {
             // Some rows are shorter or longer than the first one.
             let length = (width + dice.roll(3)).saturating_sub(1);
             let mut cells = Vec::new();
@@ -1838,7 +1838,7 @@ mod tests {
             }
             if let Some((_, before)) = rows.last()
                 && before.len() > 1
-                && dice.roll(3) == 0
+                && dice.roll(3) > 0
             {
                 // The same company and role again.
                 cells.splice(0..1, before[..1].to_vec());
