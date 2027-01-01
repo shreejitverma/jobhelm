@@ -1672,13 +1672,27 @@ async fn questions_and_their_answers_stay_with_a_cv() {
 #[tokio::test]
 async fn a_word_can_be_called_right_and_wrong_again() {
     let desk = Desk::new();
-    let accepted = desk.post("/api/cv/words", json!({ "word": "Acmeo" })).await;
+    let text = CV.replace("Cared for patients", "Cared for custoemrs");
+    desk.post("/api/cvs", json!({ "text": text })).await;
+    let asked = async || {
+        let review = desk.post("/api/cv/review", json!({})).await.json();
+        let findings = review["findings"].as_array().unwrap().clone();
+        findings
+            .iter()
+            .flat_map(|finding| finding["words"].as_array().unwrap().clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(asked().await, ["custoemrs"]);
+    let accepted = desk
+        .post("/api/cv/words", json!({ "word": "Custoemrs" }))
+        .await;
     assert_eq!(accepted.status, StatusCode::NO_CONTENT);
-    assert_eq!(desk.get("/api/cv/words").await.json(), json!(["acmeo"]));
+    assert_eq!(asked().await, Vec::<Value>::new());
+    assert_eq!(desk.get("/api/cv/words").await.json(), json!(["custoemrs"]));
     let two = desk
         .post("/api/cv/words", json!({ "word": "two words" }))
         .await;
     assert_eq!(two.status, StatusCode::BAD_REQUEST);
-    desk.delete("/api/cv/words/acmeo").await;
-    assert_eq!(desk.get("/api/cv/words").await.json(), json!([]));
+    desk.delete("/api/cv/words/custoemrs").await;
+    assert_eq!(asked().await, ["custoemrs"]);
 }

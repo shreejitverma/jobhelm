@@ -20,10 +20,18 @@ const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and ea
 ///
 /// `this_year` is the year "present" stands for. The caller gives it, so that the same CV in
 /// the same year always gets the same review.
+///
+/// `accepted_words` are words the person has said are right. The `check_words` finding leaves
+/// them out, whatever their capitals and accents. No other check looks at them.
 #[must_use]
-pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvReview {
+pub fn review(
+    cv: &CvText,
+    job_description: Option<&str>,
+    this_year: i16,
+    accepted_words: &[String],
+) -> CvReview {
     let document = Document::new(cv, i32::from(this_year));
-    let mut found = checks::run(&document);
+    let mut found = checks::run(&document, accepted_words);
     let job = job_description
         .filter(|text| !text.trim().is_empty())
         .map(|text| {
@@ -64,6 +72,7 @@ fn score(found: Vec<checks::Found>) -> (Vec<CvGroupScore>, Vec<CvFinding>) {
             fix: found.fix,
             location: location(&found.places),
             places: found.places,
+            words: found.words,
             points: found.points,
         })
         .collect();

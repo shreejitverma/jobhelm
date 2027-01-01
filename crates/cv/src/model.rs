@@ -178,6 +178,8 @@ pub struct CvFinding {
     pub location: String,
     /// Where it is, line by line, when known; at most five places.
     pub places: Vec<CvPlace>,
+    /// The words a `check_words` finding asks about, as the CV writes them; empty for others.
+    pub words: Vec<String>,
     /// Points it took off the score.
     pub points: u32,
 }

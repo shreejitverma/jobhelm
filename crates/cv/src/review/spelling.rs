@@ -6,6 +6,7 @@ use super::patterns::{ARTICLE, LOWER_I, PHRASES};
 use crate::dictionary::{is_known, near};
 use crate::terms;
 use crate::words::{Token, fold, tokens};
+use std::collections::HashSet;
 
 /// Misspellings that are never right, and what was meant.
 const CERTAIN: &[(&str, &str)] = &[
@@ -284,7 +285,9 @@ pub(super) struct Slips {
     pub grammar: Vec<Slip>,
 }
 
-pub(super) fn find(document: &Document<'_>) -> Slips {
+/// `accepted` are words the person has said are right. They are never questioned.
+pub(super) fn find(document: &Document<'_>, accepted: &[String]) -> Slips {
+    let accepted: HashSet<String> = accepted.iter().map(|word| fold(word.trim())).collect();
     let mut slips = Slips::default();
     let mut left = MAX_QUESTIONED;
     for item in &document.items {
@@ -292,7 +295,7 @@ pub(super) fn find(document: &Document<'_>) -> Slips {
         if is_foreign(&item.text, &tokens) {
             continue;
         }
-        words(item, &tokens, &mut left, &mut slips);
+        words(item, &tokens, &accepted, &mut left, &mut slips);
         grammar(item, &mut slips);
     }
     // A word used again and again is a term of the trade, and not a slip.
@@ -309,7 +312,7 @@ pub(super) fn find(document: &Document<'_>) -> Slips {
         .cloned()
         .collect();
     for list in [&mut slips.certain, &mut slips.unsure, &mut slips.grammar] {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         list.retain(|slip| seen.insert(slip.written.to_lowercase()));
     }
     slips
@@ -334,7 +337,13 @@ fn is_foreign(text: &str, tokens: &[Token]) -> bool {
     unknown >= 2 && unknown * 4 >= long.len()
 }
 
-fn words(item: &Item, tokens: &[Token], left: &mut usize, slips: &mut Slips) {
+fn words(
+    item: &Item,
+    tokens: &[Token],
+    accepted: &HashSet<String>,
+    left: &mut usize,
+    slips: &mut Slips,
+) {
     let text = item.text.as_str();
     for (index, token) in tokens.iter().enumerate() {
         let word = &text[token.start..token.end];
@@ -351,6 +360,7 @@ fn words(item: &Item, tokens: &[Token], left: &mut usize, slips: &mut Slips) {
             slips.certain.push(slip(meant));
         } else if *left > 0
             && may_be_questioned(item, tokens, index)
+            && !accepted.contains(&folded)
             && !is_known(&folded)
             && terms::find(word).is_empty()
         {
@@ -470,7 +480,7 @@ mod tests {
 
     fn slips(points: &str) -> Slips {
         let cv = from_text(&format!("Ana Ruiz\n\nExperience\n{points}")).unwrap();
-        find(&Document::new(&cv, 2026))
+        find(&Document::new(&cv, 2026), &[])
     }
 
     fn pairs(slips: &[Slip]) -> Vec<(&str, &str)> {
@@ -658,7 +668,7 @@ mod tests {
                 "Ana Ruiz\n\n{heading}\nServed each custoemr and the team"
             ))
             .unwrap();
-            find(&Document::new(&cv, 2026)).unsure.len()
+            find(&Document::new(&cv, 2026), &[]).unsure.len()
         };
         for (heading, count) in [
             ("Summary", 1),
@@ -721,7 +731,13 @@ mod tests {
         let item = &document.items[1];
         let count = |mut left: usize| {
             let mut slips = Slips::default();
-            words(item, &tokens(&item.text), &mut left, &mut slips);
+            words(
+                item,
+                &tokens(&item.text),
+                &HashSet::new(),
+                &mut left,
+                &mut slips,
+            );
             (slips.unsure.len(), left)
         };
         assert_eq!((count(0), count(1), count(5)), ((0, 0), (1, 0), (2, 3)));

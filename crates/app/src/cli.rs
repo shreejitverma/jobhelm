@@ -408,7 +408,7 @@ async fn check_cv(
         None => None,
     };
     let cv = read_document(file).await?;
-    let review = cv::check(cv, job).await?;
+    let review = cv::check(app, cv, job).await?;
     print(out, &describe_review(&review))?;
     Ok(ExitCode::SUCCESS)
 }

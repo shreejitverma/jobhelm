@@ -208,13 +208,14 @@ pub(crate) async fn read(file_name: String, bytes: Vec<u8>) -> Result<CvText, Pr
 pub async fn review(app: &App, choice: JobChoice) -> Result<CvReview, Problem> {
     let cv = find(app, choice.cv_id).await?.1;
     let job = chosen_job(app, choice).await?;
-    check(cv, job.map(|job| job.without_company())).await
+    check(app, cv, job.map(|job| job.without_company())).await
 }
 
-/// Checks a CV as of this year.
-pub(crate) async fn check(cv: CvText, job: Option<String>) -> Result<CvReview, Problem> {
+/// Checks a CV as of this year, without asking about words the user said are right.
+pub(crate) async fn check(app: &App, cv: CvText, job: Option<String>) -> Result<CvReview, Problem> {
     let this_year = ZonedDateTime::now().year();
-    blocking(move || jobhelm_cv::review(&cv, job.as_deref(), this_year)).await
+    let accepted = accepted_words(app).await?;
+    blocking(move || jobhelm_cv::review(&cv, job.as_deref(), this_year, &accepted)).await
 }
 
 /// The text of a CV, or a request to add one.

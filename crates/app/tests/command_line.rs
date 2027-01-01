@@ -253,7 +253,7 @@ async fn cv_check_explains_itself() {
     let (out, _) = home.run(&["cv", "check", &cv]).await.unwrap();
     assert!(out.starts_with("Score: "));
     assert!(out.contains(" out of 100\nThis score is JobHelm's own guide."));
-    assert!(out.contains("\n- Your CV has about "));
+    assert!(out.contains("\n- There is almost no text here."));
     assert!(out.contains("\n  What to do: "));
     assert!(!out.contains("Not in your CV"));
     let problem = home.run(&["cv", "check", "missing.pdf"]).await.unwrap_err();
