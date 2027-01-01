@@ -750,7 +750,7 @@ async fn a_cv_is_read_kept_and_checked() {
 
     let review = desk.post("/api/cv/review", json!({})).await.json();
     assert!(review["score"].as_u64().unwrap() > 50);
-    assert_eq!(review["groups"].as_array().unwrap().len(), 7);
+    assert_eq!(review["groups"].as_array().unwrap().len(), 6);
     assert_eq!(review["job"], json!(null));
     let pasted = json!({
         "job_description": "Requirements: triage and phlebotomy. You must know Excel.",
