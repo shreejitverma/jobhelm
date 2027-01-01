@@ -15,6 +15,17 @@ pub enum TermKind {
     Tool,
 }
 
+/// How a term was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// As its usual name.
+    Name,
+    /// In other words.
+    Words,
+    /// As an abbreviation or a narrower name, such as `TIG` for welding.
+    Short,
+}
+
 /// A known term found in a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FoundTerm {
@@ -22,6 +33,10 @@ pub struct FoundTerm {
     pub name: &'static str,
     /// What it names.
     pub kind: TermKind,
+    /// The form that all ways to write this spelling share: `bsc` for `BSc` and `B.Sc.`.
+    pub spelling: &'static str,
+    /// How it was written.
+    pub form: Form,
     /// First byte in the text.
     pub start: usize,
     /// One past the last byte.
@@ -83,7 +98,7 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
     let tokens = tokens(text);
     let mut found: Vec<FoundTerm> = Vec::new();
     phrases(text, &tokens, |key, first, last| {
-        let Some(spellings) = TERMS.get(key) else {
+        let Some((key, spellings)) = TERMS.get_key_value(key) else {
             return;
         };
         let (start, end) = (tokens[first].start, tokens[last].end);
@@ -94,9 +109,16 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
                     && (!EVERYDAY.contains(&exact) || !starts_sentence(text, start, end))
             });
             if fits {
+                let is_name = *key == crate::words::key(spelling.name);
                 found.push(FoundTerm {
                     name: spelling.name,
                     kind: spelling.kind,
+                    spelling: key,
+                    form: match spelling.exact {
+                        _ if is_name => Form::Name,
+                        Some(_) => Form::Short,
+                        None => Form::Words,
+                    },
                     start,
                     end,
                 });

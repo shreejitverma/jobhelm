@@ -1,12 +1,21 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { Application } from "../api/types.ts";
 import { m } from "../messages.ts";
+import type { MockServer } from "../mock/server.ts";
 import { changes, open, useServer } from "../test/render.tsx";
 
 const column = (stage: string) => {
   const found = document.querySelector<HTMLElement>(`[data-stage="${stage}"]`);
   if (!found) throw new Error(`no column ${stage}`);
   return within(found);
+};
+const stored = (server: MockServer, id: number) =>
+  server.state.applications.find((each) => each.id === id);
+const changeElsewhere = (server: MockServer, id: number, change: Partial<Application>) => {
+  server.state.applications = server.state.applications.map((each) =>
+    each.id === id ? { ...each, ...change, updated_at: "2030-01-01T00:00:00Z" } : each,
+  );
 };
 const ELECTRICIAN = m.pipeline.moveLabel("Electrician", "Copperline Electric");
 
@@ -84,6 +93,82 @@ describe("moving a card with the keyboard", () => {
     });
   });
 
+  it("saves two quick moves one after the other", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    (await screen.findByRole("button", { name: ELECTRICIAN })).focus();
+    const working = globalThis.fetch;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (init?.method === "PUT") await held;
+      return working(input, init);
+    });
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    await waitFor(() =>
+      expect(column("assessment").getByRole("button", { name: ELECTRICIAN })).toHaveFocus(),
+    );
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    await waitFor(() => expect(column("interview").getByText("Electrician")).toBeVisible());
+    answer();
+    await screen.findByText(m.pipeline.moved("Copperline Electric", m.stages.interview));
+    expect(stored(server, 4)?.stage).toBe("interview");
+    expect(screen.queryByText(m.application.changedElsewhere("Copperline Electric"))).toBeNull();
+  });
+
+  it("can be followed at once by an edit in the panel", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    (await screen.findByRole("button", { name: ELECTRICIAN })).focus();
+    const working = globalThis.fetch;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (init?.method === "PUT") await held;
+      return working(input, init);
+    });
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    await user.click(screen.getByRole("button", { name: "Electrician" }));
+    answer();
+    await screen.findByText(m.pipeline.moved("Copperline Electric", m.stages.assessment));
+    await user.type(screen.getByLabelText(/^Notes/), " more");
+    await user.click(screen.getByRole("button", { name: m.application.save }));
+    await screen.findByText(m.application.saved);
+    expect(stored(server, 4)?.stage).toBe("assessment");
+    expect(stored(server, 4)?.notes).toContain("more");
+  });
+
+  it("does not overwrite what changed in another window", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    (await screen.findByRole("button", { name: ELECTRICIAN })).focus();
+    changeElsewhere(server, 4, { stage: "offer", notes: "They called" });
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    expect(
+      await screen.findByText(m.application.changedElsewhere("Copperline Electric")),
+    ).toBeVisible();
+    await waitFor(() => expect(column("offer").getByText("Electrician")).toBeVisible());
+    expect(stored(server, 4)).toMatchObject({ stage: "offer", notes: "They called" });
+  });
+
+  it("does not undo a later change from another window", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    (await screen.findByRole("button", { name: ELECTRICIAN })).focus();
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    const undo = await screen.findByRole("button", { name: m.common.undo });
+    changeElsewhere(server, 4, { stage: "offer" });
+    await user.click(undo);
+    expect(
+      await screen.findByText(m.application.changedElsewhere("Copperline Electric")),
+    ).toBeVisible();
+    expect(stored(server, 4)?.stage).toBe("offer");
+  });
+
   it("puts the card back when the change is refused", async () => {
     const server = useServer();
     const { user } = open("#/pipeline");
@@ -128,6 +213,57 @@ describe("the application panel", () => {
       notes: "Ask about remote days",
       next_action: "Send portfolio",
       next_action_on: "2030-01-15",
+    });
+  });
+
+  it("asks for the next step when only its day is filled in", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Learning designer" }));
+    const panel = within(screen.getByRole("dialog", { name: "Learning designer" }));
+    const day = panel.getByLabelText(m.application.nextActionOn);
+    fireEvent.change(day, { target: { value: "2030-01-15" } });
+    await user.click(panel.getByRole("button", { name: m.application.save }));
+    const step = panel.getByLabelText(/^What to do next/);
+    expect(step).toHaveFocus();
+    expect(step).toHaveAccessibleDescription(m.application.nextActionRequired);
+    expect(day).toHaveValue("2030-01-15");
+    expect(changes(server)).toEqual([]);
+  });
+
+  describe("when the application changed in another window", () => {
+    const conflict = async () => {
+      const server = useServer();
+      const { user } = open("#/pipeline");
+      await user.click(await screen.findByRole("button", { name: "Electrician" }));
+      const notes = screen.getByLabelText(/^Notes/);
+      await user.clear(notes);
+      await user.type(notes, "My notes");
+      changeElsewhere(server, 4, { stage: "interview", notes: "Their notes" });
+      await user.click(screen.getByRole("button", { name: m.application.save }));
+      const note = await screen.findByRole("alert");
+      expect(note).toHaveTextContent(m.application.conflictTitle);
+      expect(note).toHaveTextContent(m.application.conflictNow(m.application.notes, "Their notes"));
+      expect(screen.getByLabelText(/^Notes/)).toHaveValue("My notes");
+      expect(screen.getByRole("button", { name: m.application.save })).toBeDisabled();
+      expect(stored(server, 4)).toMatchObject({ stage: "interview", notes: "Their notes" });
+      return { server, user };
+    };
+
+    it("keeps what was typed, and what changed in other fields", async () => {
+      const { server, user } = await conflict();
+      await user.click(screen.getByRole("button", { name: m.application.keepMine }));
+      await user.click(screen.getByRole("button", { name: m.application.save }));
+      await screen.findByText(m.application.saved);
+      expect(stored(server, 4)).toMatchObject({ stage: "interview", notes: "My notes" });
+    });
+
+    it("can show the newer version instead", async () => {
+      const { server, user } = await conflict();
+      await user.click(screen.getByRole("button", { name: m.application.useNewer }));
+      expect(screen.getByLabelText(/^Notes/)).toHaveValue("Their notes");
+      expect(screen.getByLabelText(m.application.stage)).toHaveValue("interview");
+      expect(stored(server, 4)?.notes).toBe("Their notes");
     });
   });
 

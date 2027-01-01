@@ -107,8 +107,8 @@ impl Services for Live {
         jobhelm_sources::catalog()
     }
 
-    fn guess_mail_host(&self, address: &str) -> Option<String> {
-        jobhelm_mail::guess_host(address).map(str::to_owned)
+    fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String> {
+        jobhelm_mail::choose_host(address, given).map_err(|error| ServiceError(error.to_string()))
     }
 
     async fn test_login(&self, account: &Account, password: &Secret) -> ServiceResult<()> {

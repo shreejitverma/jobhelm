@@ -280,16 +280,10 @@ fn checked(app: &App, new: &NewMailAccount) -> Result<Account, Problem> {
         ));
     }
     let given = new.host.as_deref().map_or_default(str::trim);
-    let host = if given.is_empty() {
-        app.services().guess_mail_host(address).ok_or_else(|| {
-            Problem::invalid(
-                "JobHelm does not know the mail server for this address. Enter it by hand. Your \
-                 mail provider's help pages list it as the IMAP server.",
-            )
-        })?
-    } else {
-        given.to_owned()
-    };
+    let host = app
+        .services()
+        .mail_host(address, given)
+        .map_err(|error| Problem::invalid(error.0))?;
     let plain = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-');
     if !host.chars().all(plain) {
         return Err(Problem::invalid(

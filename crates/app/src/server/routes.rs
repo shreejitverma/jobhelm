@@ -14,7 +14,8 @@ use axum::{
 use jiff::{Timestamp, ZonedDateTime};
 use jobhelm_ai::{CvAdvice, SuggestedModel};
 use jobhelm_core::{
-    Application, ApplicationDraft, Decision, JobQuery, Overview, Page, StageChange, Suggestion,
+    Application, ApplicationDraft, ApplicationUpdate, Decision, JobQuery, Overview, Page,
+    StageChange, Suggestion,
 };
 use jobhelm_cv::CvReview;
 use jobhelm_sources::CatalogEntry;
@@ -255,10 +256,10 @@ async fn add_application(
 async fn update_application(
     State(app): State<App>,
     Part(id): Part<i64>,
-    Body(draft): Body<ApplicationDraft>,
+    Body(update): Body<ApplicationUpdate>,
 ) -> Answer<Application> {
     let updated = app
-        .with_store(move |store| store.update_application(id, &draft, Timestamp::now()))
+        .with_store(move |store| store.update_application(id, &update, Timestamp::now()))
         .await?;
     Ok(Json(updated))
 }

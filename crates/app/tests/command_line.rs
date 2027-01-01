@@ -264,15 +264,28 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
         assert!(problem.message.contains("could not find that job"));
     }
 
+    // The employer's name is not a term that the CV lacks, from the board or the list.
+    let mut baker = posting("4", "Baker");
+    baker.company = "ACME".into();
+    baker.description = "Requirements: experience with ACME and QuickBooks.".into();
+    home.services
+        .boards
+        .lock()
+        .unwrap()
+        .insert("greenhouse:acme".into(), Ok(board_read(&[baker], true)));
+    let found = check("https://boards.example/acme/4").await.unwrap().0;
+    assert!(found.contains("Not in your CV: QuickBooks\n"), "{found}");
+
     let mut driver = posting("7", "Driver");
-    driver.description = "You must know Salesforce.".into();
+    driver.company = "ACME".into();
+    driver.description = "Requirements: experience with ACME and Salesforce.".into();
     // A job in the list is found without asking the board.
     home.store()
         .record_board("greenhouse:acme", &[driver], true, Timestamp::now())
         .unwrap();
     home.services.boards.lock().unwrap().clear();
     let found = check("https://boards.example/acme/7").await.unwrap().0;
-    assert!(found.contains("Not in your CV: Salesforce"));
+    assert!(found.contains("Not in your CV: Salesforce\n"), "{found}");
 }
 
 /// Answers one request the way `answer` says, on a port of its own.

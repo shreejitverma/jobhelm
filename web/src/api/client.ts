@@ -5,6 +5,7 @@ import type {
   AiUpdate,
   Application,
   ApplicationDraft,
+  ApplicationUpdate,
   BoardStatus,
   CatalogEntry,
   CvAdvice,
@@ -39,6 +40,11 @@ export class ApiError extends Error {
   get unreachable(): boolean {
     return this.status === 0;
   }
+}
+
+/** True when the request did not fit with what is stored now. */
+export function isConflict(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409;
 }
 
 /** Turns anything thrown into a sentence for the user. */
@@ -142,8 +148,9 @@ export const api = {
   applications: () => json<Application[]>("GET", "/applications"),
   addApplication: (draft: ApplicationDraft) =>
     json<Application>("POST", "/applications", { body: draft }),
-  updateApplication: (id: number, draft: ApplicationDraft) =>
-    json<Application>("PUT", `/applications/${id}`, { body: draft }),
+  /** Fails with status 409 when the application has changed since `updated_at`. */
+  updateApplication: (id: number, update: ApplicationUpdate) =>
+    json<Application>("PUT", `/applications/${id}`, { body: update }),
   deleteApplication: (id: number) => empty("DELETE", `/applications/${id}`),
   history: (id: number) => json<StageChange[]>("GET", `/applications/${id}/history`),
   overview: () => json<Overview>("GET", "/overview"),

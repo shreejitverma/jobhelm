@@ -137,7 +137,7 @@ s|plastering
 s|tiling
 s|painting and decorating
 s|roofing
-s|welding|=MIG|=TIG|mig welding|tig welding
+s|welding|=MIG|=TIG
 s|machining|=CNC|cnc machining|cnc machine
 s|soldering
 s|scaffolding

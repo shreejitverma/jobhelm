@@ -1,7 +1,7 @@
 //! PDF: glyphs at positions, put back together as lines of text.
 
 use super::docx::is_portrait;
-use super::guard::Deadline;
+use super::guard::{Budget, Deadline};
 use super::{CvError, MAX_PAGES};
 use crate::model::CvLayout;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -11,19 +11,26 @@ use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
+use hayro_syntax::object::dict::keys::CONTENTS;
+use hayro_syntax::object::{Array, Stream};
+use hayro_syntax::page::Page;
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 
 /// Most that one stream, and all streams together, may unpack to.
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+/// More layers of packing than this are only there to hide something.
+const MAX_LAYERS: usize = 20;
+/// Filters that are far rarer than deflate today, and can unpack to many times their size.
+const OLD_FILTERS: &[&[u8]] = &[b"LZWDecode", b"LZW", b"RunLengthDecode", b"RL"];
 /// More glyphs than this on all pages is not a CV.
 const MAX_GLYPHS: usize = 600_000;
 
 pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLayout), CvError> {
     // The PDF reader unpacks streams without a limit, so their sizes are checked first.
     // Streams in a protected file cannot be checked, which is one more reason to refuse it.
-    if contains(&bytes, b"/Encrypt") {
+    if has_name(&bytes, &[b"Encrypt"]) {
         return Err(CvError::Protected);
     }
     check_streams(&bytes, deadline)?;
@@ -51,8 +58,9 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
         .is_some_and(|producer| contains(&producer.to_ascii_lowercase(), b"tex"));
     let mut text = String::new();
     let mut glyphs_left = MAX_GLYPHS;
+    let mut shown = Budget::new(MAX_TOTAL_BYTES);
     for (index, page) in pdf.pages().iter().enumerate() {
-        deadline.check()?;
+        check_contents(page, &mut shown, deadline)?;
         let (width, height) = page.render_dimensions();
         let (width, height) = (f64::from(width), f64::from(height));
         let mut context = Context::new(
@@ -112,15 +120,50 @@ fn contains(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|window| window == needle)
 }
 
-/// Unpacks every stream in the raw file with a limit, and keeps nothing.
-fn check_streams(bytes: &[u8], deadline: &Deadline) -> Result<(), CvError> {
-    // A hundred times rarer than deflate today, and it can unpack to thousands of times its size.
-    if contains(bytes, b"/LZW") {
-        return Err(CvError::Unsupported(
-            "PDFs with this old kind of compression",
-        ));
+/// A space, as PDF has it.
+fn is_space(byte: u8) -> bool {
+    byte == 0 || byte.is_ascii_whitespace()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    char::from(byte)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
+}
+
+/// True when one of these names is in the raw file, however it is spelled: `/L#5AW` is `/LZW`.
+fn has_name(bytes: &[u8], names: &[&[u8]]) -> bool {
+    let slashes = bytes.iter().enumerate().filter(|(_, byte)| **byte == b'/');
+    slashes
+        .map(|(at, _)| &bytes[at + 1..])
+        .any(|written| names.iter().any(|name| is_name(written, name)))
+}
+
+fn is_name(mut written: &[u8], name: &[u8]) -> bool {
+    for &letter in name {
+        let escaped = match written {
+            [b'#', high, low, ..] => hex_digit(*high).zip(hex_digit(*low)),
+            _ => None,
+        };
+        let (read, length) = match (escaped, written) {
+            (Some((high, low)), _) => (high << 4 | low, 3),
+            (None, [byte, ..]) => (*byte, 1),
+            (None, []) => return false,
+        };
+        if read != letter {
+            return false;
+        }
+        written = &written[length..];
     }
-    let mut total = 0;
+    written
+        .first()
+        .is_none_or(|&byte| is_space(byte) || b"/<>[]%".contains(&byte))
+}
+
+/// Unpacks every stream in the raw file within one budget, and keeps nothing.
+fn check_streams(bytes: &[u8], deadline: &Deadline) -> Result<(), CvError> {
+    refuse_old_filters(bytes)?;
+    let mut budget = Budget::new(MAX_TOTAL_BYTES);
     let mut at = 0;
     while let Some(found) = bytes[at..]
         .windows(6)
@@ -132,123 +175,166 @@ fn check_streams(bytes: &[u8], deadline: &Deadline) -> Result<(), CvError> {
             continue;
         }
         deadline.check()?;
-        let data = &bytes[at..];
-        let data = data
-            .strip_prefix(b"\r\n")
-            .or_else(|| data.strip_prefix(b"\n"))
-            .unwrap_or(data);
-        total += unpacked_size(data, 0, deadline)?;
-        if total > MAX_TOTAL_BYTES {
-            return Err(CvError::TooLarge);
+        let mut data = &bytes[at..];
+        while let [b' ' | b'\t', rest @ ..] = data {
+            data = rest;
         }
+        let data = data
+            .strip_prefix(b"\n")
+            .or_else(|| data.strip_prefix(b"\r\n"))
+            .or_else(|| data.strip_prefix(b"\r"))
+            .unwrap_or(data);
+        unpack(data, 0, &mut budget, deadline)?;
     }
     Ok(())
 }
 
-/// How much `data` unpacks to, through as many layers as it has. The layers are told apart
-/// by their content, since a broken file can name any filter.
-fn unpacked_size(data: &[u8], depth: usize, deadline: &Deadline) -> Result<usize, CvError> {
-    let unpacked = if is_zlib(data) {
-        inflate(data, deadline)?
-    } else if let Some(decoded) = decode_ascii(data) {
-        decoded
-    } else {
-        return Ok(0);
-    };
-    if depth == 3 {
-        return Err(CvError::TooLarge);
+fn refuse_old_filters(bytes: &[u8]) -> Result<(), CvError> {
+    if has_name(bytes, OLD_FILTERS) {
+        return Err(CvError::Unsupported(
+            "PDFs with this old kind of compression",
+        ));
     }
-    let size = unpacked.len();
-    Ok(size + unpacked_size(&unpacked, depth + 1, deadline)?)
+    Ok(())
 }
 
-fn is_zlib(data: &[u8]) -> bool {
-    matches!(data, [first, second, ..] if first & 0x0F == 8 && first >> 4 <= 7
-        && (u16::from(*first) << 8 | u16::from(*second)).is_multiple_of(31))
+/// Takes from the budget what `data` unpacks to, through as many layers as it has. Every way the
+/// PDF reader knows is tried, since a broken file can name any filter, and the reader forgives
+/// much: what `data` looks like proves nothing.
+fn unpack(
+    data: &[u8],
+    layer: usize,
+    budget: &mut Budget,
+    deadline: &Deadline,
+) -> Result<(), CvError> {
+    let limit = budget.left().min(MAX_STREAM_BYTES);
+    for unpacked in [
+        inflate(data, limit, deadline)?,
+        from_hex(data),
+        from_85(data),
+    ] {
+        if unpacked.is_empty() {
+            continue;
+        }
+        if layer == MAX_LAYERS {
+            return Err(CvError::TooLarge);
+        }
+        budget.spend(unpacked.len())?;
+        // Packed objects start with their numbers, and one of them can be the name of a filter.
+        let first = unpacked.iter().find(|byte| !is_space(**byte));
+        if first.is_some_and(|byte| byte.is_ascii_digit() || *byte == b'%') {
+            refuse_old_filters(&unpacked)?;
+        }
+        unpack(&unpacked, layer + 1, budget, deadline)?;
+    }
+    Ok(())
 }
 
 /// The unpacked bytes, as far as they go: a stream that breaks off is for the PDF reader to judge.
-fn inflate(data: &[u8], deadline: &Deadline) -> Result<Vec<u8>, CvError> {
-    let mut inflater = Decompress::new(true);
+fn inflate(data: &[u8], limit: usize, deadline: &Deadline) -> Result<Vec<u8>, CvError> {
+    // The PDF reader does without the two bytes in front, and reads what would be before the
+    // start as zeros. So zeros go first here, as a block that is not packed.
+    const ZEROS: usize = 32 * 1024;
+    let data = match data {
+        [first, second, rest @ ..]
+            if first & 0x0F == 8
+                && second & 0x20 == 0
+                && (u16::from(*first) << 8 | u16::from(*second)).is_multiple_of(31) =>
+        {
+            rest
+        }
+        _ => data,
+    };
+    let mut before = vec![0x00, 0x00, 0x80, 0xFF, 0x7F];
+    before.resize(before.len() + ZEROS, 0);
+    let mut inflater = Decompress::new(false);
     let mut out = Vec::with_capacity(64 * 1024);
+    if inflater
+        .decompress_vec(&before, &mut out, FlushDecompress::None)
+        .is_err()
+    {
+        return Err(CvError::Damaged);
+    }
+    out.clear();
     loop {
         deadline.check()?;
-        let used = usize::try_from(inflater.total_in()).map_err(|_| CvError::TooLarge)?;
-        let before = out.len();
+        let total = usize::try_from(inflater.total_in()).map_err(|_| CvError::TooLarge)?;
+        let used = total - before.len();
+        let length = out.len();
         out.reserve(64 * 1024);
         let status = inflater.decompress_vec(&data[used..], &mut out, FlushDecompress::None);
-        if out.len() > MAX_STREAM_BYTES {
+        if out.len() > limit {
             return Err(CvError::TooLarge);
         }
-        let stuck = out.len() == before && inflater.total_in() == used as u64;
+        let stuck = out.len() == length && inflater.total_in() == total as u64;
         if stuck || !matches!(status, Ok(Status::Ok)) {
             return Ok(out);
         }
     }
 }
 
-/// Decodes `ASCII85` or hexadecimal text, which can wrap packed data.
-fn decode_ascii(data: &[u8]) -> Option<Vec<u8>> {
-    let start = &data[..data.len().min(256)];
-    let printable = start
+/// Decodes hexadecimal text, as far as it goes.
+fn from_hex(data: &[u8]) -> Vec<u8> {
+    let digits: Vec<u8> = data
         .iter()
-        .all(|byte| byte.is_ascii_graphic() || byte.is_ascii_whitespace());
-    if !printable || start.iter().all(u8::is_ascii_whitespace) {
-        return None;
-    }
-    let end = data.iter().position(|&byte| byte == b'>')?;
-    let text: Vec<u8> = data[..end]
-        .iter()
-        .copied()
-        .filter(|byte| !byte.is_ascii_whitespace())
+        .filter(|byte| !is_space(**byte))
+        .map_while(|byte| hex_digit(*byte))
         .collect();
-    if text.len() < 8 {
-        return None;
-    }
-    if text.iter().all(u8::is_ascii_hexdigit) {
-        let digit = |byte: u8| char::from(byte).to_digit(16).unwrap_or(0);
-        return Some(
-            text.chunks(2)
-                .filter_map(|pair| {
-                    let low = pair.get(1).map_or(0, |&byte| digit(byte));
-                    u8::try_from(digit(pair[0]) * 16 + low).ok()
-                })
-                .collect(),
-        );
-    }
-    // `>` is also a digit in this encoding, so look for the two-character end mark.
-    let end = data.windows(2).position(|pair| pair == b"~>")?;
+    digits
+        .chunks(2)
+        .map(|pair| pair[0] << 4 | pair.get(1).copied().unwrap_or(0))
+        .collect()
+}
+
+/// Decodes `ASCII85` text, as far as it goes.
+fn from_85(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut group = Vec::with_capacity(5);
-    for &byte in &data[..end] {
+    for &byte in data.iter().filter(|byte| !is_space(**byte)) {
         match byte {
-            b'z' if group.is_empty() => out.extend([0; 4]),
             b'!'..=b'u' => {
                 group.push(byte - b'!');
                 if group.len() == 5 {
-                    out.extend(group_of_85(&group));
-                    group.clear();
+                    end_group(&mut group, &mut out);
                 }
             }
-            byte if byte.is_ascii_whitespace() => {}
-            _ => return None,
+            b'z' => {
+                end_group(&mut group, &mut out);
+                out.extend([0; 4]);
+            }
+            _ => break,
         }
     }
-    if group.len() > 1 {
-        let keep = group.len() - 1;
-        group.resize(5, 84);
-        out.extend(&group_of_85(&group)[..keep]);
-    }
-    Some(out)
+    end_group(&mut group, &mut out);
+    out
 }
 
-fn group_of_85(group: &[u8]) -> [u8; 4] {
-    group
-        .iter()
-        .fold(0_u32, |value, &digit| {
-            value.wrapping_mul(85).wrapping_add(u32::from(digit))
-        })
-        .to_be_bytes()
+/// Five digits are four bytes. A shorter group at the end is one byte less than its digits.
+fn end_group(group: &mut Vec<u8>, out: &mut Vec<u8>) {
+    let length = group.len().saturating_sub(1);
+    group.resize(5, 84);
+    let value = group.iter().fold(0_u32, |value, &digit| {
+        value.wrapping_mul(85).wrapping_add(u32::from(digit))
+    });
+    out.extend(&value.to_be_bytes()[..length]);
+    group.clear();
+}
+
+/// Takes from the budget what a page shows. The PDF reader joins all of it and keeps it, and a
+/// page can name one stream many times.
+fn check_contents(
+    page: &Page<'_>,
+    budget: &mut Budget,
+    deadline: &Deadline,
+) -> Result<(), CvError> {
+    let one = page.raw().get::<Stream<'_>>(CONTENTS);
+    let many = page.raw().get::<Array<'_>>(CONTENTS);
+    let many = many.iter().flat_map(Array::filter_iter::<Stream<'_>>);
+    for stream in one.into_iter().chain(many) {
+        deadline.check()?;
+        budget.spend(stream.decoded_data().map_or(0, |data| data.len()))?;
+    }
+    Ok(())
 }
 
 /// A piece of text at a position, in points from the top left of the page.
@@ -625,7 +711,10 @@ fn join(out: &mut String, splits_words: bool) {
 mod tests {
     use super::*;
     use crate::{CvText, read};
-    use flate2::{Compression, write::ZlibEncoder};
+    use flate2::{
+        Compression,
+        write::{DeflateEncoder, ZlibEncoder},
+    };
     use std::fmt::Write as _;
     use std::io::Write as _;
     use std::time::Duration;
@@ -843,14 +932,101 @@ mod tests {
         );
     }
 
+    /// What the PDF reader unpacks although the standard does not allow it.
+    #[test]
+    fn bombs_in_loose_packing_are_refused() {
+        let flate = "/Filter/FlateDecode";
+        let blank = vec![b' '; MAX_STREAM_BYTES + 1];
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&blank).unwrap();
+        let no_header = encoder.finish().unwrap();
+        assert_eq!(
+            read(&pdf(&[&no_header], flate, "<<>>"), "cv.pdf"),
+            Err(CvError::TooLarge)
+        );
+
+        // Spaces after the word `stream`, where the data seems to start with them.
+        let mut file = pdf(&[&zip(&blank)], flate, "<<>>");
+        let at = file
+            .windows(8)
+            .position(|part| part == b">>stream")
+            .unwrap()
+            + 8;
+        file.splice(at..at, *b" \t");
+        assert_eq!(read(&file, "cv.pdf"), Err(CvError::TooLarge));
+
+        // Hexadecimal without its end mark.
+        let hex = no_header.iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02X}");
+            hex
+        });
+        let filters = "/Filter[/ASCIIHexDecode/FlateDecode]";
+        assert_eq!(
+            read(&pdf(&[hex.as_bytes()], filters, "<<>>"), "cv.pdf"),
+            Err(CvError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn packing_that_starts_before_its_start_is_counted() {
+        // By RFC 1951: one block with the fixed codes that only repeats 258 bytes from one byte
+        // back, which is before the start. Each repeat is the 13 bits 11000101 00000.
+        let mut bits = vec![1, 1, 0];
+        for _ in 0..100 {
+            bits.extend([1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]);
+        }
+        bits.extend([0; 7]);
+        let packed: Vec<u8> = bits
+            .chunks(8)
+            .map(|byte| byte.iter().rev().fold(0, |value, bit| value << 1 | bit))
+            .collect();
+        let deadline = Deadline::after(Duration::from_secs(5));
+        let unpacked = inflate(&packed, MAX_STREAM_BYTES, &deadline).unwrap();
+        assert_eq!(unpacked, vec![0; 258 * 100]);
+        assert_eq!(inflate(&packed, 20_000, &deadline), Err(CvError::TooLarge));
+    }
+
+    #[test]
+    fn a_page_that_repeats_one_stream_is_refused() {
+        let large = zip(&vec![b' '; MAX_STREAM_BYTES - 1]);
+        let file = pdf(&[&large], "/Filter/FlateDecode", "<<>>");
+        assert_eq!(read(&file, "cv.pdf"), Err(CvError::Scan));
+        let at = file
+            .windows(9)
+            .position(|part| part == b"/Contents")
+            .unwrap()
+            + 9;
+        let mut repeated = file.clone();
+        repeated.splice(
+            at..at + 6,
+            format!("[{}]", "7 0 R ".repeat(200)).into_bytes(),
+        );
+        assert_eq!(read(&repeated, "cv.pdf"), Err(CvError::TooLarge));
+    }
+
+    #[test]
+    fn names_are_read_as_the_pdf_reader_reads_them() {
+        for written in [
+            "/LZW",
+            "/L#5AW ",
+            "x/#4c#5a#57]",
+            "/RL>>",
+            "/RunLengthDecode/F",
+        ] {
+            assert!(has_name(written.as_bytes(), OLD_FILTERS), "{written}");
+        }
+        for written in ["LZW", "/LZ", "/LZWX", "/RLE", "/L#5", "/"] {
+            assert!(!has_name(written.as_bytes(), OLD_FILTERS), "{written}");
+        }
+    }
+
     #[test]
     fn decodes_ascii_wrappers() {
-        assert_eq!(
-            decode_ascii(b"87cURD]i,\"Ebo80~>").unwrap(),
-            b"Hello World!"
-        );
-        assert_eq!(decode_ascii(b"48 65 6c 6C 6f 21 2>").unwrap(), b"Hello! ");
-        assert_eq!(decode_ascii(b"no end mark"), None);
+        assert_eq!(from_85(b"87cURD]i,\"Ebo80~>"), b"Hello World!");
+        assert_eq!(from_hex(b"48 65 6c 6C 6f 21 2>"), b"Hello! ");
+        // Both may end without their mark.
+        assert_eq!(from_85(b"87cURD]i,\"Ebo80"), b"Hello World!");
+        assert_eq!(from_hex(b"4865\0 6c"), b"Hel");
     }
 
     #[test]
@@ -883,8 +1059,22 @@ mod tests {
             read(b"%PDF-1.7 and then nothing", "cv.pdf"),
             Err(CvError::Damaged)
         );
-        let lzw = pdf(&[b" "], "/Filter/LZWDecode", "<<>>");
-        assert!(matches!(read(&lzw, "cv.pdf"), Err(CvError::Unsupported(_))));
+        assert_eq!(
+            read(&pdf(&[b" "], "", "<</Encr#79pt 9 0 R>>"), "cv.pdf"),
+            Err(CvError::Protected)
+        );
+        for filter in ["LZWDecode", "L#5AWDecode", "RunLengthDecode", "RL"] {
+            let old = pdf(&[b" "], &format!("/Filter/{filter}"), "<<>>");
+            let refused = read(&old, "cv.pdf");
+            assert!(matches!(refused, Err(CvError::Unsupported(_))), "{filter}");
+        }
+        // The name of the filter is in a packed object, and the stream only points to it.
+        let objects = zip(b"9 0 /RunLengthDecode");
+        let hidden = pdf(&[b" ", &objects], "/Filter/FlateDecode", "<<>>");
+        assert!(matches!(
+            read(&hidden, "cv.pdf"),
+            Err(CvError::Unsupported(_))
+        ));
     }
 
     #[test]

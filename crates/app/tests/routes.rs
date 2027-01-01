@@ -435,11 +435,24 @@ async fn an_application_can_be_added_changed_and_deleted() {
     let id = added.json()["id"].clone();
     let path = format!("/api/applications/{id}");
 
-    let changed = desk.put(&path, application("Acme", "applied")).await;
+    let mut update = application("Acme", "applied");
+    let unversioned = desk.put(&path, update.clone()).await;
+    assert_eq!(unversioned.status, StatusCode::BAD_REQUEST);
+    update["updated_at"] = added.json()["updated_at"].clone();
+    let changed = desk.put(&path, update.clone()).await;
     assert_eq!(changed.status, StatusCode::OK);
     assert_eq!(changed.json()["stage"], "applied");
     let history = desk.get(&format!("{path}/history")).await.json();
     assert_eq!(names(&history, "to"), ["saved", "applied"]);
+    assert_eq!(
+        desk.get("/api/applications").await.json(),
+        json!([changed.json()])
+    );
+    // A page that still shows the first version.
+    update["stage"] = json!("saved");
+    let refused = desk.put(&path, update.clone()).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(refused.error().contains("changed after you opened it"));
     assert_eq!(
         desk.get("/api/applications").await.json(),
         json!([changed.json()])
@@ -454,7 +467,7 @@ async fn an_application_can_be_added_changed_and_deleted() {
     assert_eq!(desk.get("/api/applications").await.json(), json!([]));
     for missing in [
         desk.delete(&path).await,
-        desk.put(&path, application("Acme", "offer")).await,
+        desk.put(&path, update).await,
         desk.get(&format!("{path}/history")).await,
     ] {
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -542,6 +555,14 @@ async fn a_mail_account_is_added_only_when_its_password_works() {
         (
             json!({ "address": "sam@own.example", "password": PASSWORD }),
             "IMAP server",
+        ),
+        (
+            json!({ "address": "sam@gmail.com", "host": "imap.own.example", "password": PASSWORD }),
+            "did not send it your password",
+        ),
+        (
+            json!({ "address": "sam@outlook.com", "host": "imap.own.example", "password": PASSWORD }),
+            "Microsoft",
         ),
         (
             json!({ "address": "sam@own.example", "host": "https://x/", "password": PASSWORD }),
@@ -769,6 +790,26 @@ async fn the_employer_is_not_a_term_that_a_cv_lacks() {
     let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
     let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
     assert_eq!(review.json()["missing"], json!(["Excel"]));
+}
+
+#[tokio::test]
+async fn a_short_employer_name_is_not_cut_out_of_other_words() {
+    let desk = Desk::new();
+    desk.put("/api/cv", json!({ "text": CV })).await;
+    let asks = Posting {
+        company: "Ro".into(),
+        description: "Requirements: experience with Route planning at Ro.".into(),
+        ..posting("1", "Driver")
+    };
+    desk.app
+        .with_store(move |store| {
+            store.record_board("greenhouse:acme", &[asks], true, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
+    assert_eq!(review.json()["missing"], json!(["Route planning"]));
 }
 
 #[tokio::test]

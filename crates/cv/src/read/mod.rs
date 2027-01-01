@@ -15,7 +15,8 @@ use thiserror::Error;
 pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 /// Most pages accepted in a PDF.
 pub const MAX_PAGES: usize = 50;
-/// Most text accepted, in characters. A long academic CV has about 60,000.
+/// Most text accepted, in characters, with the page header and footer. A long academic CV has
+/// about 60,000.
 pub const MAX_TEXT_CHARS: usize = 300_000;
 
 const TIME_LIMIT: Duration = Duration::from_secs(20);
@@ -118,7 +119,7 @@ fn finish(
             _ => CvError::Empty,
         });
     }
-    if text.chars().count() > MAX_TEXT_CHARS {
+    if text.chars().count() + layout.header_footer.chars().count() > MAX_TEXT_CHARS {
         return Err(CvError::TooLarge);
     }
     Ok(CvText {

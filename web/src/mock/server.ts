@@ -3,6 +3,7 @@ import type {
   AiUpdate,
   Application,
   ApplicationDraft,
+  ApplicationUpdate,
   CatalogEntry,
   CvFinding,
   CvKeyword,
@@ -296,8 +297,19 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         if (job) job.application_id = added.id;
         return reply(added, 201);
       }
-      case "PUT /applications/*":
-        return reply(change(id, body as ApplicationDraft, false));
+      case "PUT /applications/*": {
+        const { updated_at, ...draft } = body as ApplicationUpdate;
+        const before = application(id);
+        const fields = Object.keys(draft) as (keyof ApplicationDraft)[];
+        if (fields.every((field) => before[field] === draft[field])) return reply(before);
+        if (before.updated_at !== updated_at) {
+          throw new Refusal(
+            "This application changed after you opened it, so nothing was saved. Look at it as it is now, then make your change again.",
+            409,
+          );
+        }
+        return reply(change(id, draft, false));
+      }
       case "DELETE /applications/*": {
         application(id);
         state.applications = state.applications.filter((each) => each.id !== id);
@@ -458,7 +470,8 @@ function overviewOf(state: State): Overview {
   const { applications, history } = state;
   const reached = (each: Application) => {
     const stages = [each.stage, ...(history.get(each.id) ?? []).map((change) => change.to)];
-    return Math.max(...stages.map((stage) => ORDER.indexOf(stage)));
+    const sent = each.stage === "rejected" || (each.stage === "withdrawn" && each.applied_on);
+    return Math.max(sent ? 1 : 0, ...stages.map((stage) => ORDER.indexOf(stage)));
   };
   const furthest = applications.map(reached);
   const funnel = ORDER.map((stage, index) => ({

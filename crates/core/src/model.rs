@@ -172,6 +172,18 @@ pub struct Application {
     pub updated_at: Timestamp,
 }
 
+/// A change to an application, and the version it was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct ApplicationUpdate {
+    /// Everything the user can set, as it should be now.
+    #[serde(flatten)]
+    pub draft: ApplicationDraft,
+    /// The `updated_at` of the application the user was looking at.
+    #[ts(type = "string")]
+    pub updated_at: Timestamp,
+}
+
 /// One change of stage. The first has no `from`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]

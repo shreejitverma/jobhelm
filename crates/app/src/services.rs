@@ -72,8 +72,9 @@ pub trait Services: Send + Sync {
     /// The starter list of boards.
     fn catalog(&self) -> &'static [CatalogEntry];
 
-    /// The mail server for an address, when it is a well-known one.
-    fn guess_mail_host(&self, address: &str) -> Option<String>;
+    /// The mail server for an address: the one given, or a well-known one when
+    /// that is empty. Refuses a server that is not the address's own provider's.
+    fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String>;
     /// Checks that the mailbox can be opened.
     async fn test_login(&self, account: &Account, password: &Secret) -> ServiceResult<()>;
     /// Reads what is new since the checkpoints, which are kept by folder.

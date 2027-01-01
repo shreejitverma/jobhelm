@@ -32,8 +32,8 @@ impl Services for Rehearsal {
     fn catalog(&self) -> &'static [CatalogEntry] {
         self.0.catalog()
     }
-    fn guess_mail_host(&self, address: &str) -> Option<String> {
-        self.0.guess_mail_host(address)
+    fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String> {
+        self.0.mail_host(address, given)
     }
     async fn test_login(&self, account: &Account, password: &Secret) -> ServiceResult<()> {
         let folders = testing::test_login(account, password.expose()).await;

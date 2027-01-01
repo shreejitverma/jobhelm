@@ -1,5 +1,7 @@
 //! Which messages are about a job application, judged from headers alone.
 
+use jobhelm_core::{CompanyName, names_any};
+
 use crate::message::Head;
 use crate::pattern::Pattern;
 
@@ -76,21 +78,31 @@ static SUBJECT: Pattern = Pattern::new(
     | talent\ acquisition | background\ check | right\ to\ represent)",
 );
 
-/// Bulk mail that borrows the same words.
+/// Bulk mail that borrows the same words. It only counts when an employer or a
+/// hiring service sent it, and its subject is about an application too.
 static BULK: Pattern = Pattern::new(
-    r"newsletter | webinar | \bdigest\b | job\ alerts?\b | recommended\ jobs | jobs\ you\ may\ like
-    | new\ jobs\ (for | in | at) | \bmore\b.{0,40}\bjobs\b | career\ fair | upcoming\ events | you'?re\ invited
-    | \bsave\ \d+% | \d+%\ off | \brun\ failed\b",
+    r"newsletter | \bdigest\b | job\ alerts?\b | recommended\ jobs | jobs\ you\ may\ like
+    | new\ jobs\ (for | in | at) | \bsave\ \d+% | \d+%\ off | \brun\ failed\b",
+);
+
+/// What is bulk mail from a stranger, and can be real from an employer.
+static EVENT: Pattern = Pattern::new(
+    r"webinar | \bmore\b.{0,40}\bjobs\b | career\ fair | upcoming\ events | \binterview\ workshops?\s*$",
 );
 
 /// The names of tracked companies, ready to look for.
-pub(crate) struct Companies(Vec<String>);
+pub(crate) struct Companies(Vec<CompanyName>);
 
 impl Companies {
     pub(crate) fn new(names: &[String]) -> Self {
-        // Two-letter names match too much ordinary text to be evidence on their own.
-        let names = names.iter().map(|name| name.trim().to_lowercase());
-        Self(names.filter(|name| name.chars().count() > 2).collect())
+        // Two-letter names match too much ordinary text to be evidence on their
+        // own. "EY Ltd" still counts when all of it is there.
+        let names = names.iter().filter_map(|name| {
+            [CompanyName::new(name), CompanyName::with_ending(name)]
+                .into_iter()
+                .find(|name| !name.is_too_short())
+        });
+        Self(names.collect())
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -99,24 +111,16 @@ impl Companies {
 
     /// True when the sender's name or the subject holds one of the names.
     pub(crate) fn named_in_head(&self, head: &Head) -> bool {
-        self.named_in(&head.from_name) || self.named_in(&head.subject)
+        self.named_in(&head.from_name, &head.subject)
     }
 
-    /// True when a name stands in the text as whole words.
-    fn named_in(&self, text: &str) -> bool {
-        let text = text.to_lowercase();
-        self.0.iter().any(|name| {
-            text.match_indices(name.as_str()).any(|(at, _)| {
-                let before = text[..at].chars().next_back();
-                let after = text[at + name.len()..].chars().next();
-                !before.is_some_and(char::is_alphanumeric)
-                    && !after.is_some_and(char::is_alphanumeric)
-            })
-        })
+    fn named_in(&self, from_name: &str, subject: &str) -> bool {
+        names_any(from_name, &self.0) || names_any(subject, &self.0)
     }
 }
 
-fn under(domain: &str, list: &[&str]) -> bool {
+/// True when `domain` is one of the list, or is under one of them.
+pub(crate) fn under(domain: &str, list: &[&str]) -> bool {
     list.iter().any(|known| {
         domain
             .strip_suffix(known)
@@ -127,6 +131,7 @@ fn under(domain: &str, list: &[&str]) -> bool {
 /// Judges from the sender and subject whether a message is about a job
 /// application. `companies` are the names of employers the user applied to.
 ///
+/// Names are compared as they are when a reply is matched to an application.
 /// Names of one or two letters are ignored, because they match ordinary words.
 #[must_use]
 pub fn is_job_mail(
@@ -150,13 +155,15 @@ pub(crate) fn is_job(
     if LINKEDIN_REPLIES.contains(&sender.as_str()) {
         return true;
     }
-    if under(domain, &["linkedin.com"]) || under(domain, BULK_SENDERS) || BULK.is_match(&subject) {
+    if under(domain, &["linkedin.com"]) || under(domain, BULK_SENDERS) {
         return false;
     }
-    under(domain, HIRING_SERVICES)
-        || SUBJECT.is_match(&subject)
-        || companies.named_in(from_name)
-        || companies.named_in(&subject)
+    let from_employer = under(domain, HIRING_SERVICES) || companies.named_in(from_name, &subject);
+    let about_application = SUBJECT.is_match(&subject);
+    if BULK.is_match(&subject) {
+        return from_employer && about_application;
+    }
+    from_employer || (about_application && !EVENT.is_match(&subject))
 }
 
 #[cfg(test)]
@@ -165,7 +172,56 @@ mod tests {
 
     #[test]
     fn patterns_compile() {
-        assert!(SUBJECT.compiles() && BULK.compiles());
+        assert!(SUBJECT.compiles() && BULK.compiles() && EVENT.compiles());
+    }
+
+    #[test]
+    fn a_company_is_known_however_its_name_is_written() {
+        for (company, name, subject) in [
+            ("Northwind Ltd", "Northwind People", "Your documents"),
+            ("Northwind", "Northwind GmbH", "Your documents"),
+            ("Blue-Harbor", "Jo Bloggs", "Blue Harbor: your documents"),
+            ("O'Brien Foods", "O\u{2019}Brien Foods", "Your documents"),
+            ("EY Ltd", "EY Ltd", "Your documents"),
+        ] {
+            let companies = [company.to_owned()];
+            let job = |name: &str, subject: &str| {
+                is_job_mail("jo@mail.example", name, subject, &companies)
+            };
+            assert!(job(name, subject), "{company}");
+            assert!(!job("Jo Bloggs", "Dinner at eight, ey"), "{company}");
+        }
+    }
+
+    #[test]
+    fn invitations_and_replies_are_not_lost_to_bulk_words() {
+        let companies = ["Acme".to_owned()];
+        let job = |address: &str, subject: &str| is_job_mail(address, "", subject, &companies);
+        for (address, subject) in [
+            (
+                "no-reply@greenhouse.io",
+                "You're invited to interview with Acme",
+            ),
+            (
+                "jo@tiny.example",
+                "You\u{2019}re invited to an interview on Tuesday",
+            ),
+            ("jo@acme.example", "Acme: tell us more about earlier jobs"),
+            ("jo@acme.example", "Acme webinar for applicants"),
+            (
+                "no-reply@greenhouse.io",
+                "Your application for Newsletter Editor",
+            ),
+        ] {
+            assert!(job(address, subject), "{subject}");
+        }
+        for (address, subject) in [
+            ("jo@shop.example", "You're invited to our summer sale"),
+            ("jo@acme.example", "The Acme newsletter"),
+            ("jo@school.example", "Webinar: interview tips"),
+        ] {
+            assert!(!job(address, subject), "{subject}");
+        }
     }
 
     #[test]

@@ -774,15 +774,6 @@ fn a_checkpoint_survives_being_stored() {
 }
 
 #[test]
-fn well_known_hosts_are_guessed() {
-    assert_eq!(guess_host("Ana@Gmail.com "), Some("imap.gmail.com"));
-    assert_eq!(guess_host("ana@icloud.com"), Some("imap.mail.me.com"));
-    assert_eq!(guess_host("ana@outlook.com"), None);
-    assert_eq!(guess_host("ana@maplewood.example"), None);
-    assert_eq!(guess_host("gmail.com"), None);
-}
-
-#[test]
 fn a_sync_can_run_on_any_thread() {
     fn send<T: Send>(_: T) {}
     let (account, known, options) = (account(), HashMap::new(), SyncOptions::default());

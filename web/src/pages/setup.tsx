@@ -38,7 +38,11 @@ export function SetupPage() {
     heading.current?.focus({ preventScroll: true });
   }, [index]);
 
+  const keepLooking = () => {
+    if (filled.looking) setPreference("lookingFor", looking);
+  };
   const finish = () => {
+    keepLooking();
     setPreference("setupDone", true);
     navigate("today", {}, true);
     // Each board was read when it was added, so there is nothing to start.
@@ -126,7 +130,7 @@ export function SetupPage() {
           className="max-sm:ml-auto"
           look={filled[step] ? "primary" : "secondary"}
           onClick={() => {
-            if (step === "looking" && filled.looking) setPreference("lookingFor", looking);
+            keepLooking();
             forward();
           }}
         >

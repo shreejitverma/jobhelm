@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { ApiError, api, messageOf } from "../api/client.ts";
+import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
 import type { Application, ApplicationDraft, Job, Stage } from "../api/types.ts";
 import { draftFromJob, draftOf, withStage } from "../lib/stages.ts";
@@ -29,13 +29,16 @@ export function applicationsChanged(): Promise<void> {
   return invalidate("applications", "overview", "history", "jobs");
 }
 
-/** The fields of `before` that `after` changed. */
-function changedFields(before: ApplicationDraft, after: ApplicationDraft) {
-  const keys = Object.keys(before) as (keyof ApplicationDraft)[];
+/** The fields that differ, as they are in `draft`. */
+export function differences(draft: ApplicationDraft, other: ApplicationDraft) {
+  const keys = Object.keys(draft) as (keyof ApplicationDraft)[];
   return Object.fromEntries(
-    keys.filter((key) => before[key] !== after[key]).map((key) => [key, before[key]]),
+    keys.filter((key) => draft[key] !== other[key]).map((key) => [key, draft[key]]),
   ) as Partial<ApplicationDraft>;
 }
+
+/** For each application that is being saved: how it is stored once that has ended. */
+const saving = new Map<number, Promise<Application>>();
 
 /** Changes to applications and jobs, each with its message and, where it can be, an Undo. */
 export function useTracker() {
@@ -53,16 +56,58 @@ export function useTracker() {
     };
 
     /** Saves the draft and shows it at once, and puts the old one back if the server refuses. */
-    const save = async (application: Application, draft: ApplicationDraft): Promise<boolean> => {
+    const save = async (
+      application: Application,
+      draft: ApplicationDraft,
+    ): Promise<Application | undefined> => {
+      const { id } = application;
+      let stored = application;
+      // A quick second change is made from the first, which the page shows before it is saved.
+      const attempt = (saving.get(id) ?? Promise.resolve(application)).then((before) => {
+        stored = before;
+        return api.updateApplication(id, { ...draft, updated_at: before.updated_at });
+      });
+      const ended = attempt.catch(() => stored);
+      saving.set(id, ended);
       showUpdated({ ...application, ...draft });
+      const isLast = () => saving.get(id) === ended;
       try {
-        showUpdated(await api.updateApplication(application.id, draft));
-        void applicationsChanged();
-        return true;
+        const saved = await attempt;
+        if (isLast()) {
+          showUpdated(saved);
+          void applicationsChanged();
+        }
+        return saved;
       } catch (error) {
-        showUpdated(application);
+        if (isLast()) showUpdated(stored);
+        if (isConflict(error)) {
+          notify.problem(m.application.changedElsewhere(application.company));
+          void applicationsChanged();
+        } else {
+          notify.problem(messageOf(error));
+        }
+        return undefined;
+      } finally {
+        if (isLast()) saving.delete(id);
+      }
+    };
+
+    /** Puts back what one change replaced. Later changes to other fields, such as new notes, stay. */
+    const undo = async (before: Application, after: Application): Promise<void> => {
+      try {
+        await saving.get(before.id);
+        const all = await api.applications();
+        const now = all.find((each) => each.id === before.id);
+        const replaced = differences(draftOf(before), draftOf(after));
+        const fields = Object.keys(replaced) as (keyof ApplicationDraft)[];
+        if (!now || fields.some((field) => now[field] !== after[field])) {
+          notify.problem(m.application.changedElsewhere(before.company));
+          await applicationsChanged();
+          return;
+        }
+        if (await save(now, { ...draftOf(now), ...replaced })) notify.say(m.common.undone);
+      } catch (error) {
         notify.problem(messageOf(error));
-        return false;
       }
     };
 
@@ -70,28 +115,19 @@ export function useTracker() {
       application: Application,
       draft: ApplicationDraft,
       message: string,
-    ): Promise<boolean> => {
+    ): Promise<void> => {
       const saved = await save(application, draft);
-      if (saved) {
-        notify.say(message, {
-          label: m.common.undo,
-          run: async () => {
-            // Other fields may have changed since, such as new notes. Those stay.
-            const all = peekResource<Application[]>("applications");
-            const now = all?.find((each) => each.id === application.id);
-            if (!now) return;
-            const back = { ...draftOf(now), ...changedFields(draftOf(application), draft) };
-            if (await save(now, back)) notify.say(m.common.undone);
-          },
-        });
-      }
-      return saved;
+      if (!saved) return;
+      notify.say(message, {
+        label: m.common.undo,
+        run: () => void undo(application, saved),
+      });
     };
 
     return {
       move: (application: Application, stage: Stage) =>
         application.stage === stage
-          ? Promise.resolve(true)
+          ? Promise.resolve()
           : saveWithUndo(
               application,
               withStage(draftOf(application), stage),
@@ -121,7 +157,7 @@ export function useTracker() {
         } catch (error) {
           notify.problem(messageOf(error));
           // A job can have one application. Another tab may have added it, so show that one.
-          if (error instanceof ApiError && error.status === 409) void applicationsChanged();
+          if (isConflict(error)) void applicationsChanged();
         }
       },
 

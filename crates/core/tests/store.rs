@@ -7,8 +7,8 @@
 
 use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use jobhelm_core::{
-    Application, ApplicationDraft, BoardOutcome, Decision, JobQuery, Level, Posting, Reply, Signal,
-    Stage, StageChange, Store, StoreError, Workplace,
+    Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, JobQuery, Level,
+    Posting, Reply, Signal, Stage, StageChange, Store, StoreError, Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -59,6 +59,24 @@ fn draft(company: &str, role: &str, stage: Stage) -> ApplicationDraft {
         next_action_on: None,
         notes: String::new(),
     }
+}
+
+/// Saves a change made from the application as it is now.
+fn change(
+    store: &mut Store,
+    id: i64,
+    draft: &ApplicationDraft,
+    now: Timestamp,
+) -> Result<Application, StoreError> {
+    let all = store.applications()?;
+    let update = ApplicationUpdate {
+        draft: draft.clone(),
+        updated_at: all
+            .iter()
+            .find(|each| each.id == id)
+            .map_or(now, |each| each.updated_at),
+    };
+    store.update_application(id, &update, now)
 }
 
 fn reply(id: &str, from_name: &str, from_address: &str, subject: &str, signal: Signal) -> Reply {
@@ -428,19 +446,13 @@ fn every_stage_change_is_in_the_history() {
     assert_eq!(added.created_at, days_ago(3));
 
     edited.notes = "Ask about shifts".into();
-    store
-        .update_application(added.id, &edited, days_ago(2))
-        .unwrap();
+    change(&mut store, added.id, &edited, days_ago(2)).unwrap();
     edited.stage = Stage::Applied;
-    let updated = store
-        .update_application(added.id, &edited, days_ago(1))
-        .unwrap();
+    let updated = change(&mut store, added.id, &edited, days_ago(1)).unwrap();
     assert_eq!(updated.updated_at, days_ago(1));
     assert_eq!(updated.created_at, days_ago(3));
 
-    let unchanged = store
-        .update_application(added.id, &edited, days_ago(0))
-        .unwrap();
+    let unchanged = change(&mut store, added.id, &edited, days_ago(0)).unwrap();
     assert_eq!(unchanged, updated);
     assert_eq!(store.applications().unwrap(), [updated]);
     assert_eq!(
@@ -459,6 +471,47 @@ fn every_stage_change_is_in_the_history() {
                 by_email: false
             },
         ]
+    );
+}
+
+#[test]
+fn a_change_made_from_an_old_version_is_refused_and_loses_nothing() {
+    let mut store = Store::in_memory().unwrap();
+    let old = store
+        .add_application(&draft("Acme", "Nurse", Stage::Applied), days_ago(3))
+        .unwrap();
+    let mut noted = old.draft.clone();
+    noted.notes = "Ask about shifts".into();
+    let newer = change(&mut store, old.id, &noted, days_ago(2)).unwrap();
+
+    let mut moved = ApplicationUpdate {
+        draft: old.draft.clone(),
+        updated_at: old.updated_at,
+    };
+    moved.draft.stage = Stage::Interview;
+    let refused = store.update_application(old.id, &moved, days_ago(1));
+    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert_eq!(store.applications().unwrap(), std::slice::from_ref(&newer));
+    assert_eq!(store.history(old.id).unwrap().len(), 1);
+
+    // An approved email counts as a change too.
+    let message = reply("<1@x>", "Acme", "hr@acme.example", "Hi", Signal::Interview);
+    store.queue_replies(&[message], days_ago(1)).unwrap();
+    let suggestion = store.suggestions().unwrap()[0].id;
+    let approve = Decision::Approve {
+        application_id: old.id,
+        stage: Stage::Interview,
+    };
+    store.decide(suggestion, approve, days_ago(1)).unwrap();
+    let stale = ApplicationUpdate {
+        draft: old.draft,
+        updated_at: newer.updated_at,
+    };
+    let refused = store.update_application(old.id, &stale, days_ago(0));
+    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert_eq!(
+        store.applications().unwrap()[0].draft.stage,
+        Stage::Interview
     );
 }
 
@@ -482,9 +535,7 @@ fn a_posting_knows_its_application_and_has_only_one() {
         Err(StoreError::Conflict(_))
     ));
     linked.notes = "Still the same one".into();
-    store
-        .update_application(first.id, &linked, days_ago(0))
-        .unwrap();
+    change(&mut store, first.id, &linked, days_ago(0)).unwrap();
 
     linked.job_id = Some(99);
     assert!(matches!(
@@ -527,9 +578,13 @@ fn a_deleted_application_is_gone_everywhere() {
     for result in [
         store.history(id).map(|_| ()),
         store.delete_application(id),
-        store
-            .update_application(id, &draft("Acme", "Nurse", Stage::Offer), days_ago(0))
-            .map(|_| ()),
+        change(
+            &mut store,
+            id,
+            &draft("Acme", "Nurse", Stage::Offer),
+            days_ago(0),
+        )
+        .map(|_| ()),
     ] {
         assert!(matches!(result, Err(StoreError::NotFound("application"))));
     }
@@ -562,7 +617,7 @@ fn the_funnel_counts_the_furthest_stage_ever_reached() {
         let id = store.add_application(&edited, days_ago(2)).unwrap().id;
         for stage in &path[1..] {
             edited.stage = *stage;
-            store.update_application(id, &edited, days_ago(1)).unwrap();
+            change(&mut store, id, &edited, days_ago(1)).unwrap();
         }
     }
     let overview = store.overview(today()).unwrap();
@@ -620,13 +675,45 @@ fn due_and_stale_show_only_what_needs_attention() {
 }
 
 #[test]
+fn an_application_with_a_next_step_is_not_stale_even_without_a_day() {
+    let mut store = Store::in_memory().unwrap();
+    let mut planned = draft("Acme", "Nurse", Stage::Applied);
+    planned.applied_on = Some(day(60));
+    planned.next_action = "Ask Imani about the rota".into();
+    store.add_application(&planned, days_ago(60)).unwrap();
+    assert_eq!(store.overview(today()).unwrap().stale, vec![]);
+}
+
+#[test]
+fn an_application_withdrawn_after_it_was_sent_counts_as_sent() {
+    let mut store = Store::in_memory().unwrap();
+    let sent = ApplicationDraft {
+        applied_on: Some(today()),
+        ..draft("Acme", "Nurse", Stage::Withdrawn)
+    };
+    store.add_application(&sent, days_ago(0)).unwrap();
+    let mut saved = draft("Globex", "Nurse", Stage::Saved);
+    let id = store.add_application(&saved, days_ago(2)).unwrap().id;
+    saved.stage = Stage::Withdrawn;
+    saved.applied_on = Some(today());
+    change(&mut store, id, &saved, days_ago(0)).unwrap();
+    let never_sent = draft("Initech", "Nurse", Stage::Withdrawn);
+    store.add_application(&never_sent, days_ago(0)).unwrap();
+
+    let overview = store.overview(today()).unwrap();
+    assert_eq!(overview.funnel[1].count, 2);
+    assert_eq!(overview.weeks[11].applied, 2);
+    assert_eq!(overview.rates.response, Some(0.0));
+}
+
+#[test]
 fn a_change_of_stage_ends_the_silence() {
     let mut store = Store::in_memory().unwrap();
     let mut edited = draft("Acme", "Nurse", Stage::Applied);
     edited.applied_on = Some(day(60));
     let id = store.add_application(&edited, days_ago(60)).unwrap().id;
     edited.stage = Stage::Interview;
-    store.update_application(id, &edited, days_ago(3)).unwrap();
+    change(&mut store, id, &edited, days_ago(3)).unwrap();
     assert_eq!(store.overview(today()).unwrap().stale, vec![]);
 }
 

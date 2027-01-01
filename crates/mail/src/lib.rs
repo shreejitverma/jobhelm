@@ -15,6 +15,7 @@ mod folders;
 mod imap;
 mod message;
 mod pattern;
+mod providers;
 mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -23,4 +24,5 @@ mod text;
 pub use classify::classify;
 pub use error::MailError;
 pub use filter::is_job_mail;
-pub use sync::{Account, Checkpoint, FolderRead, SyncOptions, guess_host, sync, test_login};
+pub use providers::{HostError, choose_host};
+pub use sync::{Account, Checkpoint, FolderRead, SyncOptions, sync, test_login};

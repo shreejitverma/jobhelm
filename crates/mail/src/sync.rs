@@ -31,7 +31,7 @@ const CONNECT_TIME: Duration = Duration::from_secs(20);
 pub struct Account {
     /// The email address, which is also the name to sign in with.
     pub address: String,
-    /// The IMAP server; see [`guess_host`].
+    /// The IMAP server; see [`choose_host`](crate::choose_host).
     pub host: String,
     /// The server's TLS port, normally 993.
     pub port: u16,
@@ -89,27 +89,6 @@ impl Default for SyncOptions {
             include_spam: false,
         }
     }
-}
-
-/// The IMAP server of a well-known mail provider.
-///
-/// Microsoft's addresses are missing on purpose: Outlook no longer accepts
-/// passwords over IMAP, only its own sign-in page.
-#[must_use]
-pub fn guess_host(address: &str) -> Option<&'static str> {
-    let (_, domain) = address.trim().rsplit_once('@')?;
-    Some(match domain.to_lowercase().as_str() {
-        "gmail.com" | "googlemail.com" => "imap.gmail.com",
-        "icloud.com" | "me.com" | "mac.com" => "imap.mail.me.com",
-        "yahoo.com" | "ymail.com" | "rocketmail.com" => "imap.mail.yahoo.com",
-        "aol.com" => "imap.aol.com",
-        "fastmail.com" | "fastmail.fm" => "imap.fastmail.com",
-        "zoho.com" | "zohomail.com" => "imap.zoho.com",
-        "gmx.com" => "imap.gmx.com",
-        "gmx.de" | "gmx.net" | "gmx.at" | "gmx.ch" => "imap.gmx.net",
-        "web.de" => "imap.web.de",
-        _ => return None,
-    })
 }
 
 /// Reads new job mail from every folder that can hold received mail.

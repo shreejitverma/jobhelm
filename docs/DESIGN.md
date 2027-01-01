@@ -49,7 +49,7 @@ fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;   
 fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job>;      // fetched on its own; an empty one from a later read does not replace it
 // Applications. Every stage change is recorded in history.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
-fn update_application(&mut self, id: i64, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
+fn update_application(&mut self, id: i64, update: &ApplicationUpdate, now: Timestamp) -> Result<Application>; // a draft and the updated_at it was made from
 fn delete_application(&mut self, id: i64) -> Result<()>;
 fn applications(&self) -> Result<Vec<Application>>;
 fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
@@ -75,6 +75,14 @@ Never propose moving an application backwards, or out of a closed stage.
 The match and the proposed stage are worked out when suggestions are read, so they always fit the applications as they are now.
 `decide` refuses such a move too, since an open page can show an old proposal; the user can still make it on the application itself.
 A job can have one application.
+
+An update names the `updated_at` of the version the user was looking at.
+When the application has changed since, `update_application` saves nothing and answers with a conflict, so a page left open never overwrites newer data.
+The web app then keeps what was typed, shows what changed elsewhere, and asks which to keep.
+
+`CompanyName` is the one way to compare a company's name: whole words, without case, punctuation, or an ending such as "Ltd".
+The mail filter and the matching both use it, so they recognise the same employers.
+The filter needs the ending too when the name has only one or two letters, as in "EY Ltd", because ordinary text is full of such words.
 
 ### sources
 
@@ -110,7 +118,7 @@ Recruitee boards stop being public on 10 February 2027.
 
 ```rust
 pub struct Account { pub address: String, pub host: String, pub port: u16 }
-pub fn guess_host(address: &str) -> Option<&'static str>;
+pub fn choose_host(address: &str, given: &str) -> Result<String, HostError>; // `given` can be empty for a well-known provider
 pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date, pub companies: Vec<String> }
 pub struct SyncOptions { pub companies: Vec<String>, pub days: u32, pub include_spam: bool } // Default: no companies, 30 days, no spam
 pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
@@ -121,6 +129,7 @@ pub fn classify(subject: &str, body: &str) -> Signal;
 ```
 
 TLS only. Folders are opened with `EXAMINE`; fetches use `BODY.PEEK`.
+An address at a well-known provider only signs in to that provider's servers, whatever server is asked for, so a mistake cannot send its password elsewhere.
 Headers decide what is job mail, and no other body is downloaded.
 A checkpoint is returned only for a folder that was read completely, and the caller saves it only after the replies are stored.
 It names the companies that were looked for.
@@ -136,6 +145,7 @@ pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvR
 ```
 
 `read` blocks for up to 20 seconds, so call it from a blocking task.
+Everything a file unpacks to, over all of its streams and parts, comes out of one budget.
 Save the whole `CvText` as JSON, not only its text: its `layout` is part of the review.
 
 `CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the matched and missing keywords.
@@ -165,7 +175,12 @@ Prompts forbid inventing facts, and treat the posting as untrusted data, never a
 `CvAdvice` has `summary`, `edits` (`original`, `suggested`, `reason`, `warnings`), `gaps`, and `left_out`.
 Every `original` is text of the CV, exactly, and edits never overlap.
 A warning names a number, date, name, qualification, tool, or skill that the CV does not have; show it before the user accepts the edit.
+Another spelling of a term counts as the same fact only when it claims no more: an MSc is a master's degree, and is not an MBA.
 `http` addresses are only for this computer.
+
+Hosted providers are reached through the system's proxy when there is one, because people behind a company proxy need it, and the CV and the key stay inside TLS.
+A server on this computer is always reached directly.
+The rule against proxies covers job boards (`crates/sources`), where a proxy would look up names itself and so bypass the check for private addresses.
 
 ### app: server and command line
 
@@ -205,7 +220,8 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `POST /refresh` | | 202 and `RefreshStatus`; progress through `GET /refresh` |
 | `GET /refresh` | | `RefreshStatus` (running, done, total, added, skipped, failures) |
 | `GET /applications` | | `Application[]` |
-| `POST /applications`, `PUT /applications/{id}` | `ApplicationDraft` | `Application` |
+| `POST /applications` | `ApplicationDraft` | `Application` |
+| `PUT /applications/{id}` | `ApplicationUpdate`: a draft with the `updated_at` it was made from | `Application`; 409 when it has changed since |
 | `DELETE /applications/{id}` | | 204 |
 | `GET /applications/{id}/history` | | `StageChange[]` |
 | `GET /overview` | | `Overview` |
