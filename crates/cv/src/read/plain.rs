@@ -78,11 +78,21 @@ fn tidy_line(line: &str) -> String {
             '\u{fb05}' | '\u{fb06}' => out.push_str("st"),
             // Soft hyphens and zero-width characters show nothing.
             '\u{ad}'
-            | '\u{200b}'..='\u{200f}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'
             | '\u{2066}'..='\u{2069}'
             | '\u{feff}' => {}
+            // The two joiners are part of the spelling in Persian and Hindi, and hold some
+            // emoji together. After a Latin letter they only keep two letters from touching.
+            '\u{200c}' | '\u{200d}' => {
+                let previous = out.chars().next_back();
+                if previous.is_some_and(|c| !c.is_whitespace() && !is_latin(c)) {
+                    out.push(c);
+                }
+            }
             c if c.is_whitespace() => {
                 if !out.is_empty() && !out.ends_with(' ') {
                     out.push(' ');
@@ -98,6 +108,11 @@ fn tidy_line(line: &str) -> String {
         Some(rest) => format!("- {rest}"),
         None => line.to_owned(),
     }
+}
+
+/// ASCII, and the letters with accents that European languages add to it.
+const fn is_latin(c: char) -> bool {
+    matches!(c, '\0'..='\u{24f}' | '\u{1e00}'..='\u{1eff}')
 }
 
 /// The text after a bullet, if the line starts with one.
@@ -146,6 +161,24 @@ mod tests {
         assert_eq!(decode(b"\xFF\xFEH\0i\0").unwrap(), "Hi");
         assert_eq!(decode(b"\xFE\xFF\0H\0i").unwrap(), "Hi");
         assert!(decode(b"\x7fELF\0\0").is_err());
+    }
+
+    #[test]
+    fn joiners_stay_where_they_spell_something() {
+        for text in [
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "\u{930}\u{94d}\u{200d}\u{92f}",
+            "\u{1f469}\u{200d}\u{1f4bb} Developer",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+        ] {
+            assert_eq!(tidy(text), text);
+            assert_eq!(crate::from_text(text).unwrap().text, text);
+        }
+        assert_eq!(
+            tidy("Auf\u{200c}lage \u{200d}\n\u{200c}\nEnd"),
+            "Auflage\n\nEnd"
+        );
     }
 
     #[test]

@@ -71,9 +71,9 @@ pub enum AiError {
         "This is more text than the AI model can read at once. Shorten the CV or the job text, or choose another model."
     )]
     TooLong,
-    /// A server on this computer read only part of the request.
+    /// A server on this computer seems to have read only part of the request.
     #[error(
-        "The AI model read only part of your CV and the job text. Raise its context length to at least 16,000 in the program that runs it, such as Ollama, then try again."
+        "The AI model may have read only part of your CV and the job text, so JobHelm did not use its answer. Raise its context length to at least 16,000 in the program that runs it, such as Ollama, then try again."
     )]
     PartlyRead,
     /// The answer stopped before its end.
@@ -81,6 +81,11 @@ pub enum AiError {
         "The AI's answer was cut off before the end, so JobHelm did not use it. Try again, or choose another model."
     )]
     CutOff,
+    /// The answer starts in the middle of the model's thinking, so its start is unknown.
+    #[error(
+        "The AI's answer may be incomplete, because it starts in the middle of its thinking, so JobHelm did not use it. Turn off thinking for this model in the program that runs it, or choose another model."
+    )]
+    MaybeIncomplete,
     /// Nothing answers on this computer.
     #[error(
         "Nothing answers at {address}. Start the AI program on this computer, such as Ollama or LM Studio, then try again."

@@ -12,7 +12,7 @@ use super::posting_words::{
 use crate::dictionary::is_common;
 use crate::model::{CvConfidence, CvImportance};
 use crate::terms::{self, FoundTerm, TermKind};
-use crate::words::{Token, fold, key, tokens};
+use crate::words::{Token, fold, key, tokens, without_closing_marks};
 use std::collections::{HashMap, HashSet};
 
 /// Longest job text read; the rest is not looked at. Postings are far shorter.
@@ -33,7 +33,8 @@ pub(super) struct Ask {
     pub mentions: u32,
     /// Terms with the same number are alternatives: "Java or C#".
     pub choices: Vec<usize>,
-    /// It is also asked for by itself, so that an alternative is not enough.
+    /// It is also asked for by itself, and no less strongly, so that an alternative is not
+    /// enough. "You will use Python" asks for less than "Required: Python or Java".
     pub alone: bool,
 }
 
@@ -55,6 +56,8 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
     let own_names = own_names(&lines);
     let mut out: Vec<Ask> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
+    // How strongly each is asked for by itself.
+    let mut alone: Vec<Option<CvImportance>> = Vec::new();
     let mut choices = 0;
     for line in lines.iter().filter(|line| line.part != Part::Ignored) {
         for sentence in sentences(line.text) {
@@ -85,11 +88,15 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
                         ask.importance = ask.importance.min(importance);
                         ask.confidence = ask.confidence.min(term.confidence);
                         ask.mentions = ask.mentions.saturating_add(1);
-                        ask.alone |= choice.is_none();
                         ask.choices.extend(choice);
+                        if choice.is_none() {
+                            alone[at] =
+                                Some(alone[at].map_or(importance, |one| one.min(importance)));
+                        }
                     }
                     None if out.len() < MAX_TERMS => {
                         index.insert(id, out.len());
+                        alone.push(choice.is_none().then_some(importance));
                         out.push(Ask {
                             key: key(&term.text),
                             term: term.text,
@@ -98,13 +105,16 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
                             confidence: term.confidence,
                             mentions: 1,
                             choices: choice.into_iter().collect(),
-                            alone: choice.is_none(),
+                            alone: false,
                         });
                     }
                     None => {}
                 }
             }
         }
+    }
+    for (ask, alone) in out.iter_mut().zip(alone) {
+        ask.alone = alone.is_some_and(|alone| alone <= ask.importance);
     }
     out
 }
@@ -122,7 +132,13 @@ fn read_lines(job: &str) -> Vec<Line<'_>> {
             .trim_start_matches([
                 '-', '*', '\u{2022}', '\u{b7}', '\u{25cf}', '\u{2013}', ' ', '#',
             ])
-            .trim_end_matches(['*', '#', ' ']);
+            .trim_end_matches(['*', ' ']);
+        // "## Skills ##" closes its heading, and the sign of "C#" is its own.
+        let text = if raw.starts_with('#') {
+            without_closing_marks(text).trim_end_matches(['*', ' '])
+        } else {
+            text
+        };
         if text.is_empty() {
             // Some boards put the bullet on a line of its own.
             bullet_alone |= !raw.is_empty();

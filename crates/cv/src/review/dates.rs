@@ -300,6 +300,13 @@ mod tests {
             "since 2017",
             "2017 to date",
             "Jan 2017-now",
+            "2017 till date",
+            "2017 - till date",
+            "06/2017 \u{2013} to date",
+            "2017 up to now",
+            "2017 - until now",
+            "2017 to the present",
+            "2017 onwards",
         ] {
             assert_eq!(one(text).end, 2031 * 12 + 11, "{text}");
         }
@@ -344,6 +351,10 @@ mod tests {
         }
         assert_eq!(
             ranges("Nurse, Jan 21 - present", 2026)[0].end,
+            2026 * 12 + 11
+        );
+        assert_eq!(
+            ranges("Nurse, Jan 21 till date", 2026)[0].end,
             2026 * 12 + 11
         );
         for text in ["On call on Jan 21", "May 12 and June 14", "March 3 events"] {

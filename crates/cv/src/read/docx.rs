@@ -224,12 +224,14 @@ impl Body {
 
     fn open(&mut self, tag: &BytesStart<'_>) {
         match tag.local_name().as_ref() {
-            "del" | "moveFrom" | "Fallback" => self.skipped += 1,
+            // The last two hold how a paragraph looked before a tracked change.
+            "del" | "moveFrom" | "Fallback" | "pPrChange" | "rPrChange" => self.skipped += 1,
             _ if self.skipped > 0 => {}
             "p" => self.paragraphs.push(Paragraph::default()),
             "r" => self.run = Run::Shown,
             "t" => self.in_text = true,
-            "tab" => self.mark('\t'),
+            // "ptab" leads to the middle or the right of a header.
+            "tab" | "ptab" => self.mark('\t'),
             "br" | "cr" => self.mark('\n'),
             "noBreakHyphen" => self.mark('-'),
             "vanish" if self.run == Run::Shown => {
@@ -242,6 +244,12 @@ impl Body {
             "numPr" => {
                 if let Some(paragraph) = self.paragraphs.last_mut() {
                     paragraph.bullet = true;
+                }
+            }
+            // List 0 is none: Word writes it when someone turns off the numbering of a style.
+            "numId" if attribute(tag, "val").is_some_and(|id| id == "0") => {
+                if let Some(paragraph) = self.paragraphs.last_mut() {
+                    paragraph.bullet = false;
                 }
             }
             "pStyle" => {
@@ -289,7 +297,9 @@ impl Body {
 
     fn close(&mut self, name: &str) {
         match name {
-            "del" | "moveFrom" | "Fallback" => self.skipped = self.skipped.saturating_sub(1),
+            "del" | "moveFrom" | "Fallback" | "pPrChange" | "rPrChange" => {
+                self.skipped = self.skipped.saturating_sub(1);
+            }
             _ if self.skipped > 0 => {}
             "p" => {
                 if let Some(paragraph) = self.paragraphs.pop() {
@@ -367,6 +377,71 @@ mod tests {
         assert_eq!(cv.format, CvFormat::Docx);
         assert_eq!(cv.text, "Ana Ruiz\n- Led R&D – 4 people\na b\nc");
         assert_eq!(cv.layout, CvLayout::default());
+    }
+
+    #[test]
+    fn a_header_in_three_parts_keeps_them_apart() {
+        let part =
+            "<w:r><w:ptab w:relativeTo=\"margin\" w:alignment=\"center\" w:leader=\"none\"/></w:r>";
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let header = format!(
+            "<w:hdr xmlns:w=\"w\"><w:p>{}{part}{}{part}{}</w:p></w:hdr>",
+            run("Ana Ruiz"),
+            run("ana@example.com"),
+            run("07700 900142")
+        );
+        let file = archive(&[
+            ("word/document.xml", &document(&paragraph("Experience"))),
+            ("word/header1.xml", &header),
+        ]);
+        let cv = read(&file, "cv.docx").unwrap();
+        assert_eq!(
+            cv.layout.header_footer,
+            "Ana Ruiz ana@example.com 07700 900142"
+        );
+        let found: Vec<String> = crate::review(&cv, None, 2026, &[])
+            .findings
+            .into_iter()
+            .map(|finding| finding.code)
+            .collect();
+        assert!(found.contains(&"contact_in_header".to_owned()), "{found:?}");
+        assert!(!found.contains(&"phone_missing".to_owned()), "{found:?}");
+    }
+
+    #[test]
+    fn numbering_that_is_switched_off_is_no_bullet() {
+        let with = |properties: &str| {
+            format!("<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>Line</w:t></w:r></w:p>")
+        };
+        let list =
+            |id: u32| format!("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{id}\"/></w:numPr>");
+        let style = "<w:pStyle w:val=\"ListBullet\"/>";
+        for (properties, text) in [
+            (list(1), "- Line"),
+            (list(10), "- Line"),
+            (list(0), "Line"),
+            (style.to_owned(), "- Line"),
+            (format!("{style}{}", list(0)), "Line"),
+            // A tracked change that took the line out of a list, and one that put it in.
+            (
+                format!(
+                    "<w:pPrChange w:id=\"1\"><w:pPr>{}</w:pPr></w:pPrChange>",
+                    list(1)
+                ),
+                "Line",
+            ),
+            (
+                format!(
+                    "{}<w:pPrChange w:id=\"1\"><w:pPr>{}</w:pPr></w:pPrChange>",
+                    list(1),
+                    list(0)
+                ),
+                "- Line",
+            ),
+        ] {
+            let file = archive(&[("word/document.xml", &document(&with(&properties)))]);
+            assert_eq!(read(&file, "cv.docx").unwrap().text, text, "{properties}");
+        }
     }
 
     #[test]
