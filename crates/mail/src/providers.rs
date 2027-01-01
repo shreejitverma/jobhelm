@@ -20,7 +20,7 @@ pub enum HostError {
     NotTheirs,
     /// Microsoft only accepts its own sign-in page.
     #[error(
-        "Microsoft no longer accepts app passwords for Outlook and Hotmail addresses, so JobHelm cannot connect them yet. You can still add and move applications yourself."
+        "Microsoft no longer accepts app passwords, so JobHelm cannot connect Outlook, Hotmail, and Microsoft 365 addresses yet. You can still add and move applications yourself."
     )]
     Microsoft,
 }
@@ -106,10 +106,101 @@ const PROVIDERS: &[Provider] = &[
 
 const MICROSOFT: &[&str] = &[
     "outlook.com",
+    "outlook.at",
+    "outlook.be",
+    "outlook.cl",
+    "outlook.co.id",
+    "outlook.co.il",
+    "outlook.co.nz",
+    "outlook.co.th",
+    "outlook.com.ar",
+    "outlook.com.au",
+    "outlook.com.br",
+    "outlook.com.gr",
+    "outlook.com.tr",
+    "outlook.com.vn",
+    "outlook.cz",
+    "outlook.de",
+    "outlook.dk",
+    "outlook.es",
+    "outlook.fr",
+    "outlook.hu",
+    "outlook.ie",
+    "outlook.in",
+    "outlook.it",
+    "outlook.jp",
+    "outlook.kr",
+    "outlook.lv",
+    "outlook.my",
+    "outlook.ph",
+    "outlook.pt",
+    "outlook.sa",
+    "outlook.sg",
+    "outlook.sk",
     "hotmail.com",
+    "hotmail.be",
+    "hotmail.ca",
+    "hotmail.ch",
+    "hotmail.cl",
+    "hotmail.co.il",
+    "hotmail.co.jp",
+    "hotmail.co.nz",
+    "hotmail.co.th",
     "hotmail.co.uk",
+    "hotmail.co.za",
+    "hotmail.com.ar",
+    "hotmail.com.au",
+    "hotmail.com.br",
+    "hotmail.com.tr",
+    "hotmail.de",
+    "hotmail.dk",
+    "hotmail.es",
+    "hotmail.fi",
+    "hotmail.fr",
+    "hotmail.gr",
+    "hotmail.it",
+    "hotmail.nl",
+    "hotmail.no",
+    "hotmail.se",
+    "hotmail.sg",
     "live.com",
+    "live.at",
+    "live.be",
+    "live.ca",
+    "live.cl",
+    "live.cn",
+    "live.co.uk",
+    "live.co.za",
+    "live.com.ar",
+    "live.com.au",
+    "live.com.mx",
+    "live.com.my",
+    "live.com.pt",
+    "live.com.sg",
+    "live.de",
+    "live.dk",
+    "live.fr",
+    "live.hk",
+    "live.ie",
+    "live.in",
+    "live.it",
+    "live.jp",
+    "live.nl",
+    "live.no",
+    "live.ru",
+    "live.se",
     "msn.com",
+    "passport.com",
+    "windowslive.com",
+];
+
+/// What Microsoft's mail servers are under, for people and for companies.
+const MICROSOFT_SERVERS: &[&str] = &[
+    "office365.com",
+    "outlook.com",
+    "office.com",
+    "hotmail.com",
+    "live.com",
 ];
 
 /// The IMAP server for an address: the one given, or that of a well-known
@@ -123,14 +214,14 @@ pub fn choose_host(address: &str, given: &str) -> Result<String, HostError> {
         return Err(HostError::Microsoft);
     }
     let given = given.trim();
+    let server = given.trim_end_matches('.').to_lowercase();
     let provider = PROVIDERS
         .iter()
         .find(|provider| provider.addresses.contains(&domain.as_str()));
     match provider {
         Some(provider) if given.is_empty() => Ok(provider.host.to_owned()),
-        Some(provider) if !under(&given.to_lowercase(), provider.servers) => {
-            Err(HostError::NotTheirs)
-        }
+        Some(provider) if !under(&server, provider.servers) => Err(HostError::NotTheirs),
+        None if under(&server, MICROSOFT_SERVERS) => Err(HostError::Microsoft),
         None if given.is_empty() => Err(HostError::Unknown),
         _ => Ok(given.to_owned()),
     }
@@ -167,9 +258,25 @@ mod tests {
         ] {
             assert_eq!(choose_host(address, given), Err(HostError::NotTheirs));
         }
-        for given in ["", "imap.work.example", "outlook.office365.com"] {
-            let refused = choose_host("ana@hotmail.com", given);
-            assert_eq!(refused, Err(HostError::Microsoft));
+        for address in [
+            "ana@hotmail.com",
+            "ana@hotmail.fr",
+            "ana@live.co.uk",
+            "ana@outlook.de",
+            "ana@LIVE.nl",
+        ] {
+            for given in ["", "imap.work.example", "outlook.office365.com"] {
+                let refused = choose_host(address, given);
+                assert_eq!(refused, Err(HostError::Microsoft), "{address} {given}");
+            }
+        }
+        for given in [
+            "outlook.office365.com",
+            "Outlook.Office365.com.",
+            "imap-mail.outlook.com",
+        ] {
+            let refused = choose_host("ana@work.example", given);
+            assert_eq!(refused, Err(HostError::Microsoft), "{given}");
         }
         for (address, given) in [
             ("ana@gmail.com", "IMAP.Gmail.com"),
@@ -192,6 +299,10 @@ mod tests {
         ));
         let domains: HashMap<String, String> = serde_json::from_str(form).unwrap();
         assert!(!domains.is_empty());
+        for domain in MICROSOFT {
+            let provider = domains.get(*domain).map(String::as_str);
+            assert_eq!(provider, Some("outlook"), "{domain}");
+        }
         for (domain, provider) in domains {
             let found = choose_host(&format!("ana@{domain}"), "");
             if provider == "outlook" {

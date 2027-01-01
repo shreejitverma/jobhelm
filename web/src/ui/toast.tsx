@@ -36,7 +36,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const notify = useMemo<Notify>(() => {
     const add = (tone: Toast["tone"], text: string, action?: Action) => {
       const id = nextId.current++;
-      setToasts((all) => [...all.slice(-1), { id, text, tone, action }]);
+      setToasts((all) => {
+        const last = all.length - 1;
+        const kept = all.filter((toast, at) =>
+          toast.tone === "bad" ? tone !== "bad" || toast.text !== text : at === last,
+        );
+        return [...kept, { id, text, tone, action }];
+      });
     };
     return {
       say: (text, action) => add("info", text, action),
