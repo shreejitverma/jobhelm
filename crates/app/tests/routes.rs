@@ -1056,9 +1056,7 @@ async fn a_saved_key_only_goes_where_it_was_entered_for() {
 #[tokio::test]
 async fn a_locked_password_store_changes_no_ai_settings() {
     let desk = Desk::new();
-    let connect = |url: &str, key: &str| {
-        json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key })
-    };
+    let connect = |url: &str, key: &str| json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key });
     let before = desk
         .put("/api/ai", connect("https://ai.example/v1", KEY))
         .await
@@ -1086,9 +1084,7 @@ async fn a_locked_password_store_changes_no_ai_settings() {
 )]
 async fn ai_settings_stay_without_their_key_while_it_is_changed() {
     let desk = Desk::new();
-    let connect = |url: &str, key: &str| {
-        json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key })
-    };
+    let connect = |url: &str, key: &str| json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key });
     let mut before = desk
         .put("/api/ai", connect("https://ai.example/v1", KEY))
         .await
@@ -1143,9 +1139,7 @@ async fn ai_changes_and_requests_take_turns_so_a_key_stays_with_its_address() {
     let desk = Desk::new();
     let id = job_id(&desk.app).await;
     desk.upload("cv.txt", b"Sam Ruiz, nurse on 3 wards").await;
-    let connect = |url: &str, model: &str| {
-        json!({ "provider": "open_ai_compatible", "model": model, "base_url": url })
-    };
+    let connect = |url: &str, model: &str| json!({ "provider": "open_ai_compatible", "model": model, "base_url": url });
     let mut first = connect("https://one.example/v1", "m");
     first["key"] = json!("key one");
     desk.put("/api/ai", first).await;

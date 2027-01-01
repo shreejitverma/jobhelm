@@ -273,9 +273,8 @@ mod tests {
             "Lever",
         ]
         .map(str::to_owned);
-        let job = |address: &str, name: &str| {
-            is_job_mail(address, name, "Tuesday at 10?", &companies)
-        };
+        let job =
+            |address: &str, name: &str| is_job_mail(address, name, "Tuesday at 10?", &companies);
         for (address, name) in [
             ("jane@initech.example", "Jane Doe"),
             ("jane@mail.initech.co.uk", "Jane Doe"),

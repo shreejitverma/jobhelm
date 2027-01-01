@@ -19,6 +19,18 @@ function Form({ onClose }: { onClose?: () => void }) {
   );
 }
 
+function Page() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open
+      </button>
+      {open && <Form onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
 const question = () => screen.queryByRole("alertdialog", { name: m.application.discardTitle });
 
 it("asks on every Escape while there is typed text, and never loses it", async () => {
@@ -76,17 +88,6 @@ it.each([
   ["nothing was typed", ""],
   ["typed text was discarded", "typed"],
 ])("gives the focus back to what opened it when %s", async (_, text) => {
-  function Page() {
-    const [open, setOpen] = useState(false);
-    return (
-      <>
-        <button type="button" onClick={() => setOpen(true)}>
-          Open
-        </button>
-        {open && <Form onClose={() => setOpen(false)} />}
-      </>
-    );
-  }
   const user = userEvent.setup();
   render(<Page />);
   await user.tab();

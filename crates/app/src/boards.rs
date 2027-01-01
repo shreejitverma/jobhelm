@@ -247,7 +247,7 @@ async fn read_all(app: App, boards: Vec<BoardStatus>) {
                     Ok(Ok(read)) => {
                         let mut state = app.refresh_state();
                         state.added += read.outcome.added;
-                        state.skipped += u32::from(read.next_read.is_some());
+                        state.skipped += u32::from(read.wait_until.is_some());
                         read.error
                     }
                     Ok(Err(problem)) => Some(problem.message),
@@ -271,7 +271,7 @@ async fn read_all(app: App, boards: Vec<BoardStatus>) {
 struct Read {
     outcome: BoardOutcome,
     /// When it may be read, if it was left alone because that is not now.
-    next_read: Option<Timestamp>,
+    wait_until: Option<Timestamp>,
     error: Option<String>,
 }
 
@@ -279,7 +279,7 @@ struct Read {
 /// what went wrong with the board, if anything did.
 pub(crate) async fn read_for_job(app: &App, key: String) -> Result<Option<String>, Problem> {
     let read = read_board(app, key).await?;
-    let Some(next_read) = read.next_read else {
+    let Some(next_read) = read.wait_until else {
         return Ok(read.error);
     };
     let next_read = next_read.to_zoned_datetime(TimeZone::system());
@@ -354,7 +354,7 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
         store.put(&log_key, &log)?;
         Ok(Read {
             outcome,
-            next_read: None,
+            wait_until: None,
             error: log.error,
         })
     })
@@ -378,7 +378,7 @@ fn claim(store: &mut Store, key: &str, rules: Option<&BoardRules>) -> Result<Cla
     let next_read = log.next_read(rules, now);
     if next_read.is_some() {
         return Ok(Claim::Leave(Read {
-            next_read,
+            wait_until: next_read,
             error: log.error,
             ..Read::default()
         }));
