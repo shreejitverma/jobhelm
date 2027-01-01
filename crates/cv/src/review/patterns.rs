@@ -39,11 +39,62 @@ patterns! {
     TRAITS = r"(?i)^(?:gender|sex|religion|race|ethnicity|caste|height|weight)\s*[:\-]\s*\S|[|,;]\s*(?:gender|sex|religion|race|ethnicity|caste)\s*:\s*\S";
     ID_NUMBER = r"(?i)\b(?:social security|ssn|national insurance|ni number|passport|aadhaar|aadhar|pan (?:no|number|card)|national id|identity card|tax id)\b[^\n]{0,25}?[a-z]{0,2}\s?\d[\d \-]{4,}";
     DOUBLED = r"(?i)\b(?:the\s+the|a\s+a|an\s+an|and\s+and|of\s+of|to\s+to|in\s+in|for\s+for|with\s+with|is\s+is|at\s+at|from\s+from)\b";
+    DURATION = r"(?i)\b(?P<count>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)(?:\.\d)?\s*\+?\s*(?:-\s*)?(?P<unit>years?|yrs?|months?|mos?)\b";
+    LOWER_I = r"(?:^|[\s(])(i (?:am|was|have|had|can|could|will|would|did|do|also|work|worked|want|wanted|love|loved|like|liked|enjoy|enjoyed|managed|led|helped|learned|learnt|made|ran|took|trained|speak)|i['\u{2019}](?:m|ve|ll|d))\b";
+    ARTICLE = r"(?:^|\s)([Aa]n?) ([a-z]{3,})\b";
 }
+
+/// Phrases that are never right, and what to write instead.
+pub(super) static PHRASES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    PHRASE_LIST
+        .iter()
+        .map(|(pattern, right)| (compile(pattern), *right))
+        .collect()
+});
+
+const PHRASE_LIST: &[(&str, &str)] = &[
+    (r"(?i)\b(could|should|would|must|might) of\b", "$1 have"),
+    (
+        r"(?i)\b(more|less|better|rather|fewer|greater|higher|faster|larger|other) then (\d+|a|an|the|expected|average|one|two|three)\b",
+        "$1 than $2",
+    ),
+    (r"(?i)\b(more) then\b$", "$1 than"),
+    (
+        r"(?i)\b(account|area|assistant|bank|bar|branch|case|department|deputy|duty|event|events|finance|floor|general|hotel|kitchen|line|marketing|nurse|office|operations|product|production|project|regional|restaurant|sales|senior|shift|shop|site|store|team|ward|warehouse) (m|M)anger(s?)\b",
+        "$1 ${2}anager$3",
+    ),
+    (
+        r"(?i)\b(c)ostumer (service|services|care|support|satisfaction|relations|experience|needs|base|complaints|enquiries|queries)\b",
+        "${1}ustomer $2",
+    ),
+    (
+        r"(?i)\b(p)ubic (health|relations|sector|service|services|speaking|transport|school|library|events|safety)\b",
+        "${1}ublic $2",
+    ),
+    (r"(?i)\bto asses\b", "to assess"),
+    (r"(?i)\b(r)esponsible of\b", "${1}esponsible for"),
+    (r"(?i)\b(t)here own\b", "${1}heir own"),
+    (r"(?i)\b(i)t['\u{2019}]s own\b", "${1}ts own"),
+    (r"(?i)\b(have|has|had) went\b", "$1 gone"),
+    (r"(?i)\b(have|has|had) wrote\b", "$1 written"),
+    (r"(?i)\b(have|has|had) took\b", "$1 taken"),
+    (r"(?i)\b(have|has|had) gave\b", "$1 given"),
+    (r"(?i)\b(have|has|had) began\b", "$1 begun"),
+    (r"(?i)\b(have|has|had) chose\b", "$1 chosen"),
+    (r"(?i)\b(have|has|had) drove\b", "$1 driven"),
+    (r"(?i)\b(have|has|had) spoke\b", "$1 spoken"),
+    (r"(?i)\b(have|has|had) grew\b", "$1 grown"),
+    (r"\bI (?:is|has|were|does)\b", "I am, have, was, or do"),
+    (
+        r"(?i)\b(graduated|ranging|ranged|benefited|originally) form\b",
+        "$1 from",
+    ),
+];
 
 #[cfg(test)]
 #[test]
 fn every_pattern_compiles() {
+    assert_eq!(PHRASES.len(), PHRASE_LIST.len());
     for pattern in ALL {
         assert_ne!(pattern.as_str(), "");
     }

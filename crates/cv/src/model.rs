@@ -96,23 +96,20 @@ pub enum CvGroup {
     Sections,
     /// Dates are there, clear, and consistent.
     Dates,
-    /// The writing says what the person did and what came of it.
+    /// The writing has no slips, and says what the person did and what came of it.
     Writing,
-    /// The length suits the experience.
-    Length,
     /// Personal details that many employers should not see are left out.
     Privacy,
 }
 
 impl CvGroup {
     /// Every group, in the order a review shows them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
+        Self::Writing,
         Self::Contact,
         Self::Readable,
         Self::Sections,
         Self::Dates,
-        Self::Writing,
-        Self::Length,
         Self::Privacy,
     ];
 
@@ -120,9 +117,10 @@ impl CvGroup {
     #[must_use]
     pub const fn points(self) -> u32 {
         match self {
-            Self::Readable | Self::Sections => 20,
-            Self::Contact | Self::Dates | Self::Writing => 15,
-            Self::Length => 10,
+            Self::Writing => 35,
+            Self::Readable => 20,
+            Self::Contact | Self::Sections => 15,
+            Self::Dates => 10,
             Self::Privacy => 5,
         }
     }
@@ -135,8 +133,7 @@ impl CvGroup {
             Self::Readable => "Software can read the file",
             Self::Sections => "Sections are easy to find",
             Self::Dates => "Dates are clear",
-            Self::Writing => "Your points show what you did",
-            Self::Length => "The length suits your experience",
+            Self::Writing => "Your writing is clear and correct",
             Self::Privacy => "Private details are left out",
         }
     }
@@ -232,6 +229,8 @@ pub struct CvKeyword {
     pub importance: CvImportance,
     /// The CV has it.
     pub in_cv: bool,
+    /// How many times the job text names it.
+    pub mentions: u32,
     /// Other terms the job text accepts in its place.
     pub alternatives: Vec<String>,
 }
@@ -240,9 +239,11 @@ pub struct CvKeyword {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct CvJobMatch {
-    /// What the job text asks for, strongest first. A term is left out when the CV has one of
+    /// What the job text asks for, what it stresses most first. A term is left out when the CV has one of
     /// its alternatives instead.
     pub keywords: Vec<CvKeyword>,
+    /// How much of it the CV shows, in percent. Around half is usual; see `advice`.
+    pub coverage: u32,
     /// What to do with the list, in plain words.
     pub advice: String,
 }
@@ -257,9 +258,9 @@ pub struct CvReview {
     pub groups: Vec<CvGroupScore>,
     /// What to fix, most important first.
     pub findings: Vec<CvFinding>,
-    /// Terms of the job text that the CV has, strongest first; empty without a job text.
+    /// Terms of the job text that the CV has, most stressed first; empty without a job text.
     pub matched: Vec<String>,
-    /// Terms of the job text that the CV does not have, strongest first.
+    /// Terms of the job text that the CV does not have, most stressed first.
     pub missing: Vec<String>,
     /// More about those terms, when a job text was given.
     pub job: Option<CvJobMatch>,

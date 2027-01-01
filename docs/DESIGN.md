@@ -144,6 +144,7 @@ The `testing` feature accepts any certificate, for a test server; a release buil
 pub fn read(bytes: &[u8], file_name: &str) -> Result<CvText, CvError>;      // pdf, docx, md, txt
 pub fn from_text(text: &str) -> Result<CvText, CvError>;                     // typed or pasted text
 pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvReview; // deterministic; "present" is the end of this_year
+pub fn questions() -> &'static [CvQuestionSet];                             // helps people recall achievements, by kind of work
 ```
 
 `read` blocks for up to 20 seconds, so call it from a blocking task.
@@ -152,9 +153,10 @@ Save the whole `CvText` as JSON, not only its text: its `layout` is part of the 
 `CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the matched and missing keywords.
 Every finding says what to do in plain words, and is right for any profession.
 Say clearly that the score is JobHelm's own guide, since employers' systems differ; `CvReview.note` has the words.
-In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `points`), `matched` and `missing` (terms as text), `job` (importance and alternatives of each term, or `null`), and `note`.
+In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `points`), `matched` and `missing` (terms as text), `job` (`coverage` in percent, `advice`, and the importance, mentions, and alternatives of each term, or `null`), and `note`.
+Terms are ordered by how much the job text stresses them.
 A job text never changes the score.
-The checks and their weights are in `docs/CV_CHECKS.md`.
+The checks, their weights, and the evidence for each are in `docs/CV_CHECKS.md`.
 
 ### ai
 

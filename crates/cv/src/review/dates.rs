@@ -1,6 +1,6 @@
 //! Dates and date ranges, as people write them in a CV.
 
-use super::patterns::{BETWEEN, DATE, SINCE, TO_NOW};
+use super::patterns::{BETWEEN, DATE, DURATION, SINCE, TO_NOW};
 use regex::Captures;
 
 /// How a date is written.
@@ -161,6 +161,34 @@ pub(super) fn ranges(line: &str, this_year: i32) -> Vec<DateRange> {
     out
 }
 
+/// How long a line says something lasted, in months: "Cook (2 years 6 months)".
+pub(super) fn duration(line: &str) -> Option<i32> {
+    const NUMBERS: [&str; 12] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    let months: i32 = DURATION
+        .captures_iter(line)
+        // "9 years old" and "Year 5" are about pupils.
+        .filter(|found| {
+            let after = found.get(0).map_or("", |whole| &line[whole.end()..]);
+            !after.trim_start().starts_with("old")
+        })
+        .filter_map(|found| {
+            let count = found["count"].to_lowercase();
+            let count = match NUMBERS.iter().position(|number| *number == count) {
+                Some(index) => i32::try_from(index + 1).ok()?,
+                None if count == "fifteen" => 15,
+                None if count == "twenty" => 20,
+                None => count.parse().ok()?,
+            };
+            let is_year = found["unit"].to_lowercase().starts_with('y');
+            Some(if is_year { count * 12 } else { count })
+        })
+        .sum();
+    (months > 0).then_some(months)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,5 +265,23 @@ mod tests {
         let started_later = ranges("2033 to present", 2031)[0];
         assert!(started_later.end >= started_later.start);
         assert_eq!(ranges("Graduated 2018, started 2019", 2031), []);
+    }
+
+    #[test]
+    fn reads_durations() {
+        for (text, months) in [
+            ("Cook, Blue Door Cafe (3 years)", Some(36)),
+            ("Nurse - 2 yrs 6 mos", Some(30)),
+            ("Driver, 18 months", Some(18)),
+            ("Teacher, five years", Some(60)),
+            ("Farmer, fifteen years", Some(180)),
+            ("Sailor, twenty years", Some(240)),
+            ("Mechanic, 10+ years", Some(120)),
+            ("Babysat two boys, 9 years old", None),
+            ("Year 5 teacher", None),
+            ("Cook, 2019 - 2021", None),
+        ] {
+            assert_eq!(duration(text), months, "{text}");
+        }
     }
 }

@@ -5,9 +5,22 @@ use super::document::{Document, Item, Section};
 use super::patterns::{
     BIRTH_DATE, BROKEN_EMAIL, DOUBLED, EMAIL, ID_NUMBER, MARITAL, PHONE, PHONE_LABEL, TRAITS,
 };
+use super::spelling::{self, Slip};
+use crate::dictionary::is_common;
 use crate::model::{CvFormat, CvGroup, CvPlace, CvSeverity};
 use crate::words::{count_words, fold, tokens};
 use std::collections::HashMap;
+
+/// What supports a check. `docs/CV_CHECKS.md` names the sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evidence {
+    /// A large randomised trial supports it.
+    Strong,
+    /// Only an association, which may have another cause.
+    Weak,
+    /// Common advice and our own judgment.
+    Judgment,
+}
 
 /// One check: what it looks for, and the most it can take off the score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,17 +33,20 @@ pub struct Check {
     pub severity: CvSeverity,
     /// Most points it takes off.
     pub points: u32,
+    /// What supports it.
+    pub evidence: Evidence,
     /// When it reports something, in plain words.
     pub about: &'static str,
 }
 
 macro_rules! checks {
-    ($($name:ident = $code:literal $group:ident $severity:ident $points:literal $about:literal;)*) => {
+    ($($name:ident = $code:literal $group:ident $severity:ident $points:literal $evidence:ident $about:literal;)*) => {
         $(pub(super) const $name: Check = Check {
             code: $code,
             group: CvGroup::$group,
             severity: CvSeverity::$severity,
             points: $points,
+            evidence: Evidence::$evidence,
             about: $about,
         };)*
         const CHECKS: &[Check] = &[$($name),*];
@@ -38,54 +54,55 @@ macro_rules! checks {
 }
 
 checks! {
-    EMAIL_MISSING = "email_missing" Contact High 10 "No email address in the text.";
-    EMAIL_UNREADABLE = "email_unreadable" Contact High 10 "An email address is there, but broken by spaces or written in words.";
-    PHONE_MISSING = "phone_missing" Contact Medium 5 "No phone number in the text.";
-    CONTACT_IN_HEADER = "contact_in_header" Contact Medium 5 "The email address or phone number is only in the page header or footer.";
+    TOO_LITTLE_TEXT = "too_little_text" Writing High 35 Judgment "Fewer than 50 words, so there is almost nothing to read.";
+    SPELLING = "spelling" Writing High 14 Strong "A word is certainly misspelled: 5 points for the first, and 3 for each more.";
+    GRAMMAR = "grammar" Writing Medium 8 Strong "A small grammar slip, such as 'could of' or 'a apprentice': 3 points for the first, and 2 for each more.";
+    CHECK_WORDS = "check_words" Writing Medium 6 Strong "A word is one slip away from an everyday word, and could also be a name or a term: 2 points each.";
+    CAPITALS = "capitals" Writing Low 2 Weak "Most points start with a capital letter, and a few do not.";
+    REPEATED_WORD = "repeated_word" Writing Low 2 Strong "The same small word appears twice in a row.";
+    FEW_RESULTS = "few_results" Writing Medium 6 Judgment "At least 4 points about work, and fewer than 1 in 4 shows a number or a result.";
+    LONG_PARAGRAPHS = "long_paragraphs" Writing Medium 3 Judgment "A paragraph has more than 90 words.";
+    WEAK_OPENINGS = "weak_openings" Writing Low 3 Judgment "Two or more points open with words such as 'responsible for'.";
+    LONG_POINTS = "long_points" Writing Low 1 Judgment "A bullet point has more than 50 words.";
+    REPEATED_OPENINGS = "repeated_openings" Writing Low 1 Judgment "Four or more points, and a third of them all, start with the same word.";
+    SHORT = "short" Writing Info 0 Weak "Fewer than 150 words.";
+    LONG = "long" Writing Info 0 Weak "Longer than usual for the years of work.";
 
-    PICTURE_OF_TEXT = "picture_of_text" Readable High 15 "A page is mostly a picture, with almost no text.";
-    UNREADABLE_CHARACTERS = "unreadable_characters" Readable High 12 "More than 1 in 200 characters cannot be read.";
-    COLUMNS = "columns" Readable Medium 6 "Text stands side by side in columns.";
-    TEXT_BOXES = "text_boxes" Readable Medium 6 "Text is inside text boxes.";
-    TABLES = "tables" Readable Medium 5 "At least 15 percent of the text is inside tables.";
-    SPACED_LETTERS = "spaced_letters" Readable Medium 5 "A heading has a space between every letter.";
-    FILE_FORMAT = "file_format" Readable Info 0 "The file is plain text or Markdown.";
+    EMAIL_MISSING = "email_missing" Contact High 10 Judgment "No email address in the text.";
+    EMAIL_UNREADABLE = "email_unreadable" Contact High 10 Judgment "An email address is there, but broken by spaces or written in words.";
+    PHONE_MISSING = "phone_missing" Contact Medium 5 Judgment "No phone number in the text.";
+    CONTACT_IN_HEADER = "contact_in_header" Contact Medium 5 Judgment "The email address or phone number is only in the page header or footer.";
 
-    HEADINGS_MISSING = "headings_missing" Sections High 20 "No section heading that software would recognise.";
-    EXPERIENCE_HEADING = "experience_heading_missing" Sections High 10 "There are dated entries, but no heading for experience, volunteering, projects, or education.";
-    EDUCATION_HEADING = "education_heading_missing" Sections Low 3 "No heading for education, qualifications, or training.";
-    SKILLS_HEADING = "skills_heading_missing" Sections Low 3 "No heading for skills, in a CV without publications.";
-    HEADING_SPELLING = "heading_spelling" Sections Medium 4 "A section heading seems to be misspelled.";
-    LANGUAGE = "language_not_checked" Sections Info 0 "The CV is not in English, so headings and wording were not checked.";
+    PICTURE_OF_TEXT = "picture_of_text" Readable High 15 Judgment "A page is mostly a picture, with almost no text.";
+    UNREADABLE_CHARACTERS = "unreadable_characters" Readable High 12 Judgment "More than 1 in 200 characters cannot be read.";
+    COLUMNS = "columns" Readable Medium 6 Judgment "Text stands side by side in columns.";
+    TEXT_BOXES = "text_boxes" Readable Medium 6 Judgment "Text is inside text boxes.";
+    TABLES = "tables" Readable Medium 5 Judgment "At least 15 percent of the text is inside tables.";
+    SPACED_LETTERS = "spaced_letters" Readable Medium 5 Judgment "A heading has a space between every letter.";
+    FILE_FORMAT = "file_format" Readable Info 0 Judgment "The file is plain text or Markdown.";
 
-    DATES_MISSING = "dates_missing" Dates High 10 "No year in the experience section, or none in the whole CV.";
-    DATE_UNCLEAR = "date_unclear" Dates Medium 5 "A date such as 03/04/2021, which means different days in different countries.";
-    DATES_BACKWARDS = "dates_backwards" Dates Medium 5 "An end date is before its start date.";
-    DATES_MIXED = "dates_mixed" Dates Low 4 "Some date ranges name the month, and others use numbers.";
-    DATE_SHORT_YEAR = "date_short_year" Dates Low 3 "A year has only two digits.";
+    HEADINGS_MISSING = "headings_missing" Sections High 15 Judgment "No section heading that software would recognise.";
+    EXPERIENCE_HEADING = "experience_heading_missing" Sections High 8 Judgment "There are dated entries, but no heading for experience, volunteering, projects, or education.";
+    HEADING_SPELLING = "heading_spelling" Sections Medium 4 Strong "A section heading seems to be misspelled.";
+    EDUCATION_HEADING = "education_heading_missing" Sections Low 2 Judgment "No heading for education, qualifications, or training.";
+    SKILLS_HEADING = "skills_heading_missing" Sections Low 2 Judgment "No heading for skills, in a CV without publications.";
+    LANGUAGE = "language_not_checked" Sections Info 0 Judgment "The CV is not in English, so headings and wording were not checked.";
 
-    TOO_LITTLE_TEXT = "too_little_text" Writing High 15 "Fewer than 50 words, so the writing cannot be judged.";
-    FEW_RESULTS = "few_results" Writing Medium 5 "At least 4 points about work, and fewer than 1 in 4 shows a number or a result.";
-    LONG_PARAGRAPHS = "long_paragraphs" Writing Medium 4 "A paragraph has more than 90 words.";
-    WEAK_OPENINGS = "weak_openings" Writing Low 4 "Two or more points open with words such as 'responsible for'.";
-    SPELLING = "spelling" Writing Medium 3 "A common word is misspelled.";
-    LONG_POINTS = "long_points" Writing Low 2 "A bullet point has more than 50 words.";
-    REPEATED_OPENINGS = "repeated_openings" Writing Low 2 "Four or more points, and a third of them all, start with the same word.";
-    REPEATED_WORD = "repeated_word" Writing Low 1 "The same small word appears twice in a row.";
+    DATES_MISSING = "dates_missing" Dates High 8 Judgment "No job says when it was or how long it lasted, or the whole CV has neither.";
+    DATE_UNCLEAR = "date_unclear" Dates Medium 4 Judgment "A date such as 03/04/2021, which means different days in different countries.";
+    DATES_BACKWARDS = "dates_backwards" Dates Medium 4 Judgment "An end date is before its start date.";
+    DATES_MIXED = "dates_mixed" Dates Low 2 Judgment "Some date ranges name the month, and others use numbers.";
+    DATE_SHORT_YEAR = "date_short_year" Dates Low 2 Judgment "A year has only two digits.";
+    YEARS_OPTION = "years_option" Dates Info 0 Strong "A year or more lies between two jobs, so writing how long each job lasted is offered as an option.";
 
-    VERY_SHORT = "very_short" Length Medium 10 "Fewer than 80 words.";
-    SHORT = "short" Length Low 4 "Fewer than 150 words, with 3 or more years of work.";
-    VERY_LONG = "very_long" Length Medium 8 "Far longer than usual for the years of work.";
-    LONG = "long" Length Low 4 "Longer than usual for the years of work.";
+    ID_NUMBER_SHOWN = "id_number" Privacy High 5 Judgment "A national identity, tax, social security, or passport number.";
+    BIRTH_DATE_SHOWN = "birth_date" Privacy Medium 3 Judgment "A date of birth or an age.";
+    MARITAL_STATUS = "marital_status" Privacy Medium 2 Judgment "Marital status.";
+    PERSONAL_TRAITS = "personal_traits" Privacy Medium 2 Judgment "Gender, religion, ethnicity, height, or weight.";
+    PHOTO = "photo" Privacy Low 2 Judgment "A picture near the top that could be a photo of the person.";
 
-    ID_NUMBER_SHOWN = "id_number" Privacy High 5 "A national identity, tax, social security, or passport number.";
-    BIRTH_DATE_SHOWN = "birth_date" Privacy Medium 3 "A date of birth or an age.";
-    MARITAL_STATUS = "marital_status" Privacy Medium 2 "Marital status.";
-    PERSONAL_TRAITS = "personal_traits" Privacy Medium 2 "Gender, religion, ethnicity, height, or weight.";
-    PHOTO = "photo" Privacy Low 2 "A picture near the top that could be a photo of the person.";
-
-    JOB_TERMS_MISSING = "job_terms_missing" Writing Info 0 "The job text asks for things the CV does not mention.";
-    JOB_TEXT_UNCLEAR = "job_text_unclear" Writing Info 0 "No skills or qualifications were found in the job text.";
+    JOB_TERMS_MISSING = "job_terms_missing" Writing Info 0 Weak "The CV shows fewer than 1 in 5 of the things the job text asks for.";
+    JOB_TEXT_UNCLEAR = "job_text_unclear" Writing Info 0 Judgment "No skills or qualifications were found in the job text.";
 }
 
 /// Every check, with its weight.
@@ -97,6 +114,8 @@ pub fn checks() -> &'static [Check] {
 /// Something a check found.
 pub(super) struct Found {
     pub check: Check,
+    /// Points it takes off, at most those of the check.
+    pub points: u32,
     pub message: String,
     pub fix: String,
     pub places: Vec<CvPlace>,
@@ -106,10 +125,19 @@ impl Found {
     pub(super) fn new(check: Check, message: impl Into<String>, fix: impl Into<String>) -> Self {
         Self {
             check,
+            points: check.points,
             message: message.into(),
             fix: fix.into(),
             places: Vec::new(),
         }
+    }
+
+    /// Costs `first` points for one case and `more` for each other, up to the check's limit.
+    fn costing(mut self, first: u32, more: u32, cases: usize) -> Self {
+        let others = u32::try_from(cases.saturating_sub(1)).unwrap_or(u32::MAX);
+        let points = first.saturating_add(more.saturating_mul(others));
+        self.points = points.min(self.check.points);
+        self
     }
 
     fn at(mut self, document: &Document<'_>, lines: impl IntoIterator<Item = usize>) -> Self {
@@ -134,7 +162,7 @@ pub(super) fn run(document: &Document<'_>) -> Vec<Found> {
     if document.words < LITTLE_TEXT {
         found.push(Found::new(
             TOO_LITTLE_TEXT,
-            "There is too little text to judge the writing.",
+            "There is almost no text here.",
             "Add what you have done: work, study, projects, volunteering, or care for others, with a few points on each.",
         ));
     } else if document.english {
@@ -369,17 +397,33 @@ fn dates(document: &Document<'_>, found: &mut Vec<Found>) {
     let work_dated = dated
         .iter()
         .any(|&line| document.section_of(line).shows_work());
-    if dated.is_empty() || (has_experience && !work_dated) {
+    // How long a job lasted says as much as when it was.
+    let has_durations = !document.durations.is_empty();
+    if !has_durations && (dated.is_empty() || (has_experience && !work_dated)) {
         found.push(Found::new(
             DATES_MISSING,
             if has_experience {
-                "Your experience has no dates."
+                "Your jobs do not say when they were or how long they lasted."
             } else {
                 "JobHelm found no dates."
             },
-            "Add the month and year you started and finished each job or course, such as March 2021 - June 2023.",
+            "Add dates, such as March 2021 - June 2023, or how long it lasted, such as 2 years. Both are fine.",
         ));
     }
+    if let Some(line) = document.gap() {
+        found.push(
+            Found::new(
+                YEARS_OPTION,
+                "There is some time between two of your jobs. Many people have that, and it costs no points.",
+                "If you like, write how long each job lasted in place of its dates, such as \"Cook, Blue Door Cafe (3 years)\". In a UK study with 9,022 applications, CVs written that way got more replies. Keep the dates at hand, since some forms ask for them.",
+            )
+            .at(document, [line]),
+        );
+    }
+    how_dates_are_written(document, found);
+}
+
+fn how_dates_are_written(document: &Document<'_>, found: &mut Vec<Found>) {
     let lines_with = |test: &dyn Fn(Style) -> bool| -> Vec<usize> {
         let mut lines: Vec<usize> = document
             .ranges
@@ -551,46 +595,6 @@ fn shows_result(text: &str) -> bool {
             .any(|word| folded.contains(&format!(" {word} ")))
 }
 
-/// Misspellings that are never right, and what was meant.
-const MISSPELLINGS: &[(&str, &str)] = &[
-    ("acheived", "achieved"),
-    ("acheivement", "achievement"),
-    ("accomodate", "accommodate"),
-    ("accomodation", "accommodation"),
-    ("adress", "address"),
-    ("aquired", "acquired"),
-    ("assisstant", "assistant"),
-    ("begining", "beginning"),
-    ("buisness", "business"),
-    ("calender", "calendar"),
-    ("catagory", "category"),
-    ("collegue", "colleague"),
-    ("collegues", "colleagues"),
-    ("comittee", "committee"),
-    ("commited", "committed"),
-    ("communciation", "communication"),
-    ("curiculum", "curriculum"),
-    ("definately", "definitely"),
-    ("developement", "development"),
-    ("enviroment", "environment"),
-    ("experiance", "experience"),
-    ("experienece", "experience"),
-    ("goverment", "government"),
-    ("knowlege", "knowledge"),
-    ("liason", "liaison"),
-    ("maintainance", "maintenance"),
-    ("maintenence", "maintenance"),
-    ("managment", "management"),
-    ("occured", "occurred"),
-    ("organisaton", "organisation"),
-    ("profesional", "professional"),
-    ("recieved", "received"),
-    ("responsability", "responsibility"),
-    ("responsable", "responsible"),
-    ("seperate", "separate"),
-    ("succesful", "successful"),
-];
-
 fn writing(document: &Document<'_>, found: &mut Vec<Found>) {
     let points: Vec<&Item> = document
         .items
@@ -613,10 +617,11 @@ fn writing(document: &Document<'_>, found: &mut Vec<Found>) {
             .at(document, plain),
         );
     }
+    slips(document, found);
+    capitals(document, found);
     weak_openings(document, found);
     long_text(document, found);
     repeated(document, &points, found);
-    spelling(document, found);
 }
 
 fn weak_openings(document: &Document<'_>, found: &mut Vec<Found>) {
@@ -729,52 +734,97 @@ fn repeated(document: &Document<'_>, points: &[&Item], found: &mut Vec<Found>) {
     }
 }
 
-fn spelling(document: &Document<'_>, found: &mut Vec<Found>) {
-    let mut first = None;
-    let mut lines = Vec::new();
-    for (index, line) in document.lines.iter().enumerate() {
-        if line.heading {
-            continue;
-        }
-        let wrong = tokens(line.text).into_iter().find_map(|token| {
-            let word = fold(&line.text[token.start..token.end]);
-            MISSPELLINGS.iter().find(|(wrong, _)| *wrong == word)
+fn slips(document: &Document<'_>, found: &mut Vec<Found>) {
+    let slips = spelling::find(document);
+    let list = |slips: &[Slip], ask: bool| {
+        let shown = slips.iter().take(6).map(|slip| {
+            if ask {
+                format!("\"{}\" (did you mean \"{}\"?)", slip.written, slip.meant)
+            } else {
+                format!("\"{}\" should be \"{}\"", slip.written, slip.meant)
+            }
         });
-        if let Some(wrong) = wrong {
-            first.get_or_insert(wrong);
-            lines.push(index);
+        let shown = shown.collect::<Vec<_>>().join(", ");
+        match slips.len().saturating_sub(6) {
+            0 => shown,
+            more => format!("{shown}, and {more} more"),
         }
-    }
-    if let Some((wrong, right)) = first {
+    };
+    let lines = |slips: &[Slip]| slips.iter().map(|slip| slip.line).collect::<Vec<_>>();
+    if !slips.certain.is_empty() {
         found.push(
             Found::new(
                 SPELLING,
-                format!("\"{wrong}\" is a misspelling of \"{right}\"."),
-                "Correct it, and run a spelling check over the whole CV. JobHelm only knows a few common mistakes.",
+                format!("Spelling: {}.", list(&slips.certain, false)),
+                "Correct it. Clean writing is the change with the best evidence that it helps people get hired.",
             )
-            .at(document, lines),
+            .costing(5, 3, slips.certain.len())
+            .at(document, lines(&slips.certain)),
+        );
+    }
+    if !slips.unsure.is_empty() {
+        let these = if slips.unsure.len() == 1 {
+            "this word"
+        } else {
+            "these words"
+        };
+        found.push(
+            Found::new(
+                CHECK_WORDS,
+                format!("Check {these}: {}.", list(&slips.unsure, true)),
+                "Correct it if it is a slip. If it is a name or a word of your trade, leave it as it is.",
+            )
+            .costing(2, 2, slips.unsure.len())
+            .at(document, lines(&slips.unsure)),
+        );
+    }
+    if !slips.grammar.is_empty() {
+        found.push(
+            Found::new(
+                GRAMMAR,
+                format!("Grammar: {}.", list(&slips.grammar, false)),
+                "Correct it, and read the line aloud once. Your ear often finds what your eye misses.",
+            )
+            .costing(3, 2, slips.grammar.len())
+            .at(document, lines(&slips.grammar)),
         );
     }
 }
 
+fn capitals(document: &Document<'_>, found: &mut Vec<Found>) {
+    let points: Vec<&Item> = document.items.iter().filter(|item| item.bullet).collect();
+    let small: Vec<usize> = points
+        .iter()
+        .filter(|item| {
+            let first = item.text.split_whitespace().next().unwrap_or_default();
+            first.len() > 2
+                && first.bytes().all(|byte| byte.is_ascii_lowercase())
+                && is_common(first)
+        })
+        .map(|item| item.line)
+        .collect();
+    if points.len() >= 4 && !small.is_empty() && small.len() * 3 <= points.len() {
+        found.push(
+            Found::new(
+                CAPITALS,
+                "Most of your points start with a capital letter, and a few do not.",
+                "Start each point the same way.",
+            )
+            .at(document, small),
+        );
+    }
+}
+
+/// Advice only. No good study shows that a longer or shorter CV gets more interviews.
 fn length(document: &Document<'_>, found: &mut Vec<Found>) {
     let years = document.months_of_work() / 12;
     let words = document.words;
-    if words < 80 {
-        found.push(Found::new(
-            VERY_SHORT,
-            format!("Your CV has about {words} words, which leaves a reader with questions."),
-            "Add a few points on what you have done. Study, projects, volunteering, and caring for family all count.",
-        ));
-        return;
-    }
-    if words < 150 && years >= 3 {
+    if (LITTLE_TEXT..150).contains(&words) {
         found.push(Found::new(
             SHORT,
-            format!("Your CV has about {words} words for {years} years of work, which is short."),
-            "Add two or three points to your recent jobs, with what you did and what came of it.",
+            format!("Your CV has about {words} words. That can be enough, and it leaves room for more."),
+            "If there is more to tell, add what you did and what came of it. Study, projects, volunteering, and caring for family all count.",
         ));
-        return;
     }
     // Lists of papers, talks, and grants make academic and medical CVs long, and that is normal.
     if document.has(&[Section::Publications]) {
@@ -786,21 +836,16 @@ fn length(document: &Document<'_>, found: &mut Vec<Found>) {
         _ => (1_900, 4),
     };
     let pages = document.cv.layout.pages.unwrap_or(0);
-    let fix = "Keep the last ten years in detail and shorten the rest. Cut anything that does not help with the jobs you want.";
-    let message = format!(
-        "Your CV has about {words} words. For your years of work, up to {usual_words} is usual."
-    );
-    if words * 10 > usual_words * 16 || pages > usual_pages + 2 {
-        found.push(Found::new(VERY_LONG, message, fix));
-    } else if words > usual_words {
-        found.push(Found::new(LONG, message, fix));
-    } else if pages > usual_pages {
+    if words > usual_words || pages > usual_pages {
+        let size = if words > usual_words {
+            format!("about {words} words")
+        } else {
+            format!("{pages} pages")
+        };
         found.push(Found::new(
             LONG,
-            format!(
-                "Your CV has {pages} pages. For your years of work, up to {usual_pages} is usual."
-            ),
-            fix,
+            format!("Your CV has {size}, which is more than most people with your years of work use."),
+            "Length alone does not decide. Check that the first page shows what matters most for the job, and cut what does not help.",
         ));
     }
 }

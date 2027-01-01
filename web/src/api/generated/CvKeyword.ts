@@ -18,6 +18,10 @@ importance: CvImportance,
  */
 in_cv: boolean, 
 /**
+ * How many times the job text names it.
+ */
+mentions: number, 
+/**
  * Other terms the job text accepts in its place.
  */
 alternatives: Array<string>, };

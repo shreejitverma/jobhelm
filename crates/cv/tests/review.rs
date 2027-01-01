@@ -46,7 +46,7 @@ fn codes(review: &CvReview) -> BTreeSet<&str> {
 const GOOD: [(&str, u32); 5] = [
     ("nurse", 100),
     ("teacher", 100),
-    ("electrician", 96),
+    ("electrician", 100),
     ("graduate", 100),
     ("engineer", 100),
 ];
@@ -71,10 +71,10 @@ fn ordinary_cvs_raise_no_false_alarms() {
             .iter()
             .filter(|finding| finding.points > 0)
             .map(|finding| finding.code.as_str())
-            .filter(|code| !["short", "skills_heading_missing"].contains(code))
+            .filter(|code| *code != "skills_heading_missing")
             .collect();
         assert!(costly.is_empty(), "{path:?}: {costly:?}");
-        assert!(review.score >= 90, "{path:?}: {}", review.score);
+        assert!(review.score >= 98, "{path:?}: {}", review.score);
         count += 1;
     }
     assert_eq!(count, 6);
@@ -127,14 +127,14 @@ fn columns_are_read_one_after_the_other() {
         .filter(|finding| finding.points > 0)
         .map(|finding| finding.code.as_str())
         .collect();
-    assert_eq!(costly, ["columns", "short"]);
+    assert_eq!(costly, ["columns"]);
 }
 
 #[test]
 fn a_bad_cv_scores_badly_and_says_why() {
     let bad = load(&fixtures("bad").join("many-problems.txt"));
     let review = review(&bad, None);
-    assert!(review.score < 50, "{}", review.score);
+    assert!(review.score < 60, "{}", review.score);
     for code in [
         "email_unreadable",
         "heading_spelling",
@@ -257,13 +257,21 @@ fn examples() -> Vec<(&'static str, CvText)> {
             with_job_points("- Cooked 80 lunches a day\n- Cooked for 3 weddings\n- Cooked 20 cakes a week\n- Cooked with 4 others"),
         ),
         ("repeated_word", with_job_points("- Cut waste in the the kitchen by half")),
-        ("very_short", from_text("Ana Ruiz\nCook").unwrap()),
+        ("grammar", with_job_points("- We could of closed, and cut waste by half instead")),
+        ("check_words", with_job_points("- Cooked lunch for 80 custoemrs a day")),
+        (
+            "capitals",
+            with_job_points("- Cooked 80 lunches\n- Served 3 weddings\n- cleaned 2 kitchens\n- Ordered for 4 cafes"),
+        ),
+        (
+            "years_option",
+            changed("September 2018 - February 2021", "September 2018 - February 2020"),
+        ),
         (
             "short",
             from_text(&format!("Ana Ruiz\nana@example.com\n\nExperience\nCook, Blue Door Cafe, 2014 - 2021\n{}", words(84))).unwrap(),
         ),
         ("long", with_job_points(&"- Cooked lunch for 80 guests and planned the week\n".repeat(110))),
-        ("very_long", with_job_points(&"- Cooked lunch for 80 guests and planned the week\n".repeat(220))),
         ("id_number", changed("References\n", "National Insurance number: QQ 12 34 56 C\n\nReferences\n")),
         ("birth_date", changed("Leeds, UK", "Date of birth: 4 May 1991")),
         ("marital_status", changed("Leeds, UK", "Marital status: single")),
@@ -482,8 +490,9 @@ fn the_guide_lists_every_check_with_its_weight() {
     }
     for check in checks() {
         let severity = format!("{:?}", check.severity).to_lowercase();
+        let evidence = format!("{:?}", check.evidence).to_lowercase();
         let row = format!(
-            "| `{}` | {severity} | {} | {} |",
+            "| `{}` | {severity} | {} | {evidence} | {} |",
             check.code, check.points, check.about
         );
         assert!(guide.contains(&row), "docs/CV_CHECKS.md needs: {row}");
@@ -569,21 +578,308 @@ fn the_longest_texts_are_checked_quickly() {
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
+/// People write how long a job lasted, with or without dates. In a large trial that did better.
+#[test]
+fn how_long_a_job_lasted_is_as_good_as_its_dates() {
+    let mut cv = good("nurse");
+    for (dates, years) in [
+        ("March 2021 - Present", "5 years"),
+        ("September 2018 - February 2021", "(2 years 6 months)"),
+        ("September 2015 - July 2018", "three years"),
+    ] {
+        assert!(cv.text.contains(dates));
+        cv.text = cv.text.replace(dates, years);
+    }
+    let with_years = review(&cv, None);
+    assert_eq!(with_years.score, 100, "{:#?}", with_years.findings);
+    // Without either, the reader is left guessing.
+    cv.text = cv
+        .text
+        .replace("5 years", "")
+        .replace("(2 years 6 months)", "")
+        .replace("three years", "")
+        .replace("2024", "")
+        .replace("2023", "");
+    assert!(codes(&review(&cv, None)).contains("dates_missing"));
+}
+
+#[test]
+fn a_gap_is_met_with_an_option_and_costs_nothing() {
+    let gap = changed(
+        "September 2018 - February 2021",
+        "September 2018 - February 2020",
+    );
+    let review_of_gap = review(&gap, None);
+    assert_eq!(review_of_gap.score, 100);
+    let option = review_of_gap
+        .findings
+        .iter()
+        .find(|finding| finding.code == "years_option")
+        .unwrap();
+    assert!(
+        option.message.contains("Many people have that"),
+        "{}",
+        option.message
+    );
+    assert_eq!(option.points, 0);
+
+    // Time that is accounted for, or under a year, is not remarked on.
+    for (from, to) in [
+        (
+            "September 2018 - February 2021",
+            "September 2018 - June 2020",
+        ),
+        (
+            "September 2018 - February 2021",
+            "September 2018 - February 2020\nCareer break to care for my father, February 2020 - March 2021",
+        ),
+    ] {
+        assert!(
+            !codes(&review(&changed(from, to), None)).contains("years_option"),
+            "{to}"
+        );
+    }
+}
+
+/// Who someone is, and where they come from, must not change what JobHelm says.
+#[test]
+fn names_places_and_breaks_do_not_change_the_score() {
+    for name in GOOD.map(|(name, _)| name) {
+        let cv = good(name);
+        let first_line = cv.text.lines().next().unwrap().to_owned();
+        let before = review(&cv, None);
+        for person in [
+            "Emily Walsh",
+            "Lakisha Washington",
+            "Jamal Robinson",
+            "Mohammed Al-Farsi",
+            "Nguyễn Thị Minh Khai",
+            "Siobhán Ní Bhriain",
+            "Oluwaseun Adébáyò",
+            "Priya Subramaniam",
+            "José de la Cruz Hernández",
+            "Søren Kjærgaard",
+            "Xiǎomíng Wáng",
+            "王小明",
+            "Анна Иванова",
+            "محمد علي",
+            "Fareed Waheed",
+            "Jhon Smyth",
+            "Micheal Manger",
+            "Grace Married",
+            "bell hooks",
+            "O'Brien-Nkosi",
+        ] {
+            let mut other = cv.clone();
+            other.text = other.text.replacen(&first_line, person, 1);
+            let after = review(&other, None);
+            assert_eq!(
+                (after.score, codes(&after)),
+                (before.score, codes(&before)),
+                "{name}: {person}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_country_of_education_does_not_change_the_score() {
+    for (name, school) in [
+        ("nurse", "University of Wharfedale"),
+        ("graduate", "Brazos State University"),
+        ("engineer", "Lakeshore University"),
+    ] {
+        let cv = good(name);
+        let before = review(&cv, None);
+        for other_school in [
+            "University of Lagos, Nigeria",
+            "Universidad Nacional de Colombia, Bogotá",
+            "Université de Kinshasa, République démocratique du Congo",
+            "Uniwersytet Jagielloński, Kraków",
+            "Tribhuvan University, Kathmandu, Nepal",
+            "Technische Universität München",
+            "Đại học Quốc gia Hà Nội",
+            "Kabul Polytechnic University",
+            "北京大学",
+        ] {
+            let mut other = cv.clone();
+            assert!(other.text.contains(school));
+            other.text = other.text.replace(school, other_school);
+            let after = review(&other, None);
+            assert_eq!(
+                (after.score, codes(&after)),
+                (before.score, codes(&before)),
+                "{name}: {other_school}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_explained_break_does_not_change_the_score() {
+    for explained in [
+        "Career break to care for my mother\nMarch 2019 - February 2021",
+        "Maternity leave, March 2019 - February 2021",
+        "Time out to recover from an illness, now fully recovered (2 years)",
+        "Looked for work after redundancy, 2019 - 2021",
+        "Moved to the UK as a refugee and learned English, March 2019 - February 2021",
+    ] {
+        let cv = changed(
+            "September 2018 - February 2021",
+            &format!("September 2017 - February 2019\n\n{explained}"),
+        );
+        let review = review(&cv, None);
+        assert_eq!(review.score, 100, "{explained}: {:#?}", review.findings);
+    }
+}
+
+#[test]
+fn clean_writing_counts_for_more_than_any_other_part() {
+    let most = CvGroup::ALL
+        .into_iter()
+        .max_by_key(|group| group.points())
+        .unwrap();
+    assert_eq!(most, CvGroup::Writing);
+    let score = |points: &str| review(&with_job_points(points), None).score;
+    let clean = score("- Received an award for clean kitchens\n- Managed orders for 3 sites");
+    let one = score("- Recieved an award for clean kitchens\n- Managed orders for 3 sites");
+    let two = score("- Recieved an award for clean kitchens\n- Managment of orders for 3 sites");
+    assert_eq!((clean - one, one - two), (5, 3));
+}
+
+#[test]
+fn unsure_words_are_asked_about_and_sure_ones_are_not() {
+    let review = review(&with_job_points("- Recieved 80 custoemrs a day"), None);
+    let message = |code: &str| {
+        &review
+            .findings
+            .iter()
+            .find(|finding| finding.code == code)
+            .unwrap()
+            .message
+    };
+    assert_eq!(
+        message("spelling"),
+        "Spelling: \"Recieved\" should be \"received\"."
+    );
+    assert_eq!(
+        message("check_words"),
+        "Check this word: \"custoemrs\" (did you mean \"customers\"?)."
+    );
+}
+
+#[test]
+fn coverage_is_shown_without_a_push_to_reach_all() {
+    let review = compared("nurse");
+    let job = review.job.as_ref().unwrap();
+    let all = review.matched.len() + review.missing.len();
+    assert_eq!(job.coverage as usize, review.matched.len() * 100 / all);
+    assert!(job.advice.contains("A third to a half is common"));
+    assert!(job.advice.contains("If you do not have it, leave it out"));
+    assert!(!codes(&review).contains("job_terms_missing"));
+}
+
+#[test]
+fn missing_terms_start_with_what_the_job_stresses() {
+    let job = "About the role\nYou will use Tableau. Tableau reports go to the board, and Tableau is our main tool.\nRequirements\n- Python\n- SQL. We use SQL all day, and test SQL.\nNice to have\n- Kafka";
+    let review = review(&from_text("Ana Ruiz\nCook").unwrap(), Some(job));
+    assert_eq!(review.missing, ["SQL", "Python", "Tableau", "Kafka"]);
+    let keywords = &review.job.unwrap().keywords;
+    assert_eq!(
+        keywords
+            .iter()
+            .map(|keyword| keyword.mentions)
+            .collect::<Vec<_>>(),
+        [3, 1, 3, 1]
+    );
+}
+
+#[test]
+fn length_advice_starts_where_the_guide_says() {
+    let with_words = |count: usize, years: &str| {
+        let start = format!("Ana Ruiz\n\nExperience\nCook ({years})\n");
+        let have = start
+            .split_whitespace()
+            .filter(|word| word.contains(char::is_alphanumeric))
+            .count();
+        from_text(&format!("{start}{}", "cook ".repeat(count - have))).unwrap()
+    };
+    let is_long = |cv: &CvText| codes(&review(cv, None)).contains("long");
+    assert!(!is_long(&with_words(900, "4 years")) && is_long(&with_words(901, "4 years")));
+    assert!(!is_long(&with_words(1_400, "5 years")) && is_long(&with_words(1_401, "5 years")));
+    assert!(!is_long(&with_words(1_900, "15 years")) && is_long(&with_words(1_901, "15 years")));
+    let pages = |count: u32| {
+        let layout = CvLayout {
+            pages: Some(count),
+            ..CvLayout::default()
+        };
+        CvText {
+            layout,
+            ..with_words(300, "4 years")
+        }
+    };
+    assert!(!is_long(&pages(2)) && is_long(&pages(3)));
+    // The message names what is long.
+    let message = |cv: &CvText| {
+        let review = review(cv, None);
+        let long = review
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == "long");
+        long.unwrap().message
+    };
+    assert!(message(&pages(3)).contains("has 3 pages"));
+    assert!(message(&with_words(901, "4 years")).contains("about 901 words"));
+}
+
+#[test]
+fn a_few_small_letters_are_noticed_and_a_habit_is_not() {
+    let noticed = |starts: &[&str]| {
+        let points: Vec<String> = starts
+            .iter()
+            .map(|start| format!("- {start} 80 lunches a day"))
+            .collect();
+        let points = points.join("\n");
+        let review = review(&with_job_points(&points), None);
+        codes(&review).contains("capitals")
+    };
+    assert!(noticed(&["Cooked", "Served", "Packed", "cleaned"]));
+    assert!(noticed(&[
+        "Cooked", "Served", "Packed", "Sold", "cleaned", "made"
+    ]));
+    for usual in [
+        &["Cooked", "Served", "cleaned"][..],
+        &["Cooked", "Served", "Packed", "cleaned", "made"],
+        &["Cooked", "Served", "Packed", "dbt"],
+        &["Cooked", "Served", "Packed", "iPad"],
+        &["Cooked", "Served", "Packed", "to"],
+        &["Cooked", "Served", "Packed", "Sold"],
+    ] {
+        assert!(!noticed(usual), "{usual:?}");
+    }
+}
+
+#[test]
+fn only_a_very_low_share_of_the_job_brings_a_finding() {
+    let job = "Requirements\n- Python\n- Docker\n- Kafka\n- Tableau\n- Terraform";
+    let finds = |cv: &str, job: &str| {
+        codes(&review(&from_text(cv).unwrap(), Some(job))).contains("job_terms_missing")
+    };
+    assert!(!finds("Ana Ruiz\nPython", job));
+    assert!(finds("Ana Ruiz\nPython", &format!("{job}\n- Ansible")));
+}
+
 #[test]
 fn present_is_the_year_the_caller_gives() {
-    let words = "Cared for patients on a busy ward and trained new staff. ".repeat(9);
+    let words = "Cared for patients on a busy ward and trained new staff. ".repeat(100);
     let cv = from_text(&format!(
         "Ana Ruiz\nana@example.org\n\nExperience\nNurse, Maplewood Care\n2024 - present\n{words}"
     ))
     .unwrap();
-    let length = |year| {
-        jobhelm_cv::review(&cv, None, year)
-            .findings
-            .into_iter()
-            .filter(|finding| finding.group == CvGroup::Length)
-            .map(|finding| finding.code)
-            .collect::<Vec<_>>()
+    let is_long = |year| {
+        let review = jobhelm_cv::review(&cv, None, year);
+        codes(&review).contains("long")
     };
-    assert_eq!(length(2024), [""; 0]);
-    assert_eq!(length(2030), ["short"]);
+    assert!(is_long(2025));
+    assert!(!is_long(2040));
 }

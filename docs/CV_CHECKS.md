@@ -16,109 +16,174 @@ Every finding shows the points it cost, so 100 less all of them is the score.
 
 | Group | Points |
 |---|---|
+| Your writing is clear and correct | 35 |
 | An employer can contact you | 15 |
 | Software can read the file | 20 |
-| Sections are easy to find | 20 |
-| Dates are clear | 15 |
-| Your points show what you did | 15 |
-| The length suits your experience | 10 |
+| Sections are easy to find | 15 |
+| Dates are clear | 10 |
 | Private details are left out | 5 |
 
-The weights are a judgment, not a measurement: first being able to reach the person and read the file, then finding each part, then how it is written.
+Writing counts for the most, because it has the best evidence.
+The exact weights are a judgment, not a measurement.
 Findings marked `info` cost nothing.
+
+## What the evidence says
+
+Each check below is marked with what supports it.
+
+**Strong** means that a large randomised trial supports the advice.
+
+- *Clean writing.* In a trial with nearly half a million people on an online job market, those offered writing help, mostly corrections of spelling and grammar, were 8% more likely to be hired (95% interval: 3% to 13%).
+  See [van Inwegen, Munyikwa, and Horton, "Algorithmic Writing Assistance on Jobseekers' Resumes Increases Hires"](https://www.nber.org/papers/w30886), also [free to read](https://arxiv.org/abs/2301.08083).
+  The people were new to that market, and the help mattered most to those with the most mistakes.
+  The trial tested the help as a whole, so it does not show what each single check is worth.
+- *Years in place of dates.* In a trial with 9,022 applications in the UK, CVs that said how many years each job lasted got about 15% more replies than CVs with dates that showed a gap, explained or not, and about 8% more than CVs with dates and no gap.
+  See [Kristal, Nicks, Gloor, and Hauser, "Reducing discrimination against job seekers with and without employment gaps"](https://gap.hks.harvard.edu/reducing-discrimination-against-job-seekers-and-without-employment-gaps).
+  The trial used one invented applicant in one country, so JobHelm offers this as an option and never asks for it.
+
+**Weak** means only an association in one company's data, which may have another cause.
+
+- *Length.* Huntr found no clear link between the length of a CV and interviews: the direction changed from one quarter to the next.
+- *Share of the job's keywords.* Huntr's users showed a third of them on average, and got the most interviews at 40 to 59% (6.3%, against 5.8% overall).
+  A higher share did not do better.
+- *Kinds of error.* In the writing trial's data, people with more errors in capital letters were hired less often.
+  This part was not randomised.
+
+See [Huntr, "Job search trends, Q2 2026"](https://huntr.co/research/job-search-trends-q2-2026), which counts interviews that its own users reported.
+
+**Judgment** means common advice and our own reasoning.
+We know of no good trial for these checks.
+
+### Your writing is clear and correct
+
+| Check | Severity | Most points | Evidence | Reports |
+|---|---|---|---|---|
+| `too_little_text` | high | 35 | judgment | Fewer than 50 words, so there is almost nothing to read. |
+| `spelling` | high | 14 | strong | A word is certainly misspelled: 5 points for the first, and 3 for each more. |
+| `grammar` | medium | 8 | strong | A small grammar slip, such as 'could of' or 'a apprentice': 3 points for the first, and 2 for each more. |
+| `check_words` | medium | 6 | strong | A word is one slip away from an everyday word, and could also be a name or a term: 2 points each. |
+| `capitals` | low | 2 | weak | Most points start with a capital letter, and a few do not. |
+| `repeated_word` | low | 2 | strong | The same small word appears twice in a row. |
+| `few_results` | medium | 6 | judgment | At least 4 points about work, and fewer than 1 in 4 shows a number or a result. |
+| `long_paragraphs` | medium | 3 | judgment | A paragraph has more than 90 words. |
+| `weak_openings` | low | 3 | judgment | Two or more points open with words such as 'responsible for'. |
+| `long_points` | low | 1 | judgment | A bullet point has more than 50 words. |
+| `repeated_openings` | low | 1 | judgment | Four or more points, and a third of them all, start with the same word. |
+| `short` | info | 0 | weak | Fewer than 150 words. |
+| `long` | info | 0 | weak | Longer than usual for the years of work. |
+| `job_terms_missing` | info | 0 | weak | The CV shows fewer than 1 in 5 of the things the job text asks for. |
+| `job_text_unclear` | info | 0 | judgment | No skills or qualifications were found in the job text. |
 
 ### An employer can contact you
 
-| Check | Severity | Points | Reports |
-|---|---|---|---|
-| `email_missing` | high | 10 | No email address in the text. |
-| `email_unreadable` | high | 10 | An email address is there, but broken by spaces or written in words. |
-| `phone_missing` | medium | 5 | No phone number in the text. |
-| `contact_in_header` | medium | 5 | The email address or phone number is only in the page header or footer. |
+| Check | Severity | Most points | Evidence | Reports |
+|---|---|---|---|---|
+| `email_missing` | high | 10 | judgment | No email address in the text. |
+| `email_unreadable` | high | 10 | judgment | An email address is there, but broken by spaces or written in words. |
+| `phone_missing` | medium | 5 | judgment | No phone number in the text. |
+| `contact_in_header` | medium | 5 | judgment | The email address or phone number is only in the page header or footer. |
 
 ### Software can read the file
 
-| Check | Severity | Points | Reports |
-|---|---|---|---|
-| `picture_of_text` | high | 15 | A page is mostly a picture, with almost no text. |
-| `unreadable_characters` | high | 12 | More than 1 in 200 characters cannot be read. |
-| `columns` | medium | 6 | Text stands side by side in columns. |
-| `text_boxes` | medium | 6 | Text is inside text boxes. |
-| `tables` | medium | 5 | At least 15 percent of the text is inside tables. |
-| `spaced_letters` | medium | 5 | A heading has a space between every letter. |
-| `file_format` | info | 0 | The file is plain text or Markdown. |
+| Check | Severity | Most points | Evidence | Reports |
+|---|---|---|---|---|
+| `picture_of_text` | high | 15 | judgment | A page is mostly a picture, with almost no text. |
+| `unreadable_characters` | high | 12 | judgment | More than 1 in 200 characters cannot be read. |
+| `columns` | medium | 6 | judgment | Text stands side by side in columns. |
+| `text_boxes` | medium | 6 | judgment | Text is inside text boxes. |
+| `tables` | medium | 5 | judgment | At least 15 percent of the text is inside tables. |
+| `spaced_letters` | medium | 5 | judgment | A heading has a space between every letter. |
+| `file_format` | info | 0 | judgment | The file is plain text or Markdown. |
 
 ### Sections are easy to find
 
-| Check | Severity | Points | Reports |
-|---|---|---|---|
-| `headings_missing` | high | 20 | No section heading that software would recognise. |
-| `experience_heading_missing` | high | 10 | There are dated entries, but no heading for experience, volunteering, projects, or education. |
-| `education_heading_missing` | low | 3 | No heading for education, qualifications, or training. |
-| `skills_heading_missing` | low | 3 | No heading for skills, in a CV without publications. |
-| `heading_spelling` | medium | 4 | A section heading seems to be misspelled. |
-| `language_not_checked` | info | 0 | The CV is not in English, so headings and wording were not checked. |
+| Check | Severity | Most points | Evidence | Reports |
+|---|---|---|---|---|
+| `headings_missing` | high | 15 | judgment | No section heading that software would recognise. |
+| `experience_heading_missing` | high | 8 | judgment | There are dated entries, but no heading for experience, volunteering, projects, or education. |
+| `heading_spelling` | medium | 4 | strong | A section heading seems to be misspelled. |
+| `education_heading_missing` | low | 2 | judgment | No heading for education, qualifications, or training. |
+| `skills_heading_missing` | low | 2 | judgment | No heading for skills, in a CV without publications. |
+| `language_not_checked` | info | 0 | judgment | The CV is not in English, so headings and wording were not checked. |
 
 ### Dates are clear
 
-| Check | Severity | Points | Reports |
-|---|---|---|---|
-| `dates_missing` | high | 10 | No year in the experience section, or none in the whole CV. |
-| `date_unclear` | medium | 5 | A date such as 03/04/2021, which means different days in different countries. |
-| `dates_backwards` | medium | 5 | An end date is before its start date. |
-| `dates_mixed` | low | 4 | Some date ranges name the month, and others use numbers. |
-| `date_short_year` | low | 3 | A year has only two digits. |
-
-### Your points show what you did
-
-| Check | Severity | Points | Reports |
-|---|---|---|---|
-| `too_little_text` | high | 15 | Fewer than 50 words, so the writing cannot be judged. |
-| `few_results` | medium | 5 | At least 4 points about work, and fewer than 1 in 4 shows a number or a result. |
-| `long_paragraphs` | medium | 4 | A paragraph has more than 90 words. |
-| `weak_openings` | low | 4 | Two or more points open with words such as 'responsible for'. |
-| `spelling` | medium | 3 | A common word is misspelled. |
-| `long_points` | low | 2 | A bullet point has more than 50 words. |
-| `repeated_openings` | low | 2 | Four or more points, and a third of them all, start with the same word. |
-| `repeated_word` | low | 1 | The same small word appears twice in a row. |
-| `job_terms_missing` | info | 0 | The job text asks for things the CV does not mention. |
-| `job_text_unclear` | info | 0 | No skills or qualifications were found in the job text. |
-
-### The length suits your experience
-
-| Check | Severity | Points | Reports |
-|---|---|---|---|
-| `very_short` | medium | 10 | Fewer than 80 words. |
-| `short` | low | 4 | Fewer than 150 words, with 3 or more years of work. |
-| `very_long` | medium | 8 | Far longer than usual for the years of work. |
-| `long` | low | 4 | Longer than usual for the years of work. |
+| Check | Severity | Most points | Evidence | Reports |
+|---|---|---|---|---|
+| `dates_missing` | high | 8 | judgment | No job says when it was or how long it lasted, or the whole CV has neither. |
+| `date_unclear` | medium | 4 | judgment | A date such as 03/04/2021, which means different days in different countries. |
+| `dates_backwards` | medium | 4 | judgment | An end date is before its start date. |
+| `dates_mixed` | low | 2 | judgment | Some date ranges name the month, and others use numbers. |
+| `date_short_year` | low | 2 | judgment | A year has only two digits. |
+| `years_option` | info | 0 | strong | A year or more lies between two jobs, so writing how long each job lasted is offered as an option. |
 
 ### Private details are left out
 
-| Check | Severity | Points | Reports |
+| Check | Severity | Most points | Evidence | Reports |
+|---|---|---|---|---|
+| `id_number` | high | 5 | judgment | A national identity, tax, social security, or passport number. |
+| `birth_date` | medium | 3 | judgment | A date of birth or an age. |
+| `marital_status` | medium | 2 | judgment | Marital status. |
+| `personal_traits` | medium | 2 | judgment | Gender, religion, ethnicity, height, or weight. |
+| `photo` | low | 2 | judgment | A picture near the top that could be a photo of the person. |
+
+## Spelling and grammar
+
+A false alarm is worse than a miss, so JobHelm is careful about what it questions.
+
+- A word is called misspelled only when it is on a short list of misspellings that are never right.
+- Any other unknown word is only asked about, as "check this word", and only when it is one slip away from an everyday word.
+  Words with capitals, words in lists of skills, parts of links, words used three times or more, and lines in another language are left alone.
+- American, British, Canadian, and Australian spellings are all right, even mixed.
+- Grammar is a short list of slips that are never right, such as "could of" and "a apprentice".
+
+Measured on 2027-01-01, on text kept apart while the rules were written (one rule, about lines in another language, and one word were added after seeing it):
+
+| Text | Words | False alarms | Real slips found |
 |---|---|---|---|
-| `id_number` | high | 5 | A national identity, tax, social security, or passport number. |
-| `birth_date` | medium | 3 | A date of birth or an age. |
-| `marital_status` | medium | 2 | Marital status. |
-| `personal_traits` | medium | 2 | Gender, religion, ethnicity, height, or weight. |
-| `photo` | low | 2 | A picture near the top that could be a photo of the person. |
+| Work tasks from O*NET, about 900 jobs (American) | 126,986 | 2 | 0 |
+| Job profiles from the UK's National Careers Service | 35,009 | 0 | 4 |
+| Job adverts in English, some with parts in French or Dutch | 245,904 | about 14: 9 foreign words and 5 company names | 2 or 3 |
+
+For a CV of 500 words, that is a false alarm in fewer than 1 in 100 CVs on the first two kinds of text, and in about 1 in 30 on the adverts.
+The 11 good sample CVs have none.
+With one random slip put into each of 9,116 lines, in a word of six letters or more, it found 88%, and named the right word for 97% of those.
+Products written without their capital can be questioned, though the common ones are known.
+It does not question words of five letters or fewer, a right word in the wrong place ("form" for "from"), or most grammar.
+
+The word list has 224,000 words and adds 345 KB to the program.
+It comes from the English Speller Database by Kevin Atkinson, under the license in `crates/cv/data/COPYRIGHT-ESDB.txt`, which must be shipped with the program.
+`crates/cv/data/make_words.py` makes it again.
+
+## Dates and gaps
+
+A job may have dates, or how long it lasted, such as "2 years".
+JobHelm treats both as complete.
+When a year or more lies between two jobs, it mentions the second way as an option, and takes no points.
+Study, volunteering, and a break that is written down all fill the time.
 
 ## With a job text
 
 A job text never changes the score.
-JobHelm lists the skills, tools, and qualifications the text names, as required, preferred, or only mentioned, and shows which ones the CV has.
+JobHelm lists the skills, tools, and qualifications the text names, and shows which ones the CV has and how large a share that is.
+What the text stresses most comes first: requirements before the rest, and what is named often before what is named once.
 It knows a few hundred terms from many professions with their usual short forms (`crates/cv/src/terms.txt`), and picks up others after phrases such as "experience with".
 Plurals, hyphens, and accents do not matter, and one of several choices ("Java or C#") is enough.
 Lines about pay and benefits are left out.
 
-The advice is always the same: if you have it, show it, and if you do not, leave it out.
+The goal is not 100%.
+A third to a half is common, and the advice is always the same: if you have it, show it, and if you do not, leave it out.
+
+## Fairness
+
+Tests change the name, the country of education, and add an explained career break, and check that the score and the findings stay the same.
 
 ## Limits
 
 - Headings and wording are checked in English only.
   A CV in another language still gets the other checks, and the review says so.
 - "Present" counts as the end of the current year.
-  It only affects how long a CV may be.
+  It only affects when a CV is called long.
 - Columns are judged from where words stand on the page, so an unusual layout can be missed.
 - A picture near the top is reported by its size and shape. JobHelm does not look at what it shows.
-- Gaps between jobs are not reported.
+- The time since the last job ended is not looked at.

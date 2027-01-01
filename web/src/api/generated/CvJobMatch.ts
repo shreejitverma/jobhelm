@@ -6,10 +6,14 @@ import type { CvKeyword } from "./CvKeyword";
  */
 export type CvJobMatch = { 
 /**
- * What the job text asks for, strongest first. A term is left out when the CV has one of
+ * What the job text asks for, what it stresses most first. A term is left out when the CV has one of
  * its alternatives instead.
  */
 keywords: Array<CvKeyword>, 
+/**
+ * How much of it the CV shows, in percent. Around half is usual; see `advice`.
+ */
+coverage: number, 
 /**
  * What to do with the list, in plain words.
  */

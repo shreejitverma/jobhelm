@@ -9,6 +9,9 @@ use std::collections::{HashMap, HashSet};
 /// Longest job text read; the rest is not looked at. Postings are far shorter.
 const MAX_JOB_BYTES: usize = 200_000;
 const MAX_TERMS: usize = 60;
+/// Below this share of the terms, in percent, a finding points to the lists. The usual share is
+/// about a third, so most people should not see it.
+const LOW_COVERAGE: u32 = 20;
 
 /// What the lines under a heading of a job text are about.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -304,6 +307,8 @@ struct Wanted {
     /// The name in the shared list, when it is there.
     known: Option<&'static str>,
     importance: CvImportance,
+    /// How often the job text names it.
+    mentions: u32,
     /// Terms with the same number are alternatives: "Java or C#".
     choice: Option<usize>,
 }
@@ -347,6 +352,7 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
             term: term.term.clone(),
             importance: term.importance,
             in_cv: has(term),
+            mentions: term.mentions,
             alternatives: wanted
                 .iter()
                 .filter(|other| {
@@ -361,34 +367,48 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
         })
         .map(|(keyword, _)| keyword)
         .collect();
-    keywords.sort_by_key(|keyword| keyword.importance);
-
-    let asked: Vec<&str> = keywords
+    keywords.sort_by_key(|keyword| (std::cmp::Reverse(stress(keyword)), keyword.importance));
+    let missing: Vec<&str> = keywords
         .iter()
-        .filter(|keyword| !keyword.in_cv && keyword.importance == CvImportance::Required)
+        .filter(|keyword| !keyword.in_cv)
         .map(|keyword| keyword.term.as_str())
         .collect();
-    let advice = if keywords.iter().all(|keyword| keyword.in_cv) {
-        "Your CV mentions everything JobHelm picked out of the job text. Check that each one is easy to see."
+    let (all, shown) = (keywords.len(), keywords.len() - missing.len());
+    let coverage = u32::try_from(shown * 100 / all.max(1)).unwrap_or(100);
+    let next = if missing.is_empty() {
+        "Check that each one is easy to see."
     } else {
-        "For each missing term: if you have it, show it, in the job text's own words. If you do not have it, leave it out. Many people get interviews without meeting every point."
-    }
-    .to_owned();
-    let found = (!asked.is_empty()).then(|| {
-        let more = asked.len().saturating_sub(6);
-        let list = asked.iter().take(6).copied().collect::<Vec<_>>().join(", ");
-        let rest = if more > 0 {
-            format!(", and {more} more")
-        } else {
-            String::new()
-        };
+        "The missing ones start with what the job stresses most. If you have it, show it, in the job text's own words. If you do not have it, leave it out."
+    };
+    let advice = format!(
+        "Your CV shows {shown} of the {all} things JobHelm picked out of the job text. A third to a half is common, and in one large sample a higher share did not bring more interviews. {next}"
+    );
+    let found = (coverage < LOW_COVERAGE && !missing.is_empty()).then(|| {
+        let list = missing.iter().take(5).copied().collect::<Vec<_>>().join(", ");
         Found::new(
             JOB_TERMS_MISSING,
-            format!("The job asks for these, and your CV does not mention them: {list}{rest}."),
-            "If you have it, show it, with where you used it. Never add something you do not have.",
+            format!("The job text stresses some things your CV does not mention. First among them: {list}."),
+            "If you have it, show it, with where you used it. Never add something you do not have. Nobody needs all of it: a third to a half is common.",
         )
     });
-    (CvJobMatch { keywords, advice }, found)
+    (
+        CvJobMatch {
+            keywords,
+            coverage,
+            advice,
+        },
+        found,
+    )
+}
+
+/// How much the job text stresses a term: where it is asked for, and how often.
+fn stress(keyword: &CvKeyword) -> u32 {
+    let asked = match keyword.importance {
+        CvImportance::Required => 4,
+        CvImportance::Mentioned => 2,
+        CvImportance::Preferred => 1,
+    };
+    asked + keyword.mentions.saturating_sub(1).min(4)
 }
 
 /// The terms a job text asks for, strongest first wins when one appears twice.
@@ -432,7 +452,10 @@ fn wanted(job: &str) -> Vec<Wanted> {
             for ((term, known, _, _), choice) in terms.into_iter().zip(groups) {
                 let id = known.map_or_else(|| key(&term), |name| format!("={name}"));
                 match index.get(&id) {
-                    Some(&at) => out[at].importance = out[at].importance.min(importance),
+                    Some(&at) => {
+                        out[at].importance = out[at].importance.min(importance);
+                        out[at].mentions = out[at].mentions.saturating_add(1);
+                    }
                     None if out.len() < MAX_TERMS => {
                         index.insert(id, out.len());
                         out.push(Wanted {
@@ -440,6 +463,7 @@ fn wanted(job: &str) -> Vec<Wanted> {
                             term,
                             known,
                             importance,
+                            mentions: 1,
                             choice,
                         });
                     }
@@ -747,7 +771,8 @@ mod tests {
     fn advice_never_says_to_add_what_is_not_true() {
         let (comparison, found) =
             compare(&from_text("Cook").unwrap(), "You must have a CSCS card.");
-        assert!(comparison.advice.contains("if you have it, show it"));
+        assert!(comparison.advice.contains("If you have it, show it"));
+        assert!(comparison.advice.contains("A third to a half is common"));
         assert!(
             found
                 .unwrap()
