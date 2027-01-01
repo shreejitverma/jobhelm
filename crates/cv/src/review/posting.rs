@@ -1039,4 +1039,32 @@ mod tests {
             ["Excel", "Figma"]
         );
     }
+
+    #[test]
+    fn small_differences_in_wording_matter() {
+        for (job, found) in [
+            // Teams in the duties, and a skill in the requirements.
+            ("Duties\n- Partner with payroll and bookkeeping\n", vec![]),
+            (
+                "Requirements\n- Partner with teams that use Python\n",
+                vec!["Python"],
+            ),
+            // One broad word on a line of its own.
+            ("Requirements\nMentoring\n", vec!["Mentoring"]),
+            (
+                "Requirements\n- Degree in engineering, electrical or other\n",
+                vec!["engineering"],
+            ),
+            (
+                "Requirements\n- Degree: supply chain management\n",
+                vec!["supply chain management"],
+            ),
+            (
+                "Requirements\n- Experience with kiln maintenance the way we like it\n",
+                vec!["kiln maintenance"],
+            ),
+        ] {
+            assert_eq!(terms(job), found, "{job}");
+        }
+    }
 }

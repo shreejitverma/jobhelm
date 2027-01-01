@@ -228,4 +228,12 @@ mod tests {
         assert_eq!(near("zzzzzz"), None);
         assert_eq!(near(""), None);
     }
+
+    #[test]
+    fn english_words_are_known_in_any_case() {
+        assert!(
+            is_english_word("Led") && is_english_word("Spearheaded") && is_english_word("KITCHEN")
+        );
+        assert!(!is_english_word("Zappos") && !is_english_word("Kitchin"));
+    }
 }

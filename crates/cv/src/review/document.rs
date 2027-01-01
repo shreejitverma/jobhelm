@@ -972,6 +972,10 @@ mod tests {
             ("Laboratory Skills", Section::Skills),
             ("Professional Training", Section::Certifications),
             ("Further Education", Section::Education),
+            ("Software Projects", Section::Projects),
+            ("Selected Research Publications", Section::Publications),
+            ("Student Volunteering", Section::Volunteering),
+            ("Other Relevant Work Experience", Section::Experience),
         ] {
             assert_eq!(kind_of(line), Some(kind), "{line}");
         }
@@ -998,6 +1002,13 @@ mod tests {
             "Educational",
             "Experienced",
             "Center for Research Publications",
+            "Acme Experience",
+            "Acme Skills",
+            "Acme Projects",
+            "Acme Publications",
+            "Acme Volunteering",
+            "Technical skills in my work",
+            "Recent and Other Relevant Work Experience",
             "Five years of work in hotels and restaurants",
             "Experience 2019",
             "Head Chef",
@@ -1185,5 +1196,48 @@ mod tests {
         ] {
             assert!(is_english(text), "{}", english_share(text));
         }
+    }
+
+    #[test]
+    fn a_bullet_is_a_heading_only_when_it_stands_out() {
+        for (line, after_blank, is_heading) in [
+            ("- EXPERIENCE", false, true),
+            ("- EXPERIENCE", true, true),
+            ("- Experience", true, true),
+            ("- Experience", false, false),
+            ("- experience", true, false),
+            ("- SKILLS: PYTHON", true, false),
+            ("- 123", true, false),
+        ] {
+            assert_eq!(
+                heading(line, after_blank).is_some(),
+                is_heading,
+                "{line} {after_blank}"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_skills_after_an_empty_line_still_leave_the_jobs_open() {
+        let cv = crate::from_text("Ana Ruiz\nExperience\nCook\n\nTools: knives\nBaker").unwrap();
+        let document = Document::new(&cv, 2026);
+        assert_eq!(document.section_of(5), Section::Experience);
+    }
+
+    #[test]
+    fn a_few_words_are_not_enough_to_judge_a_language() {
+        // Nine unknown longer words could be anything, and ten could not.
+        assert!(is_english(&"zzzzz ".repeat(9)));
+        assert!(!is_english(&"zzzzz ".repeat(10)));
+        assert!(is_english(&format!(
+            "{}{}",
+            "zzzzz ".repeat(10),
+            "kitchen ".repeat(10)
+        )));
+        assert!(!is_english(&format!(
+            "{}{}",
+            "zzzzz ".repeat(11),
+            "kitchen ".repeat(10)
+        )));
     }
 }

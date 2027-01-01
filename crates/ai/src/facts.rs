@@ -496,6 +496,10 @@ impl Word<'_> {
 
     /// True for a word with a capital that its place in the sentence does not explain.
     fn is_name(&self, text: &str) -> bool {
+        // A currency belongs to the amount before it.
+        if ["usd", "gbp", "eur"].contains(&self.folded.as_str()) {
+            return false;
+        }
         let mut letters = self.text.chars();
         let Some(first) = letters.next() else {
             return false;
@@ -816,5 +820,70 @@ mod tests {
                 "{source} to {text}"
             );
         }
+    }
+
+    #[test]
+    fn placeholders_are_blanked_to_the_character() {
+        for (text, shown) in [
+            ("a [b] c", "a     c"),
+            ("[b]c", "   c"),
+            ("[\u{e9}]c", "    c"),
+            ("a [b", "a [b"),
+            ("[a [b] c", "       c"),
+            ("[a\n] b", "[a\n] b"),
+        ] {
+            assert_eq!(without_placeholders(text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn money_keeps_its_currency() {
+        for (source, text, claim) in [
+            ("\u{20ac}500", "\u{a5}500", "500"),
+            ("\u{20ac}500", "$500", "500"),
+            ("500 items", "\u{20ac}500", "500"),
+            ("500 items", "\u{20b9}500", "500"),
+            ("500 items", "500 pounds", "500"),
+            ("500 items", "500 dollars", "500"),
+            ("500 items", "500 euros", "500"),
+            ("2 lakh", "2 crore", "2 crore"),
+            ("1 item", "1.0001 items", "1.0001"),
+        ] {
+            assert_eq!(claims(text, source), [claim], "{source} to {text}");
+        }
+        for (source, text) in [
+            ("500 pounds", "\u{a3}500"),
+            ("$500", "500 USD"),
+            ("500 euros", "\u{20ac}500"),
+            ("\u{20b9}500", "\u{20b9}500"),
+            ("200,000 items", "2 lakh items"),
+            ("20,000,000 items", "2 crore items"),
+        ] {
+            assert_eq!(
+                claims(text, source),
+                Vec::<String>::new(),
+                "{source} to {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_is_the_run_of_its_capitals() {
+        // A single known word is no new name, and neighbours with a mark between them are two.
+        assert_eq!(
+            claims("I met Leeds, Savoy and Ritz", "Leeds"),
+            ["Savoy", "Ritz"]
+        );
+        assert_eq!(claims("I met Ana. I am Ana", "Ana"), Vec::<String>::new());
+        assert_eq!(
+            claims("I like it and I'm here", "cook"),
+            Vec::<String>::new()
+        );
+        assert_eq!(claims("I have a B plan", "cook"), Vec::<String>::new());
+        // A month far from a year is no date.
+        assert_eq!(
+            claims("In May we served more, and 2021 was good", "2021"),
+            ["May"]
+        );
     }
 }

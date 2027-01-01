@@ -363,4 +363,12 @@ mod tests {
             assert!(!all(other), "{other}");
         }
     }
+
+    #[test]
+    fn two_digit_years_turn_at_seventy() {
+        assert_eq!(
+            (full_year(0), full_year(69), full_year(70), full_year(99)),
+            (2000, 2069, 1970, 1999)
+        );
+    }
 }

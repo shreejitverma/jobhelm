@@ -1059,4 +1059,40 @@ mod tests {
             assert!(finds(about_me), "{about_me}");
         }
     }
+
+    #[test]
+    fn private_details_are_looked_for_where_people_write_them() {
+        let finds = |text: &str| {
+            let cv = crate::from_text(text).unwrap();
+            let mut found = Vec::new();
+            privacy(&Document::new(&cv, 2026), &mut found);
+            found
+                .iter()
+                .map(|found| found.check.code)
+                .collect::<Vec<_>>()
+        };
+        for place in [
+            "",
+            "Contact\n",
+            "Personal details\n",
+            "Skills\nCooking\nContact\n",
+        ] {
+            assert_eq!(
+                finds(&format!("Ana Ruiz\n{place}Gender: female")),
+                ["personal_traits"],
+                "{place}"
+            );
+        }
+        for place in ["Skills\n", "Education\n", "Experience\n", "Summary\n"] {
+            assert_eq!(
+                finds(&format!("Ana Ruiz\n{place}Religion: grade A")),
+                Vec::<&str>::new(),
+                "{place}"
+            );
+        }
+        // Without headings, only the first lines are about the person.
+        let at = |line: usize| format!("Ana Ruiz\n{}Gender: female", "I cook.\n".repeat(line - 2));
+        assert_eq!(finds(&at(15)), ["personal_traits"]);
+        assert_eq!(finds(&at(16)), Vec::<&str>::new());
+    }
 }
