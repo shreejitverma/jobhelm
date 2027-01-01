@@ -256,16 +256,51 @@ const CERTAIN: &[(&str, &str)] = &[
     ("writting", "writing"),
 ];
 
-/// Common misspellings that are also surnames, so they are only asked about. Every entry of
+/// Common misspellings that are also surnames or, as a calender, a machine, so they are only
+/// asked about. Every entry of
 /// [`CERTAIN`] was compared with the surnames of the US census of 2010 (those of 100 people or
 /// more) and with given names from the US census of 1990 and from France, 1900 to 2021.
 const ALSO_NAMES: &[(&str, &str)] = &[
+    ("calender", "calendar"),
+    ("calenders", "calendars"),
     ("grammer", "grammar"),
     ("speach", "speech"),
     ("suprise", "surprise"),
     ("teh", "the"),
     ("thier", "their"),
     ("wich", "which"),
+];
+
+/// What stands next to a calender, the machine that presses paper, rubber, and cloth.
+const NEAR_A_CALENDER: &[&str] = &[
+    "assistant",
+    "cloth",
+    "fabric",
+    "film",
+    "foil",
+    "hand",
+    "helper",
+    "line",
+    "lines",
+    "machine",
+    "machines",
+    "operation",
+    "operator",
+    "operators",
+    "paper",
+    "plastic",
+    "press",
+    "roll",
+    "roller",
+    "rollers",
+    "rolls",
+    "room",
+    "rubber",
+    "stack",
+    "supervisor",
+    "technician",
+    "tender",
+    "textile",
 ];
 
 /// Lines at the top that hold the person's name, address, and links.
@@ -381,7 +416,16 @@ fn words(
             slips.certain.push(slip(meant));
         } else if let Some((_, meant)) = ALSO_NAMES.iter().find(|(wrong, _)| *wrong == folded) {
             // With a capital it is a name, unless the capital only opens the line.
-            if word.starts_with(char::is_lowercase) || opens_a_sentence(text, tokens, index) {
+            let beside = |at: Option<usize>| {
+                at.and_then(|at| tokens.get(at)).is_some_and(|token| {
+                    NEAR_A_CALENDER.contains(&fold(&text[token.start..token.end]).as_str())
+                })
+            };
+            let is_machine = folded.starts_with("calender")
+                && (beside(index.checked_sub(1)) || beside(Some(index + 1)));
+            if !is_machine
+                && (word.starts_with(char::is_lowercase) || opens_a_sentence(text, tokens, index))
+            {
                 slips.unsure.push(slip(meant));
             }
         } else if *left > 0
@@ -567,6 +611,26 @@ mod tests {
             assert_eq!(pairs(&slips.unsure), [], "{line}");
             assert_eq!(pairs(&slips.grammar), [], "{line}");
         }
+    }
+
+    #[test]
+    fn a_calender_is_a_machine_next_to_its_trade() {
+        for line in [
+            "Calender operator, Acme Paper",
+            "Calender operator",
+            "- Calender operator on the night shift",
+            "- Worked as a calender operator for three years",
+            "- Cleaned the rubber calender and changed the calender rolls",
+            "- Trained under Ana Calender in Leeds",
+        ] {
+            let slips = slips(line);
+            assert_eq!(pairs(&slips.certain), [], "{line}");
+            assert_eq!(pairs(&slips.unsure), [], "{line}");
+        }
+        // Anywhere else it is asked about, and never called wrong.
+        let slips = slips("- Kept the calender of the director");
+        assert_eq!(pairs(&slips.certain), []);
+        assert_eq!(pairs(&slips.unsure), [("calender", "calendar")]);
     }
 
     #[test]
