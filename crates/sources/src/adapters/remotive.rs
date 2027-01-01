@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Draft, Source, day, id};
-use crate::{BoardRead, SourceError, text};
+use crate::{BoardRead, SourceError, pay, text};
 
 const HOST: &str = "remotive.com";
 
@@ -24,6 +24,9 @@ struct Job {
     candidate_required_location: Option<String>,
     publication_date: Option<String>,
     description: Option<String>,
+    /// Free text, such as `$75k - $95k`.
+    #[serde(default, deserialize_with = "pay::lenient")]
+    salary: Option<String>,
 }
 
 pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> {
@@ -31,6 +34,7 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
     let mut found = source.collector();
     found.add(answer.jobs, |job: Job| {
         Some(Draft {
+            pay: job.salary.as_deref().and_then(pay::as_written),
             external_id: job.id,
             company: job.company_name,
             title: job.title,

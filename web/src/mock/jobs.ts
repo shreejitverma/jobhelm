@@ -354,6 +354,8 @@ const FROM_FEED: Omit<Job, "id"> = {
   description: ABOUT.office,
   service: "Remotive",
   from_feed: true,
+  pay: null,
+  described_at: null,
   description_error: null,
 };
 
@@ -387,6 +389,8 @@ function toJob(
     description: daysAgo === null ? "" : ABOUT[kind],
     service: rulesOf(employer.key).service,
     from_feed: false,
+    pay: null,
+    described_at: null,
     description_error: null,
   };
 }

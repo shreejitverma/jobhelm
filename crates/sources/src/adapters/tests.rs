@@ -12,7 +12,8 @@ use url::Url;
 use crate::{Board, BoardRead, Client, SourceError};
 
 /// Answers each `/host/path?query` with its next prepared answer, then repeats
-/// the last one. Anything else is a 404.
+/// the last one. A route that ends in `*` answers every path that starts so.
+/// Anything else is a 404.
 struct Server {
     url: Url,
     asked: Arc<Mutex<Vec<String>>>,
@@ -69,7 +70,14 @@ impl Server {
                         match routes.get_mut(path.as_str()) {
                             Some(answers) if answers.len() > 1 => answers.remove(0),
                             Some(answers) => answers[0].clone(),
-                            None => (404, "", String::new()),
+                            None => match routes.iter().find(|(route, _)| {
+                                route
+                                    .strip_suffix('*')
+                                    .is_some_and(|start| path.starts_with(start))
+                            }) {
+                                Some((_, answers)) => answers[0].clone(),
+                                None => (404, "", String::new()),
+                            },
                         }
                     };
                     log.lock().unwrap().push(path);
@@ -119,7 +127,8 @@ macro_rules! fixture {
     };
 }
 
-const GREENHOUSE: &str = "/boards-api.greenhouse.io/v1/boards/maplewood/jobs?content=true";
+const GREENHOUSE: &str =
+    "/boards-api.greenhouse.io/v1/boards/maplewood/jobs?content=true&pay_transparency=true";
 const REMOTIVE: &str = "/remotive.com/api/remote-jobs";
 
 #[tokio::test]
@@ -144,6 +153,7 @@ async fn greenhouse() {
             posted_on: Some("2026-11-23".parse().unwrap()),
             description: "Look after patients & families.\n\n- Night shifts\n- Registration"
                 .to_owned(),
+            pay: Some("The hourly base pay range for this role is: GBP 17.75 to 19.00".to_owned()),
         }
     );
     assert_eq!(
@@ -218,7 +228,7 @@ async fn lever_looks_in_europe_when_the_global_region_has_no_such_board() {
 
 #[tokio::test]
 async fn ashby_skips_unlisted_postings() {
-    let path = "/api.ashbyhq.com/posting-api/job-board/tidy%20books";
+    let path = "/api.ashbyhq.com/posting-api/job-board/tidy%20books?includeCompensation=true";
     let read = read("ashby:tidy books", [(path, vec![fixture!("ashby")])]).await;
     assert!(read.complete);
     assert_eq!(read.postings.len(), 1);
@@ -243,7 +253,10 @@ async fn workable() {
     };
     assert_eq!(
         (teacher.company.as_str(), teacher.location.as_str()),
-        ("Harbour School", "Athens, Attica, Greece")
+        (
+            "Harbour School",
+            "Athens, Attica, Greece; Patras, Achaea, Greece"
+        )
     );
     assert_eq!(
         (teacher.workplace, tutor.workplace),
@@ -291,16 +304,40 @@ async fn smartrecruiters_reads_every_page_and_descriptions_on_request() {
 }
 
 #[tokio::test]
-async fn a_failed_later_page_keeps_the_first_but_is_not_complete() {
-    let read = read(
+async fn a_failed_later_page_keeps_the_first_and_says_what_went_wrong() {
+    let down = || vec![(500, "", String::new())];
+    let board = read(
         "smartrecruiters:northmill",
         [
             (SMART_1, vec![fixture!("smartrecruiters-1")]),
-            (SMART_2, vec![(500, "", String::new())]),
+            (SMART_2, down()),
         ],
     )
     .await;
-    assert_eq!((read.postings.len(), read.complete), (2, false));
+    assert_eq!((board.postings.len(), board.complete), (2, false));
+    let host = "api.smartrecruiters.com".to_owned();
+    assert_eq!(
+        board.problem,
+        Some(SourceError::Status { host, status: 500 })
+    );
+
+    let feed = read(
+        "arbeitnow",
+        [
+            (
+                "/www.arbeitnow.com/api/job-board-api?page=1",
+                vec![fixture!("arbeitnow-1")],
+            ),
+            ("/www.arbeitnow.com/api/job-board-api?page=2", down()),
+        ],
+    )
+    .await;
+    assert_eq!((feed.postings.len(), feed.complete), (1, false));
+    let host = "www.arbeitnow.com".to_owned();
+    assert_eq!(
+        feed.problem,
+        Some(SourceError::Status { host, status: 500 })
+    );
 }
 
 #[tokio::test]
@@ -315,6 +352,87 @@ async fn a_board_that_ends_early_is_not_complete() {
     )
     .await;
     assert_eq!((read.postings.len(), read.complete), (2, false));
+    assert_eq!(
+        read.problem,
+        Some(SourceError::Shortened {
+            host: "api.smartrecruiters.com".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn pay_is_taken_from_its_own_field() {
+    async fn pay(
+        key: &str,
+        path: &'static str,
+        answer: (u16, &'static str, String),
+        rest: &'static str,
+    ) -> Option<String> {
+        read(key, [(path, vec![answer]), (rest, vec![ok("[]")])])
+            .await
+            .postings
+            .remove(0)
+            .pay
+    }
+    let lever = "/api.lever.co/v0/postings/brightwire?mode=json&skip=0&limit=100";
+    let lever_end = "/api.lever.co/v0/postings/brightwire?mode=json&skip=2&limit=100";
+    let ashby = "/api.ashbyhq.com/posting-api/job-board/tidy%20books?includeCompensation=true";
+    let offers = "/canalpress.recruitee.com/api/offers/";
+    for (got, want) in [
+        (
+            pay("lever:brightwire", lever, fixture!("lever"), lever_end).await,
+            "EUR 38,000.00 to 42,000.50 a year",
+        ),
+        (
+            pay("ashby:tidy books", ashby, fixture!("ashby"), "").await,
+            "EUR 32,000 to 36,000 a year",
+        ),
+        (
+            pay("recruitee:canalpress", offers, fixture!("recruitee"), "").await,
+            "EUR 3,300 to 3,900 a month",
+        ),
+        (
+            pay("remotive", REMOTIVE, fixture!("remotive"), "").await,
+            "$75k - $95k",
+        ),
+    ] {
+        assert_eq!(got.as_deref(), Some(want));
+    }
+}
+
+#[tokio::test]
+async fn greenhouse_pay_is_never_off_by_a_factor() {
+    for (ranges, want) in [
+        (
+            r#"[{"min_cents":8000000,"max_cents":9000000,"currency_type":"USD","title":"Pay Range"}]"#,
+            Some("USD 80,000 to 90,000"),
+        ),
+        (
+            r#"[{"min_cents":17178000,"max_cents":25767100,"currency_type":"JPY","title":"Annual"}]"#,
+            Some("Annual: JPY 17,178,000 to 25,767,100"),
+        ),
+        (
+            r#"[{"min_cents":900,"max_cents":1000,"currency_type":"USD","title":"Zone 1"},{"min_cents":800,"max_cents":900,"currency_type":"USD","title":"Zone 2"}]"#,
+            Some("Zone 1: USD 9 to 10; Zone 2: USD 8 to 9"),
+        ),
+        // Whether these are cents is not known.
+        (
+            r#"[{"min_cents":500000,"max_cents":600000,"currency_type":"RWF","title":"Monthly"}]"#,
+            None,
+        ),
+        ("[]", None),
+        ("null", None),
+        // A strange pay field does not cost the posting.
+        (r#"{"odd":true}"#, None),
+        (r#"[{"min_cents":"many"}]"#, None),
+    ] {
+        let body = format!(
+            r#"{{"jobs":[{{"id":2,"title":"Baker","absolute_url":"https://a.example/2","pay_input_ranges":{ranges}}}]}}"#
+        );
+        let found = read("greenhouse:maplewood", [(GREENHOUSE, vec![ok(&body)])]).await;
+        assert_eq!(found.postings[0].pay.as_deref(), want, "{ranges}");
+        assert!(found.complete);
+    }
 }
 
 #[tokio::test]
@@ -351,6 +469,137 @@ async fn a_recruitee_board_that_wants_a_token_says_it_is_no_longer_public() {
         "canalpress.recruitee.com refused to share this board; it may no longer be public"
     );
     assert_eq!(server.asked().len(), 1, "a refusal is not retried");
+}
+
+const TEAMTAILOR: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=0&per_page=100";
+const TEAMTAILOR_END: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=2&per_page=100";
+
+#[tokio::test]
+async fn teamtailor() {
+    let empty = ok("<rss><channel><title>Fjord Clinic</title></channel></rss>");
+    let first = ok(include_str!("../../tests/fixtures/teamtailor.xml"));
+    let read = read(
+        "teamtailor:fjordclinic",
+        [(TEAMTAILOR, vec![first]), (TEAMTAILOR_END, vec![empty])],
+    )
+    .await;
+    assert!(read.complete);
+    let [physio, night] = &read.postings[..] else {
+        panic!("two postings")
+    };
+    assert_eq!(
+        (physio.company.as_str(), physio.title.as_str()),
+        ("Fjord Clinic & Care", "Physiotherapist, 80%")
+    );
+    assert_eq!(
+        (physio.location.as_str(), physio.workplace),
+        ("Bergen, Norway; Oslo, Norway", Some(Workplace::OnSite))
+    );
+    assert_eq!(physio.posted_on, Some("2026-12-18".parse().unwrap()));
+    assert_eq!(physio.description, "Join us\n\nHelp people & move.");
+    assert_eq!((night.location.as_str(), night.workplace), ("", None));
+}
+
+#[tokio::test]
+async fn teamtailor_without_a_feed_or_with_a_broken_one_fails() {
+    for body in [
+        "<html><body>hi</body></html>",
+        "<rss><channel><item>",
+        "not xml",
+        "",
+    ] {
+        let server = Server::start([(TEAMTAILOR, vec![ok(body)])]).await;
+        let error = server
+            .client()
+            .read(&board("teamtailor:fjordclinic"), None)
+            .await;
+        assert!(
+            matches!(error, Err(SourceError::Format { .. })),
+            "{body}: {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_employer_without_jobs_is_never_taken_for_a_complete_board() {
+    let none = || {
+        vec![ok(
+            r#"{"offset":0,"limit":100,"totalFound":0,"content":[]}"#,
+        )]
+    };
+    let departments = "/api.smartrecruiters.com/v1/companies/northmill/departments";
+    let gone = Server::start([(SMART_1, none())]).await;
+    let error = gone
+        .client()
+        .read(&board("smartrecruiters:northmill"), None)
+        .await;
+    assert_eq!(
+        error,
+        Err(SourceError::NotFound {
+            board: "smartrecruiters:northmill".to_owned()
+        })
+    );
+
+    // The name is known, or the check itself fails: nothing is certain.
+    for check in [
+        ok(r#"{"totalFound":0,"content":[]}"#),
+        (500, "", String::new()),
+    ] {
+        let empty = read(
+            "smartrecruiters:northmill",
+            [(SMART_1, none()), (departments, vec![check])],
+        )
+        .await;
+        assert_eq!((empty.postings.len(), empty.complete), (0, false));
+        let problem = empty.problem.expect("a problem").to_string();
+        assert!(
+            problem.contains("no openings now") && problem.contains("link may be wrong"),
+            "{problem}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_feed_that_is_cut_short_says_so() {
+    let shortened = |host: &str| {
+        Some(SourceError::Shortened {
+            host: host.to_owned(),
+        })
+    };
+    // It never ends.
+    let endless = read(
+        "arbeitnow",
+        [(
+            "/www.arbeitnow.com/api/job-board-api?page=*",
+            vec![fixture!("arbeitnow-1")],
+        )],
+    )
+    .await;
+    assert_eq!((endless.postings.len(), endless.complete), (1, false));
+    assert_eq!(endless.problem, shortened("www.arbeitnow.com"));
+    // It gives the same page again and again.
+    let server = Server::start([("/jobicy.com/api/jobs*", vec![fixture!("jobicy-1")])]).await;
+    let stuck = server.client().read(&Board::Jobicy, None).await.unwrap();
+    assert_eq!(
+        (stuck.postings.len(), stuck.problem),
+        (1, shortened("jobicy.com"))
+    );
+    assert_eq!(server.asked().len(), 2);
+    // Some of its postings cannot be read.
+    let good = r#"{"id":1,"url":"https://remotive.com/1","title":"Cook","company_name":"Lantern"}"#;
+    let partly = read(
+        "remotive",
+        [(
+            REMOTIVE,
+            vec![ok(&format!(r#"{{"jobs":[{good},{{"id":2}},7]}}"#))],
+        )],
+    )
+    .await;
+    let host = "remotive.com".to_owned();
+    assert_eq!(
+        (partly.postings.len(), partly.problem),
+        (1, Some(SourceError::SomeUnreadable { host, count: 2 }))
+    );
 }
 
 #[tokio::test]
@@ -396,6 +645,14 @@ async fn feeds_follow_their_pages_and_never_claim_to_be_complete() {
     .await;
     assert_eq!((jobicy.postings.len(), jobicy.complete), (2, false));
     assert_eq!(jobicy.postings[0].company, "Lantern & Co");
+    assert_eq!(
+        jobicy.postings[0].pay.as_deref(),
+        Some("CAD 60,000 to 70,000 a year")
+    );
+    assert_eq!(jobicy.postings[1].pay, None);
+    for feed in [remotive, arbeitnow, jobicy] {
+        assert_eq!(feed.problem, None, "a whole feed is not a problem");
+    }
 }
 
 #[tokio::test]
@@ -414,6 +671,11 @@ async fn an_unreadable_posting_is_not_hidden_behind_a_complete_read() {
             (found.postings.len(), found.complete),
             (1, false),
             "{broken}"
+        );
+        let host = "boards-api.greenhouse.io".to_owned();
+        assert_eq!(
+            found.problem,
+            Some(SourceError::SomeUnreadable { host, count: 1 })
         );
 
         let server =

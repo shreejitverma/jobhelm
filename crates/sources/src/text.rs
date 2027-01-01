@@ -57,6 +57,13 @@ pub(crate) fn plain(text: &str) -> String {
     out
 }
 
+/// The first `count` characters.
+pub(crate) fn start(text: &str, count: usize) -> &str {
+    text.char_indices()
+        .nth(count)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
 /// The readable text of an HTML fragment. Scripts, styles, and comments are
 /// dropped; paragraphs and list items keep their lines.
 pub(crate) fn from_html(html: &str) -> String {

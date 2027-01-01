@@ -381,6 +381,7 @@ mod tests {
                 level: None,
                 posted_on: None,
                 description: "Care for people. ".repeat(120),
+                pay: None,
             })
             .collect();
         store

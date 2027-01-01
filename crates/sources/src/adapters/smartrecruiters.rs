@@ -2,7 +2,9 @@
 //!
 //! The list has no descriptions; each needs its own request, which would be
 //! thousands for a large employer. They are fetched one at a time when wanted.
-//! The service answers with an empty list for a name it does not know.
+//! The service answers with an empty list for a name it does not know. An empty
+//! board is therefore checked against `/departments`, which can say for certain
+//! that there is no such employer, and is otherwise reported as a problem.
 
 use jobhelm_core::Workplace;
 use serde::Deserialize;
@@ -19,6 +21,10 @@ struct Answer {
     total_found: usize,
     content: Vec<Value>,
 }
+
+/// Only that it exists matters.
+#[derive(Deserialize)]
+struct Departments {}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +90,7 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
             .await
         {
             Ok(page) => page,
-            Err(error) => return found.stopped(error, HOST),
+            Err(error) => return found.stopped(error),
         };
         let received = page.content.len();
         offset += received;
@@ -95,6 +101,15 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
                 .is_none_or(|visibility| visibility == "PUBLIC");
             listed.then(|| draft(source, job))
         });
+        if page.total_found == 0 {
+            let path = ["v1", "companies", slug, "departments"];
+            return match source.get::<Departments>(HOST, &path, &[]).await {
+                Err(gone @ SourceError::NotFound { .. }) => Err(gone),
+                // An employer that moved away keeps its departments, so even a
+                // known name does not prove that its jobs have closed.
+                _ => Ok(found.nothing_listed(HOST)),
+            };
+        }
         if received == 0 || offset >= page.total_found {
             // A posting that moved between pages is missed without a trace
             // unless the totals are compared.
@@ -111,6 +126,7 @@ fn draft(source: &Source<'_>, job: Job) -> Draft {
         .and_then(|place| place.full_location.clone())
         .filter(|full| !full.trim().is_empty());
     Draft {
+        pay: None,
         url: format!(
             "https://jobs.smartrecruiters.com/{}/{}",
             job.company.identifier, job.id

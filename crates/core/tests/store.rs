@@ -45,6 +45,7 @@ fn posting(external_id: &str, title: &str) -> Posting {
         level: None,
         posted_on: None,
         description: String::new(),
+        pay: None,
     }
 }
 
@@ -219,6 +220,7 @@ fn a_posting_is_stored_as_published() {
         level: Some(Level::Entry),
         posted_on: Some(day(3)),
         description: "Care for patients.\nNights.".into(),
+        pay: Some("GBP 30,000 to 35,000 a year".into()),
         ..posting("1", "Nurse")
     };
     store
@@ -228,6 +230,22 @@ fn a_posting_is_stored_as_published() {
     assert_eq!(listed.posting, full);
     assert_eq!(store.job(listed.id).unwrap(), Some(listed));
     assert_eq!(store.job(99).unwrap(), None);
+
+    // New pay replaces the old, and pay that is no longer published goes away.
+    for pay in [Some("GBP 31,000 a year".to_owned()), None] {
+        let changed = Posting {
+            pay,
+            ..full.clone()
+        };
+        let outcome = store
+            .record_board(BOARD, std::slice::from_ref(&changed), true, days_ago(0))
+            .unwrap();
+        assert_eq!(outcome.updated, 1);
+        assert_eq!(
+            store.jobs(&JobQuery::default()).unwrap().items[0].posting,
+            changed
+        );
+    }
 }
 
 #[test]
@@ -1033,7 +1051,7 @@ fn pay_is_kept_as_written_and_can_be_asked_for() {
     let page = store.jobs(&states_pay).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(
-        page.items[0].pay.as_deref(),
+        page.items[0].posting.pay.as_deref(),
         Some("£28,000 - £32,000 per year")
     );
 
@@ -1448,4 +1466,43 @@ fn an_import_with_a_bad_row_adds_nothing() {
     assert!(store.import("bad.csv", &rows, days_ago(1)).is_err());
     assert_eq!(store.applications().unwrap(), vec![]);
     assert_eq!(store.last_import().unwrap(), None);
+}
+
+/// `fixtures/first-release.db` was written by the version before people, pay,
+/// and several CVs (commit 1e35ddf).
+#[test]
+fn a_file_from_the_first_version_keeps_everything() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("jobhelm.db");
+    std::fs::copy("tests/fixtures/first-release.db", &path).unwrap();
+    let mut store = Store::open(&path).unwrap();
+
+    let jobs = store.jobs(&JobQuery::default()).unwrap();
+    assert_eq!(jobs.total, 2);
+    let nurse = store.job_by_url("https://jobs.example/1").unwrap().unwrap();
+    assert_eq!(
+        nurse.posting.pay.as_deref(),
+        Some("£28,000 - £32,000 per year")
+    );
+    let application = store.applications().unwrap().remove(0);
+    assert_eq!(application.draft.job_id, Some(nurse.id));
+    assert_eq!(application.draft.stage, Stage::Interview);
+    assert_eq!(application.draft.next_action, "Call back");
+    assert_eq!(application.draft.notes, "Ask about shifts");
+    assert_eq!(application.draft.found_through, None);
+    assert_eq!(store.history(application.id).unwrap().len(), 2);
+    let suggestion = store.suggestions().unwrap().remove(0);
+    assert_eq!(suggestion.proposed_stage, Some(Stage::Offer));
+    let board: serde_json::Value = store.get("board:greenhouse:acme").unwrap().unwrap();
+    assert_eq!(board["company"], "Acme");
+
+    let (cv, content) = store.cv::<serde_json::Value>(None).unwrap().unwrap();
+    assert_eq!((cv.name.as_str(), cv.is_main), ("sam.pdf", true));
+    assert_eq!(content["text"], "Sam Ruiz");
+    assert_eq!(store.get::<serde_json::Value>("cv").unwrap(), None);
+
+    // Reading its board again finds nothing to change.
+    let listed: Vec<Posting> = jobs.items.into_iter().map(|job| job.posting).collect();
+    let outcome = store.record_board("greenhouse:acme", &listed, true, days_ago(0));
+    assert_eq!(outcome.unwrap(), BoardOutcome::default());
 }

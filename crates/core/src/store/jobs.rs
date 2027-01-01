@@ -119,7 +119,7 @@ impl Store {
             }
             match stored(&transaction, posting)? {
                 None => {
-                    insert(&transaction, posting, now)?;
+                    insert(&transaction, &with_pay(posting), now)?;
                     outcome.added += 1;
                 }
                 Some(job) => {
@@ -128,6 +128,7 @@ impl Store {
                         // It was fetched on its own; see `set_description`.
                         posting.description.clone_from(&job.posting.description);
                     }
+                    let posting = with_pay(&posting);
                     if job.closed_at.is_some() || job.posting != posting {
                         update(&transaction, &job, &posting)?;
                         outcome.updated += 1;
@@ -191,6 +192,7 @@ impl Store {
     /// Stores one posting the user added, and returns it with whether it is new.
     /// One that is already there is brought up to date and opened again.
     pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {
+        let posting = &with_pay(posting);
         let transaction = self.write()?;
         let before = stored(&transaction, posting)?;
         match &before {
@@ -257,7 +259,12 @@ impl Store {
                 .ok_or(StoreError::NotFound("job"))
         };
         let mut posting = find()?.posting;
+        // Pay that came from the old text goes with it. Published pay stays.
+        if posting.pay == stated_pay(&posting.description) {
+            posting.pay = None;
+        }
         description.clone_into(&mut posting.description);
+        let posting = with_pay(&posting);
         transaction.execute(
             "UPDATE jobs SET description = ?2, search_text = ?3, pay = ?4, described_at = ?5
              WHERE id = ?1",
@@ -265,7 +272,7 @@ impl Store {
                 job_id,
                 posting.description,
                 search_text(&posting),
-                stated_pay(&posting.description),
+                posting.pay,
                 At(now),
             ],
         )?;
@@ -426,7 +433,7 @@ fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> R
             search_text(posting),
             listed_on(posting, now),
             At(now),
-            stated_pay(&posting.description),
+            posting.pay,
         ])?;
     Ok(())
 }
@@ -451,7 +458,7 @@ fn update(transaction: &Transaction<'_>, job: &Job, posting: &Posting) -> Result
             posting.description,
             search_text(posting),
             listed_on(posting, job.first_seen),
-            stated_pay(&posting.description),
+            posting.pay,
         ])?;
     Ok(())
 }
@@ -461,6 +468,14 @@ fn open_postings(transaction: &Transaction<'_>, source: &str) -> Result<Vec<(i64
         .prepare("SELECT id, external_id FROM jobs WHERE source = ?1 AND closed_at IS NULL")?
         .query_map([source], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The posting with its pay: what the source published, or else what the text
+/// says.
+fn with_pay(posting: &Posting) -> Posting {
+    let mut posting = posting.clone();
+    posting.pay = posting.pay.or_else(|| stated_pay(&posting.description));
+    posting
 }
 
 /// SQLite only ignores case for English letters, so the text is lowered here.
@@ -493,19 +508,19 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
             level: row.get::<_, Option<Code<_>>>(8)?.map(|code| code.0),
             posted_on: row.get::<_, Option<Day>>(9)?.map(|day| day.0),
             description: row.get(10)?,
+            pay: row.get(15)?,
         },
         first_seen: row.get::<_, At>(11)?.0,
         closed_at: row.get::<_, Option<At>>(12)?.map(|at| at.0),
         hidden: row.get(13)?,
         application_id: row.get(14)?,
-        pay: row.get(15)?,
         described_at: row.get::<_, Option<At>>(16)?.map(|at| at.0),
     })
 }
 
 /// Reads the pay of postings stored before JobHelm looked for it.
 pub(super) fn read_pay(transaction: &Transaction<'_>) -> Result<()> {
-    let mut all = transaction.prepare("SELECT id, description FROM jobs")?;
+    let mut all = transaction.prepare("SELECT id, description FROM jobs WHERE pay IS NULL")?;
     let mut save = transaction.prepare("UPDATE jobs SET pay = ?2 WHERE id = ?1")?;
     let mut rows = all.query([])?;
     let mut found = Vec::new();

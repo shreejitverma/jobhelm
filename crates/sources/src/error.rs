@@ -12,8 +12,8 @@ pub enum SourceError {
         /// The name as given.
         slug: String,
     },
-    /// The service has no such board.
-    #[error("no job board was found for \"{board}\"; check the link")]
+    /// The service has no such board: it has closed or moved, or never was.
+    #[error("the job board \"{board}\" is not there; it has closed or moved, or the link is wrong")]
     NotFound {
         /// The board's key.
         board: String,
@@ -63,6 +63,30 @@ pub enum SourceError {
     /// The answer was not in the documented format.
     #[error("{host} sent an answer JobHelm could not read")]
     Format {
+        /// The service's host name.
+        host: String,
+    },
+    /// Some postings were not in the documented format. The others were read.
+    #[error("{count} of the jobs from {host} could not be read")]
+    SomeUnreadable {
+        /// The service's host name.
+        host: String,
+        /// How many.
+        count: usize,
+    },
+    /// The list ended before all the jobs it announced, which can happen when
+    /// it changes while it is read.
+    #[error("{host} gave only part of its list; the next refresh may complete it")]
+    Shortened {
+        /// The service's host name.
+        host: String,
+    },
+    /// The service lists no jobs under this name, and does not say whether it
+    /// knows the name at all.
+    #[error(
+        "{host} lists no jobs under this name; there may be no openings now, or the link may be wrong"
+    )]
+    NoJobsListed {
         /// The service's host name.
         host: String,
     },

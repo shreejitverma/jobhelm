@@ -9,10 +9,12 @@ publish.workspace = true
 description = "Reads public job boards into JobHelm postings"
 
 [dependencies]
+flate2 = "1"
 html5ever = "0.40"
+icu_normalizer = "2"
 jiff.workspace = true
 jobhelm-core.workspace = true
-log = "0.4"
+quick-xml = { version = "0.43", features = ["serialize"] }
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -37,6 +37,7 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
     let mut found = source.collector();
     found.add(answer.jobs, |job: Job| {
         Some(Draft {
+            pay: None,
             location: join(
                 [
                     job.city.as_deref(),

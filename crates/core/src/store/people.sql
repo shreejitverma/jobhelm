@@ -61,5 +61,4 @@ CREATE TABLE application_people (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX application_people_by_person ON application_people (person_id);
 
-ALTER TABLE jobs ADD COLUMN pay TEXT;
 ALTER TABLE jobs ADD COLUMN described_at INTEGER;

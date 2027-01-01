@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:tt="https://teamtailor.com/locations">
+  <channel>
+    <title>Fjord Clinic &amp; Care</title>
+    <description>Current job openings</description>
+    <link>https://fjordclinic.teamtailor.com/jobs</link>
+    <item>
+      <title>Physiotherapist, 80&#x202e;%</title>
+      <description>&lt;h4&gt;Join us&lt;/h4&gt;&lt;p&gt;Help people &amp;amp; move.&lt;/p&gt;</description>
+      <pubDate>Fri, 18 Dec 2026 00:13:51 +0100</pubDate>
+      <link>https://fjordclinic.teamtailor.com/jobs/8909399-physiotherapist</link>
+      <remoteStatus>onsite</remoteStatus>
+      <guid>87bf4458-c896-4582-b7bd-ebcd2bb5cbcd</guid>
+      <tt:locations>
+        <tt:location>
+          <tt:name>Harbour clinic</tt:name>
+          <tt:address>Quay 9</tt:address>
+          <tt:zip>5003</tt:zip>
+          <tt:city>Bergen</tt:city>
+          <tt:country>Norway</tt:country>
+        </tt:location>
+        <tt:location>
+          <tt:name>Oslo</tt:name>
+          <tt:city/>
+          <tt:country>Norway</tt:country>
+        </tt:location>
+      </tt:locations>
+      <tt:department>Care</tt:department>
+      <tt:division/>
+    </item>
+    <item>
+      <title>Night receptionist</title>
+      <description></description>
+      <pubDate>Mon, 07 Dec 2026 09:00:00 +0100</pubDate>
+      <link>https://fjordclinic.teamtailor.com/jobs/8909400-night-receptionist</link>
+      <remoteStatus>none</remoteStatus>
+      <guid>0c1</guid>
+    </item>
+  </channel>
+</rss>

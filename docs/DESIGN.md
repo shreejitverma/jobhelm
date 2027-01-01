@@ -79,7 +79,7 @@ A job can have one application.
 ### sources
 
 ```rust
-pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Remotive, Arbeitnow, Jobicy } // JSON form: its key
+pub enum Board { Greenhouse { slug }, Lever { slug }, Ashby { slug }, Workable { slug }, SmartRecruiters { slug }, Recruitee { slug }, Teamtailor { slug }, Remotive, Arbeitnow, Jobicy } // JSON form: its key
 impl Board {
     pub fn from_url(url: &str) -> Option<Board>;  // paste a careers link (or a key), get a board
     pub fn key(&self) -> String;                  // "greenhouse:acme"
@@ -88,7 +88,7 @@ impl Board {
     pub fn is_feed(&self) -> bool;                // recent jobs only: never complete, and that is not a failure
     pub fn min_interval(&self) -> Duration;       // leave at least this long between reads
 }
-pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool }
+pub struct BoardRead { pub postings: Vec<Posting>, pub complete: bool, pub problem: Option<SourceError> } // problem: why some of it is missing; show it, for feeds too
 pub struct Client { .. }                          // Clone, Send, Sync: one for the whole app; polite: per-host concurrency limit, timeouts, retry with backoff on 429 and 5xx, honest User-Agent "JobHelm/<version> (+repo url)", size limits
 impl Client {
     pub fn new() -> Result<Client, SourceError>;
@@ -96,7 +96,16 @@ impl Client {
     pub async fn description(&self, board: &Board, external_id: &str) -> Result<Option<String>, SourceError>; // SmartRecruiters lists have none; fetch one when it is opened
 }
 pub fn level_of(title: &str) -> Option<Level>;
-pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields } starter list across many professions, not only tech
+pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields, countries } starter list; no field above 15% of it
+pub fn search_directory(query: &str, limit: usize) -> Vec<CatalogEntry>; // about 25,000 employers by name; forgives case, accents, and small typos
+// Places. Read both the job's location and what the user typed, then compare.
+pub struct Place { pub countries: Vec<CountryCode>, pub spots: Vec<Spot>, pub remote: bool }
+pub struct Spot { pub city: Option<&'static str>, pub region: Option<&'static str>, pub country: CountryCode, pub certain: bool }
+pub enum Match { No, Maybe, Yes }
+pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Cambridge" keeps every likely one, uncertain
+pub fn matches(place: &Place, wanted: &Place) -> Match;
+pub fn countries() -> Vec<Country>;               // { code, name }, for a list to choose from
+pub const THIRD_PARTY_NOTICES: &str;              // docs/THIRD_PARTY.md; the licenses require the app to show it
 ```
 
 Use documented public endpoints only.
@@ -105,6 +114,8 @@ Only `https` links leave this crate.
 `crates/sources/README.md` lists every source with its terms.
 Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the posting.
 Recruitee boards stop being public on 10 February 2027.
+A board that has closed or moved fails with `SourceError::NotFound`, which the app shows with a way to remove it.
+Show a `Match::Maybe` as "location unclear" instead of hiding it.
 
 ### mail
 

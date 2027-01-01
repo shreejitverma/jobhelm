@@ -69,6 +69,7 @@ pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 const MIGRATIONS: &[Step] = &[
     Step::Sql(include_str!("schema.sql")),
     Step::Sql(include_str!("last_listed.sql")),
+    Step::Sql(include_str!("pay.sql")),
     Step::Sql(include_str!("people.sql")),
     Step::Code(jobs::read_pay),
 ];

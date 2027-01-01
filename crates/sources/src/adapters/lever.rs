@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Draft, MAX_PAGES, Source, day_of, join};
-use crate::{BoardRead, SourceError, text};
+use crate::{BoardRead, SourceError, pay, text};
 
 /// An employer is in one region; its address does not say which.
 const HOSTS: [&str; 2] = ["api.lever.co", "api.eu.lever.co"];
@@ -25,6 +25,19 @@ struct Job {
     #[serde(default)]
     lists: Vec<List>,
     additional: Option<String>,
+    #[serde(default, deserialize_with = "pay::lenient")]
+    salary_range: Option<SalaryRange>,
+}
+
+#[derive(Deserialize)]
+struct SalaryRange {
+    #[serde(default, deserialize_with = "pay::amount")]
+    min: Option<f64>,
+    #[serde(default, deserialize_with = "pay::amount")]
+    max: Option<f64>,
+    currency: Option<String>,
+    /// Such as `per-year-salary`.
+    interval: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -63,7 +76,7 @@ async fn read_region(
         ];
         let page: Vec<Value> = match source.get(host, &["v0", "postings", slug], &query).await {
             Ok(page) => page,
-            Err(error) => return found.stopped(error, host),
+            Err(error) => return found.stopped(error),
         };
         // Only an empty page proves the end: the service could lower its page
         // size, and then a short page would look like the last.
@@ -89,6 +102,14 @@ fn draft(source: &Source<'_>, job: Job) -> Draft {
     html.push_str(&job.additional.unwrap_or_default());
     let places = job.categories.all_locations.unwrap_or_default();
     Draft {
+        pay: job.salary_range.and_then(|salary| {
+            pay::range(
+                salary.currency.as_deref(),
+                salary.min,
+                salary.max,
+                salary.interval.as_deref(),
+            )
+        }),
         external_id: job.id,
         company: source.company(None),
         title: job.text,
