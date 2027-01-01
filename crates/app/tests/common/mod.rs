@@ -434,6 +434,7 @@ pub fn board_failed() -> SourceError {
     SourceError::Status {
         host: "boards.example".into(),
         status: 500,
+        retry_after: None,
     }
 }
 
