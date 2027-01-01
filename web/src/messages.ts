@@ -139,6 +139,7 @@ export const m = {
       added > 0
         ? `Found ${count(added, "new job", "new jobs")}.`
         : "Finished. There are no new jobs yet.",
+    noBoards: "There are no job boards to check yet. Choose some employers first.",
     tooSoon:
       "Your boards were checked a short while ago. They ask for a pause, so try again in an hour or so.",
     finishedWithFailures: (n: number) =>
@@ -268,6 +269,9 @@ export const m = {
     emptyBody: "Save a job you like, or add one you have already applied for.",
     findJobs: "Find jobs",
     noMatchTitle: "No applications match",
+    onlyClosedTitle: (n: number) =>
+      `${count(n, "finished application matches", "finished applications match")}`,
+    onlyClosedBody: "None of your open applications match.",
     noMatchBody: "Try a shorter word.",
     clearSearch: "Clear",
     columns: {
@@ -446,6 +450,8 @@ export const m = {
     required: "(required)",
     noMatched: "None of the main words yet.",
     noMissing: "Nothing important is missing.",
+    noKeywords:
+      "JobHelm found no skills or requirements it knows in this job text, so there is nothing to compare. Check that the whole description is there.",
     checking: "Checking your CV...",
     aiTitle: "Help from AI",
     aiOptional: "Optional",
@@ -462,6 +468,7 @@ export const m = {
     improveAgain: "Suggest again",
     improveHint: "Get suggested wording for this job. Your CV file is not changed.",
     improveNone: "No changes suggested. Your CV already fits this job well.",
+    improveNoEdits: "No changes to the wording are suggested.",
     before: "Your CV now",
     after: "Suggested",
     checkFacts: "Check these facts",
@@ -541,6 +548,8 @@ export const m = {
     openJobs: (n: number) => count(n, "open job", "open jobs"),
     lastRead: (when: string) => `Read ${when}`,
     neverRead: "Not read yet",
+    neverReadTitle: "Some boards could not be read, so their jobs are not known",
+    seeBoards: "See job boards",
     nextRead: (time: string) => `Can be read again at ${time}`,
     failed: "Could not read this board",
     remove: (company: string) => `Stop watching ${company}`,
@@ -576,7 +585,7 @@ export const m = {
   },
 
   mail: {
-    hint: "JobHelm looks for replies from employers. It only reads, and you approve every change.",
+    hint: "JobHelm looks for replies from employers. It only reads, and you approve every change. It opens emails from hiring services, from employers in your pipeline and their own web domains, and those whose subject is about an application. Of all others it sees only the sender and the subject. Everything stays on this computer.",
     accounts: "Connected email",
     none: "No email connected.",
     lastSync: (when: string) => `Last checked ${when}`,

@@ -13,6 +13,20 @@ export function useServer(kind: "full" | "empty" = "full"): MockServer {
   return server;
 }
 
+/** Holds back the answers to some requests, and returns what lets them go. */
+export function holdBack(matches: (path: string, method: string) => boolean): () => void {
+  const working = globalThis.fetch;
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+    if (matches(input, init.method ?? "GET")) await released;
+    return working(input, init);
+  });
+  return release;
+}
+
 /** Opens the whole app at an address such as `#/jobs`. */
 export function open(hash: string) {
   window.location.hash = hash;

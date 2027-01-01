@@ -69,6 +69,22 @@ describe("email suggestions", () => {
     expect(changes(server)).toEqual([]);
   });
 
+  it("keep their stage when the user picks the application", async () => {
+    const server = useServer();
+    const { user } = open("#/inbox");
+    const email = await card(UNKNOWN);
+    await user.click(email.getByRole("button", { name: m.inbox.chooseLabel(UNKNOWN) }));
+    await user.selectOptions(email.getByLabelText(m.inbox.applicationField), "4");
+    expect(email.getByLabelText(m.inbox.stageField)).toHaveValue("assessment");
+    await user.click(email.getByRole("button", { name: m.inbox.applyChange }));
+    await waitFor(() => expect(screen.queryByText(UNKNOWN)).toBeNull());
+    expect(changes(server)[0]?.body).toEqual({
+      action: "approve",
+      application_id: 4,
+      stage: "assessment",
+    });
+  });
+
   it("are dismissed only after a question", async () => {
     const server = useServer();
     const { user } = open("#/inbox");

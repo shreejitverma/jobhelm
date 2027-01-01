@@ -84,10 +84,15 @@ fn inline(text: &str) -> String {
     strip_emphasis(&out)
 }
 
+/// The label and address of a link at the start of the text, and what follows it. Neither holds
+/// another `[`, so the search stops there, and a line of brackets is read in one pass.
 fn link(text: &str) -> Option<(&str, &str, &str)> {
-    let (label, rest) = text.strip_prefix('[')?.split_once("](")?;
-    let (url, after) = rest.split_once(')')?;
-    (!label.contains('[')).then_some((label, url, after))
+    let rest = text.strip_prefix('[')?;
+    let end = rest.find('[').unwrap_or(rest.len());
+    let (label, more) = rest[..end].split_once("](")?;
+    let (url, _) = more.split_once(')')?;
+    let after = &rest[label.len() + "](".len() + url.len() + ")".len()..];
+    Some((label, url, after))
 }
 
 /// Removes single `*` and `_` that wrap a word or phrase, and keeps those inside words.
@@ -116,6 +121,8 @@ fn strip_emphasis(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read::{CvError, MAX_TEXT_CHARS};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn keeps_words_and_drops_marks() {
@@ -131,6 +138,21 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_brackets_does_not_take_long() {
+        for brackets in ["[", "[a](", "[a]", "]("] {
+            let source = brackets.repeat(MAX_TEXT_CHARS / brackets.len());
+            let start = Instant::now();
+            let _ = to_text(&source);
+            assert!(start.elapsed() < Duration::from_secs(5), "{brackets}");
+        }
+        let long = "[".repeat(MAX_TEXT_CHARS + 1);
+        assert_eq!(
+            crate::read(long.as_bytes(), "cv.md"),
+            Err(CvError::TooLarge)
+        );
+    }
+
+    #[test]
     fn counts_tables() {
         let (text, layout) = to_text("| Skill | Level |\n|---|---|\n| Excel | High |\n\nAfter");
         assert_eq!(layout.tables, 1);
@@ -142,5 +164,6 @@ mod tests {
     fn odd_brackets_are_kept() {
         assert_eq!(inline("a [b] [c"), "a [b] [c");
         assert_eq!(inline("[[x]](y) ok"), "[x] (y) ok");
+        assert_eq!(inline("[a](b) and [c](d)!"), "a (b) and c (d)!");
     }
 }

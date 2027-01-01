@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { m } from "../messages.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, holdBack, open, useServer } from "../test/render.tsx";
 
 describe("the first visit", () => {
   it("opens a setup of four steps, and every one can be skipped", async () => {
@@ -59,6 +59,33 @@ describe("Today", () => {
     await user.click(screen.getByRole("button", { name: m.common.undo }));
     expect(await screen.findByText(m.today.summary(8))).toBeVisible();
     expect(server.state.applications.find((each) => each.id === 1)?.next_action).toBe(action);
+  });
+
+  it("works the suggestions out again after an application was changed", async () => {
+    const server = useServer();
+    const electrician = server.state.applications.find((each) => each.id === 4);
+    if (!electrician) throw new Error("no application");
+    electrician.next_action = "Call Priya";
+    electrician.next_action_on = "2026-01-02";
+    const { user } = open("#/today");
+    expect(
+      await screen.findByText("Move Copperline Electric from Applied to Interview"),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Call Priya" }));
+    await user.selectOptions(screen.getByLabelText(m.application.stage), "offer");
+    await user.click(screen.getByRole("button", { name: m.application.save }));
+    expect(
+      await screen.findByText(m.inbox.suggestNone("Copperline Electric", m.stages.offer)),
+    ).toBeVisible();
+  });
+
+  it("does not say there are no new jobs when no board is watched", async () => {
+    const server = useServer();
+    server.state.boards = [];
+    const { user } = open("#/today");
+    await user.click(await screen.findByRole("button", { name: m.refresh.button }));
+    expect(await screen.findByText(m.refresh.noBoards)).toBeVisible();
+    expect(screen.queryByText(m.refresh.finished(0))).toBeNull();
   });
 
   it("does not say all is done while the email was never checked", async () => {
@@ -144,6 +171,33 @@ describe("Settings", () => {
       },
       { address: "sam@gmail.com", password: "abcd efgh" },
     ]);
+  });
+
+  it("keeps what is typed while an earlier request is still running", async () => {
+    useServer();
+    const { user } = open("#/settings?section=boards");
+    const link = await screen.findByLabelText(m.boards.url);
+    await user.type(link, "https://careers.maplewood.example/jobs");
+    let release = holdBack((path, method) => method === "POST" && path === "/api/boards");
+    await user.click(screen.getByRole("button", { name: m.boards.add }));
+    await user.clear(link);
+    await user.type(link, "https://next.example");
+    release();
+    expect(await screen.findByText(m.boards.added("careers.maplewood.example"))).toBeVisible();
+    expect(link).toHaveValue("https://next.example");
+
+    await user.click(screen.getByRole("link", { name: m.settings.sections.mail }));
+    const address = await screen.findByLabelText(m.mail.address);
+    await user.type(address, "sam@gmail.com");
+    await user.type(screen.getByLabelText(m.mail.password), "abcd");
+    release = holdBack((path, method) => method === "POST" && path === "/api/mail/accounts");
+    await user.click(screen.getByRole("button", { name: m.mail.connect }));
+    await user.clear(address);
+    await user.type(address, "other@gmail.com");
+    release();
+    expect(await screen.findByText(m.mail.connected("sam@gmail.com"))).toBeVisible();
+    expect(address).toHaveValue("other@gmail.com");
+    expect(screen.getByLabelText(m.mail.password)).toHaveValue("");
   });
 
   it("is honest that Outlook cannot be connected", async () => {

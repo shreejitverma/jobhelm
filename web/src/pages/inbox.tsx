@@ -13,7 +13,7 @@ import { describe, senderOf } from "../app/inbox-text.ts";
 import { usePanels } from "../app/panels.tsx";
 import { formatAgo, formatList, formatMoment } from "../lib/format.ts";
 import { href, useRoute } from "../lib/router.ts";
-import { ALL_STAGES, isClosed, movesForward } from "../lib/stages.ts";
+import { ALL_STAGES, isClosed, movesForward, SIGNAL_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { SelectField } from "../ui/form.tsx";
@@ -203,7 +203,7 @@ export function SuggestionCard({
 
   const [mode, setMode] = useState<Mode>("offer");
   const [chosenId, setChosenId] = useState<number | null>(matched?.id ?? null);
-  const [chosenStage, setChosenStage] = useState<Stage | null>(proposed);
+  const [chosenStage, setChosenStage] = useState<Stage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [choiceError, setChoiceError] = useState<string>();
@@ -211,7 +211,9 @@ export function SuggestionCard({
   const chosen = applications.find((each) => each.id === chosenId);
   const from = chosen?.stage ?? "saved";
   const stages = ALL_STAGES.filter((to) => to === from || movesForward(from, to));
-  const stage = chosenStage && stages.includes(chosenStage) ? chosenStage : from;
+  // The server proposes a stage only for an application it found, so the email's own is used here.
+  const suggested = SIGNAL_STAGES[reply.signal];
+  const stage = [chosenStage, suggested].find((to) => to && stages.includes(to)) ?? from;
 
   // A link from Today points at one email.
   const asked = params.get("email") === String(suggestion.id);
@@ -371,6 +373,7 @@ export function SuggestionCard({
                 autoFocus
                 onChange={(event) => {
                   setChosenId(Number(event.target.value) || null);
+                  setChosenStage(null);
                   setChoiceError(undefined);
                 }}
               >

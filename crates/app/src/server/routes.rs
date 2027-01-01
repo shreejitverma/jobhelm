@@ -30,6 +30,7 @@ use crate::{
     export,
     jobs::{self, ListedJob},
     mail::{self, MailStatus, NewMailAccount},
+    state::to_the_end,
 };
 
 /// The most a request can hold: long notes and a pasted description fit easily.
@@ -214,7 +215,8 @@ async fn list_boards(State(app): State<App>) -> Answer<Vec<BoardStatus>> {
 }
 
 async fn add_board(State(app): State<App>, Body(board): Body<NewBoard>) -> Answer<BoardStatus> {
-    Ok(Json(boards::add(&app, board).await?))
+    let added = to_the_end(async move { boards::add(&app, board).await });
+    Ok(Json(added.await?))
 }
 
 async fn remove_board(State(app): State<App>, Part(key): Part<String>) -> Done {
@@ -320,17 +322,22 @@ async fn add_mail_account(
     State(app): State<App>,
     Body(account): Body<NewMailAccount>,
 ) -> Answer<MailStatus> {
-    Ok(Json(mail::add_account(&app, account).await?))
+    let added = to_the_end(async move { mail::add_account(&app, account).await });
+    Ok(Json(added.await?))
 }
 
 async fn remove_mail_account(State(app): State<App>, Part(address): Part<String>) -> Done {
-    mail::remove_account(&app, address).await?;
+    let removed = to_the_end(async move { mail::remove_account(&app, address).await });
+    removed.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn sync_mail(State(app): State<App>) -> Answer<MailStatus> {
-    mail::sync(&app).await?;
-    Ok(Json(mail::status(&app).await?))
+    let status = async move {
+        mail::sync(&app).await?;
+        mail::status(&app).await
+    };
+    Ok(Json(to_the_end(status).await?))
 }
 
 async fn suggestions(State(app): State<App>) -> Answer<Vec<Suggestion>> {
@@ -400,7 +407,8 @@ async fn ai_status(State(app): State<App>) -> Answer<AiStatus> {
 }
 
 async fn update_ai(State(app): State<App>, Body(update): Body<AiUpdate>) -> Answer<AiStatus> {
-    Ok(Json(assistant::update(&app, update).await?))
+    let updated = to_the_end(async move { assistant::update(&app, update).await });
+    Ok(Json(updated.await?))
 }
 
 async fn suggested_models(State(app): State<App>) -> Json<&'static [SuggestedModel]> {

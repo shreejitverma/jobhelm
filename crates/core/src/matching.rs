@@ -270,6 +270,16 @@ pub fn names_any(text: &str, companies: &[CompanyName]) -> bool {
     companies.iter().any(|company| contains(&text, &company.0))
 }
 
+/// True when an address is at the own domain of one of the companies. Domains
+/// that many employers or private people share never count.
+#[must_use]
+pub fn is_from_any(address: &str, companies: &[CompanyName]) -> bool {
+    let Some(domain) = own_domain(address) else {
+        return false;
+    };
+    companies.iter().any(|company| company.0.concat() == domain)
+}
+
 /// Lowercase words, split at anything that is not a letter or a digit.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()

@@ -11,7 +11,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use async_imap::imap_proto::{
-    AttributeValue, MailboxDatum, MessageSection, Response, ResponseCode, SectionPath, Status,
+    AttributeValue, Capability, MailboxDatum, MessageSection, Response, ResponseCode, SectionPath,
+    Status,
 };
 use async_imap::{Client, error::Error};
 use jiff::Timestamp;
@@ -30,9 +31,14 @@ const BODY_BYTES: u32 = 256 * 1024;
 pub(crate) trait Connection: AsyncRead + AsyncWrite + Unpin + Debug + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Debug + Send> Connection for T {}
 
+/// Gmail's own search, which leaves out what the user sent, from any address.
+const NOT_SENT: &str = "X-GM-RAW \"-in:sent\" ";
+
 /// A signed-in connection.
 pub(crate) struct Session<S: Connection> {
     inner: async_imap::Session<S>,
+    /// What every search in the open folder starts with.
+    only: &'static str,
 }
 
 /// What the server says about an open folder.
@@ -89,7 +95,7 @@ impl<S: Connection> Session<S> {
             ));
         }
         match patiently(client.login(address, password)).await? {
-            Ok(inner) => Ok(Self { inner }),
+            Ok(inner) => Ok(Self { inner, only: "" }),
             Err((Error::No(_) | Error::Bad(_) | Error::Validate(_), _)) => Err(MailError::SignIn {
                 host: host.to_owned(),
             }),
@@ -146,7 +152,8 @@ impl<S: Connection> Session<S> {
         Ok(folders)
     }
 
-    /// Opens a folder read-only.
+    /// Opens a folder read-only. Searches in it leave out sent mail where the
+    /// server can tell.
     pub(crate) async fn examine(&mut self, folder: &Folder) -> Result<Opened, MailError> {
         let mut opened = Opened::default();
         self.run(&format!("EXAMINE {}", quoted(&folder.raw)?), |answer| {
@@ -163,7 +170,25 @@ impl<S: Connection> Session<S> {
             }
         })
         .await?;
+        self.only = if folder.holds_sent_mail() && self.has_gmail_search().await? {
+            NOT_SENT
+        } else {
+            ""
+        };
         Ok(opened)
+    }
+
+    async fn has_gmail_search(&mut self) -> Result<bool, MailError> {
+        let mut found = false;
+        self.run("CAPABILITY", |answer| {
+            if let Response::Capabilities(all) = answer {
+                found |= all.iter().any(|capability| {
+                    matches!(capability, Capability::Atom(name) if name.eq_ignore_ascii_case("X-GM-EXT-1"))
+                });
+            }
+        })
+        .await?;
+        Ok(found)
     }
 
     /// Messages that arrived on or after `since`, and before `before` if given.
@@ -190,7 +215,8 @@ impl<S: Connection> Session<S> {
 
     async fn search(&mut self, criteria: &str) -> Result<BTreeSet<u32>, MailError> {
         let mut found = BTreeSet::new();
-        self.run(&format!("UID SEARCH {criteria}"), |answer| {
+        let command = format!("UID SEARCH {}{criteria}", self.only);
+        self.run(&command, |answer| {
             if let Response::MailboxData(MailboxDatum::Search(uids)) = answer {
                 found.extend(uids);
             }

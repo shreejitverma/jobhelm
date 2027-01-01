@@ -33,6 +33,11 @@ static SKIPPED: Pattern = Pattern::new(
 );
 
 impl Folder {
+    /// True when sent mail is among its messages too.
+    pub(crate) fn holds_sent_mail(&self) -> bool {
+        self.purpose == Use::All
+    }
+
     /// A folder from a `LIST` answer, or `None` when it cannot be opened.
     pub(crate) fn new(
         raw: &str,

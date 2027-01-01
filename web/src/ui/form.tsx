@@ -15,6 +15,9 @@ type Labelled = {
   className?: string;
 };
 
+/** Empties a field after it was sent, unless something else was typed in the meantime. */
+export const clearIfSent = (sent: string) => (now: string) => (now === sent ? "" : now);
+
 type Ids = { id: string; describedBy: string | undefined };
 
 /** A label, its control, a hint, and an error, tied together for screen readers. */

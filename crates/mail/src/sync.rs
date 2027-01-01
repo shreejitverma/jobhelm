@@ -99,7 +99,8 @@ impl Default for SyncOptions {
 ///
 /// Mail that came before a company was added may have been passed over then.
 /// So for a company its checkpoint does not know, a folder is searched again
-/// from the first day that was read, for that company's name only.
+/// from the first day that was read, for mail that names that company or comes
+/// from its own domain only.
 #[expect(clippy::implicit_hasher, reason = "callers keep a plain HashMap")]
 pub async fn sync(
     account: &Account,
@@ -318,8 +319,10 @@ impl Reader<'_> {
         checkpoint: Option<&Checkpoint>,
     ) -> Result<FolderRead, MailError> {
         let opened = session.examine(folder).await?;
+        // New numbers say nothing about which days were read, so those still count.
+        let since = checkpoint.map_or(self.since, |known| known.since.min(self.since));
         let known = checkpoint.filter(|known| opened.uid_validity == Some(known.uid_validity));
-        let uids = self.new_messages(session, known).await?;
+        let uids = self.new_messages(session, known, since).await?;
 
         let mut replies = self
             .job_mail(session, &uids, |head| is_job_head(head, &self.companies))
@@ -329,8 +332,7 @@ impl Reader<'_> {
             if !added.is_empty() {
                 let mut passed = session.arrived(known.since, None).await?;
                 passed.retain(|uid| *uid <= known.last_uid && !uids.contains(uid));
-                let about_them =
-                    |head: &Head| added.named_in_head(head) && is_job_head(head, &added);
+                let about_them = |head: &Head| added.are_behind(head) && is_job_head(head, &added);
                 replies.extend(self.job_mail(session, &passed, about_them).await?);
             }
         }
@@ -350,7 +352,7 @@ impl Reader<'_> {
                 last_uid: newest
                     .unwrap_or(0)
                     .max(known.map_or(0, |known| known.last_uid)),
-                since: known.map_or(self.since, |known| known.since.min(self.since)),
+                since,
                 companies: self.names.to_vec(),
             }),
             error: None,
@@ -385,13 +387,14 @@ impl Reader<'_> {
         &self,
         session: &mut Session<S>,
         known: Option<&Checkpoint>,
+        since: Date,
     ) -> Result<BTreeSet<u32>, MailError> {
         let Some(known) = known else {
-            return session.arrived(self.since, None).await;
+            return session.arrived(since, None).await;
         };
         let mut uids = session.after(known.last_uid).await?;
-        if self.since < known.since {
-            uids.extend(session.arrived(self.since, Some(known.since)).await?);
+        if since < known.since {
+            uids.extend(session.arrived(since, Some(known.since)).await?);
         }
         Ok(uids)
     }

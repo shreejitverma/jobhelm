@@ -21,7 +21,7 @@ import type {
   SuggestedModel,
 } from "../api/types.ts";
 import { addDays, daysFromToday, isoDate, parseDate, today } from "../lib/format.ts";
-import { movesForward } from "../lib/stages.ts";
+import { movesForward, SIGNAL_STAGES } from "../lib/stages.ts";
 import {
   ADVICE,
   ANSWER,
@@ -275,7 +275,6 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
           ),
         );
       case "POST /refresh":
-        if (state.boards.length === 0) throw new Refusal("Add a job board first.");
         refreshStarted = Date.now();
         return reply(refreshStatus(), 202);
       case "GET /refresh": {
@@ -358,8 +357,8 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(
           state.suggestions.map((each) => {
             const about = state.applications.find((one) => one.id === each.application_id);
-            const stage = each.proposed_stage;
-            const fits = stage !== null && (!about || movesForward(about.stage, stage));
+            const stage = SIGNAL_STAGES[each.reply.signal];
+            const fits = stage !== null && about && movesForward(about.stage, stage);
             return {
               ...each,
               application_id: about?.id ?? null,

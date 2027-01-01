@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api, jobQueryString } from "../api/client.ts";
+import { api, jobQueryString, messageOf } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
-import type { Job, JobQuery, Level, Page, Workplace } from "../api/types.ts";
-import { useBoards, useJob, useTracker } from "../app/data.ts";
+import type { BoardStatus, Job, JobQuery, Level, Page, Workplace } from "../api/types.ts";
+import { NeverRead, neverRead } from "../app/boards.tsx";
+import { useApplicationId, useBoards, useJob, useTracker } from "../app/data.ts";
 import { JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
 import { usePanels } from "../app/panels.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
@@ -11,7 +12,7 @@ import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
 import { Checkbox, ChipGroup, SelectField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
-import { EmptyState, Loaded, Note, PageHeader, PlainText } from "../ui/layout.tsx";
+import { EmptyState, Loaded, Note, PageHeader, PlainText, Skeleton } from "../ui/layout.tsx";
 
 const PAGE_SIZE = 25;
 const TYPING_PAUSE_MS = 250;
@@ -86,6 +87,17 @@ export function JobsPage() {
   if (jobs.data) last.current = jobs.data;
   const shown = { ...jobs, data: jobs.data ?? (jobs.error ? undefined : last.current) };
 
+  // Hiding the last job of a page leaves it empty. The page before it has the rest.
+  const total = jobs.data?.total ?? 0;
+  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const isPastEnd = jobs.data?.items.length === 0 && total > 0 && filters.page > lastPage;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the filters are in the address already
+  useEffect(() => {
+    if (isPastEnd) {
+      navigate("jobs", addressOf({ ...filters, page: lastPage }, selectedId), true);
+    }
+  }, [isPastEnd, lastPage]);
+
   const active =
     filters.levels.length +
     filters.workplaces.length +
@@ -113,8 +125,13 @@ export function JobsPage() {
       <Loaded resource={shown} rows={5}>
         {(page) => {
           const empty = page.items.length === 0;
+          if (empty && page.total > 0) return <Skeleton rows={5} />;
           const list = empty ? (
-            <NoJobs watching={boards.data?.length !== 0} onClear={clear} />
+            <NoJobs
+              boards={boards.data}
+              filtered={active > 0 || filters.text !== ""}
+              onClear={clear}
+            />
           ) : (
             <>
               <ul aria-label={m.jobs.listLabel} className="divide-y rounded-card border bg-card">
@@ -150,6 +167,7 @@ export function JobsPage() {
                     key={selected.id}
                     job={selected}
                     loading={opened.loading}
+                    error={opened.error}
                     onRetry={opened.reload}
                     back={href("jobs", addressOf(filters))}
                   />
@@ -168,8 +186,24 @@ export function JobsPage() {
   );
 }
 
-function NoJobs({ watching, onClear }: { watching: boolean; onClear: () => void }) {
-  return watching ? (
+function NoJobs({
+  boards,
+  filtered,
+  onClear,
+}: {
+  boards: BoardStatus[] | undefined;
+  filtered: boolean;
+  onClear: () => void;
+}) {
+  const unread = neverRead(boards);
+  if (unread.length > 0) {
+    return (
+      <NeverRead boards={unread}>
+        {filtered && <Button onClick={onClear}>{m.jobs.clear}</Button>}
+      </NeverRead>
+    );
+  }
+  return boards?.length !== 0 ? (
     <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
       <Button onClick={onClear}>{m.jobs.clear}</Button>
     </EmptyState>
@@ -354,10 +388,12 @@ function Pager({ filters, total }: { filters: JobFilters; total: number }) {
 function Description({
   job,
   loading,
+  error,
   onRetry,
 }: {
   job: Job;
   loading: boolean;
+  error: unknown;
   onRetry: () => void;
 }) {
   if (job.description) {
@@ -370,7 +406,8 @@ function Description({
       </p>
     );
   }
-  if (job.description_error) {
+  const reason = error === undefined ? job.description_error : messageOf(error);
+  if (reason) {
     return (
       <Note
         tone="warn"
@@ -381,7 +418,7 @@ function Description({
           </Button>
         }
       >
-        {job.description_error}
+        {reason}
       </Note>
     );
   }
@@ -391,19 +428,28 @@ function Description({
 function JobDetail({
   job,
   loading,
+  error,
   onRetry,
   back,
 }: {
   job: Job;
   /** True while the description may still arrive. */
   loading: boolean;
+  /** Why the job could not be read on its own. */
+  error: unknown;
   onRetry: () => void;
   back: string;
 }) {
   const tracker = useTracker();
   const { openApplication } = usePanels();
   const heading = useRef<HTMLHeadingElement>(null);
-  const applicationId = job.application_id;
+  const applicationId = useApplicationId()(job);
+  const [busy, setBusy] = useState(false);
+  const run = async (change: Promise<void>) => {
+    setBusy(true);
+    await change;
+    setBusy(false);
+  };
 
   useEffect(() => {
     // On a phone the job replaces the list, so start at its top.
@@ -450,10 +496,19 @@ function JobDetail({
       <div className="mt-6 flex flex-wrap gap-3">
         {applicationId === null ? (
           <>
-            <Button look="primary" icon="bookmark" onClick={() => void tracker.track(job, "saved")}>
+            <Button
+              look="primary"
+              icon="bookmark"
+              disabled={busy}
+              onClick={() => void run(tracker.track(job, "saved"))}
+            >
               {m.jobs.save}
             </Button>
-            <Button icon="send" onClick={() => void tracker.track(job, "applied")}>
+            <Button
+              icon="send"
+              disabled={busy}
+              onClick={() => void run(tracker.track(job, "applied"))}
+            >
               {m.jobs.applied}
             </Button>
           </>
@@ -469,8 +524,9 @@ function JobDetail({
           <Button
             look="quiet"
             icon="hide"
+            disabled={busy}
             aria-label={job.hidden ? undefined : m.jobs.hideLabel(job.title)}
-            onClick={() => void tracker.setHidden(job, !job.hidden)}
+            onClick={() => void run(tracker.setHidden(job, !job.hidden))}
           >
             {job.hidden ? m.jobs.unhide : m.jobs.hide}
           </Button>
@@ -487,7 +543,7 @@ function JobDetail({
       </p>
       <div className="mt-7 border-t pt-6">
         <h3 className="mb-3 font-bold">{m.jobs.descriptionTitle}</h3>
-        <Description job={job} loading={loading} onRetry={onRetry} />
+        <Description job={job} loading={loading} error={error} onRetry={onRetry} />
       </div>
     </article>
   );

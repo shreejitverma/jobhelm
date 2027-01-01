@@ -267,6 +267,46 @@ describe("the application panel", () => {
     });
   });
 
+  it("asks before Cancel throws away a new application", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: m.pipeline.add }));
+    await user.type(screen.getByLabelText(m.application.company), "Acme");
+    await user.click(screen.getByRole("button", { name: m.common.cancel }));
+    await user.click(screen.getByRole("button", { name: m.application.keepEditing }));
+    expect(screen.getByLabelText(m.application.company)).toHaveValue("Acme");
+    expect(changes(server)).toEqual([]);
+  });
+
+  it("does not count an application that is only saved as sent", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: m.pipeline.add }));
+    await user.type(screen.getByLabelText(m.application.company), "Acme");
+    await user.type(screen.getByLabelText(m.application.role), "Nurse");
+    await user.selectOptions(screen.getByLabelText(m.application.stage), "saved");
+    const panel = within(screen.getByRole("dialog"));
+    await user.click(panel.getByRole("button", { name: m.application.create }));
+    await screen.findByText(m.application.created("Acme"));
+    expect(server.state.applications.at(-1)).toMatchObject({ stage: "saved", applied_on: null });
+  });
+
+  it("keeps a typed date when the stage goes back to Saved", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: m.pipeline.add }));
+    await user.type(screen.getByLabelText(m.application.company), "Acme");
+    await user.type(screen.getByLabelText(m.application.role), "Nurse");
+    fireEvent.change(screen.getByLabelText(m.application.appliedOn), {
+      target: { value: "2026-11-02" },
+    });
+    await user.selectOptions(screen.getByLabelText(m.application.stage), "saved");
+    const panel = within(screen.getByRole("dialog"));
+    await user.click(panel.getByRole("button", { name: m.application.create }));
+    await screen.findByText(m.application.created("Acme"));
+    expect(server.state.applications.at(-1)?.applied_on).toBe("2026-11-02");
+  });
+
   it("asks before unsaved changes are lost", async () => {
     useServer();
     const { user } = open("#/pipeline");
@@ -320,6 +360,37 @@ describe("the application panel", () => {
     );
     expect(changes(server)).toEqual([]);
   });
+});
+
+it("takes back the date when a card goes to Applied and back to Saved", async () => {
+  const server = useServer();
+  const saved = server.state.applications.find((each) => each.stage === "saved");
+  if (!saved) throw new Error("nothing is saved");
+  const label = m.pipeline.moveLabel(saved.role, saved.company);
+  const { user } = open("#/pipeline");
+  (await screen.findByRole("button", { name: label })).focus();
+  await user.keyboard("{Enter}{ArrowDown}{Enter}");
+  await screen.findByText(m.pipeline.moved(saved.company, m.stages.applied));
+  expect(stored(server, saved.id)?.applied_on).not.toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: label })).toHaveFocus());
+  await user.keyboard("{Enter}{Home}{Enter}");
+  await screen.findByText(m.pipeline.moved(saved.company, m.stages.saved));
+  expect(stored(server, saved.id)).toMatchObject({ stage: "saved", applied_on: null });
+});
+
+it("says when a search only fits finished applications", async () => {
+  useServer();
+  const { user } = open("#/pipeline?finished=true");
+  await screen.findByRole("button", { name: "Electrician" });
+  const finished = document.querySelector<HTMLElement>('[data-stage="rejected"] li button');
+  const role = finished?.textContent ?? "";
+  expect(role).not.toBe("");
+  await user.click(screen.getByRole("checkbox", { name: m.pipeline.showClosed }));
+  await user.type(screen.getByRole("searchbox", { name: m.pipeline.search }), role);
+  expect(await screen.findByText(/finished applications? match/)).toBeVisible();
+  expect(screen.queryByText(m.pipeline.noMatchTitle)).toBeNull();
+  await user.click(screen.getByRole("button", { name: m.pipeline.showClosed }));
+  expect(await screen.findByRole("button", { name: role })).toBeVisible();
 });
 
 it("sorts the table and says which way", async () => {

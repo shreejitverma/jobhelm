@@ -26,6 +26,8 @@ struct Mailbox {
     attributes: &'static str,
     validity: u32,
     mail: Vec<Mail>,
+    /// Messages that Gmail's search says were sent.
+    sent: Vec<u32>,
 }
 
 /// How the server misbehaves.
@@ -54,6 +56,7 @@ struct Server {
     folders: Arc<Mutex<Vec<Mailbox>>>,
     log: Arc<Mutex<Vec<String>>>,
     fault: Fault,
+    is_gmail: bool,
 }
 
 fn mail(uid: u32, from: &str, subject: &str, body: &str) -> Mail {
@@ -70,6 +73,7 @@ fn inbox(mail: Vec<Mail>) -> Mailbox {
         attributes: "",
         validity: 1,
         mail,
+        sent: Vec::new(),
     }
 }
 
@@ -163,6 +167,10 @@ impl Server {
                 text + &format!("* LIST ({}) \"/\" \"{}\"\r\n", f.attributes, f.name)
             }));
         }
+        if command == "CAPABILITY" {
+            let more = if self.is_gmail { " X-GM-EXT-1" } else { "" };
+            return done(format!("* CAPABILITY IMAP4rev1 UNSELECT{more}\r\n"));
+        }
         if let Some(name) = command.strip_prefix("EXAMINE ") {
             let name = name.trim_matches('"');
             if self.fault == Fault::HangUp(Box::leak(name.to_owned().into_boxed_str())) {
@@ -183,7 +191,18 @@ impl Server {
             if self.fault == Fault::CutSearch {
                 return None;
             }
-            let uids: Vec<String> = search(open, criteria).iter().map(u32::to_string).collect();
+            let (criteria, left_out) = match criteria.strip_prefix("X-GM-RAW \"-in:sent\" ") {
+                Some(criteria) => {
+                    assert!(self.is_gmail, "only Gmail knows this search");
+                    (criteria, open.sent.as_slice())
+                }
+                None => (criteria, &[][..]),
+            };
+            let uids: Vec<String> = search(open, criteria)
+                .iter()
+                .filter(|uid| !left_out.contains(uid))
+                .map(u32::to_string)
+                .collect();
             return done(format!("* SEARCH {}\r\n", uids.join(" ")));
         }
         if let Some(fetch) = command.strip_prefix("UID FETCH ") {
@@ -436,6 +455,30 @@ async fn a_renumbered_folder_is_read_again_with_the_same_ids() {
 }
 
 #[tokio::test]
+async fn a_renumbered_folder_is_read_from_the_first_day_that_was_read() {
+    let known = mail(7, "a@acme.example", "Interview", "x");
+    let server = Server::new(vec![inbox(vec![known])]);
+    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let since = first[0].checkpoint.as_ref().unwrap().since;
+    server.change(|folders| {
+        let mut missed = mail(2, "a@acme.example", "Job offer", "y");
+        missed.day = 20;
+        folders[0].validity = 2;
+        folders[0].mail[0].uid = 1;
+        folders[0].mail.push(missed);
+    });
+    // By now, thirty days back no longer reach the offer.
+    let later = "2027-03-01T12:00:00Z".parse().unwrap();
+    let known = checkpoints(&first);
+    let options = SyncOptions::default();
+    let second = sync_over(&server, &account(), PASSWORD, &known, &options, later)
+        .await
+        .unwrap();
+    assert_eq!(subjects(&second), ["Interview", "Job offer"]);
+    assert_eq!(second[0].checkpoint.as_ref().unwrap().since, since);
+}
+
+#[tokio::test]
 async fn more_days_later_reach_further_back_without_repeating() {
     let mut old = mail(1, "a@acme.example", "Interview in November", "x");
     old.day = -37;
@@ -602,6 +645,42 @@ async fn gmail_is_read_once_through_all_mail() {
 }
 
 #[tokio::test]
+async fn mail_the_user_sent_from_another_address_is_not_a_reply() {
+    let all_mail = || Mailbox {
+        name: "[Gmail]/All Mail",
+        attributes: "\\All \\HasNoChildren",
+        sent: vec![2, 4],
+        ..inbox(vec![
+            mail(1, "a@acme.example", "Interview", "x"),
+            mail(2, "Me <m.e@alias.example>", "Application for Nurse", "private"),
+        ])
+    };
+    let mut server = Server::new(vec![all_mail()]);
+    server.is_gmail = true;
+    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    assert_eq!(subjects(&first), ["Interview"]);
+    assert_eq!(server.bodies().len(), 1, "sent mail is never downloaded");
+
+    server.change(|folders| {
+        folders[0].mail.extend([
+            mail(3, "a@acme.example", "Job offer", "y"),
+            mail(4, "Me <m.e@alias.example>", "Re: Job offer", "private"),
+        ]);
+    });
+    let second = server
+        .sync(&checkpoints(&first), &SyncOptions::default())
+        .await;
+    assert_eq!(subjects(&second), ["Job offer"]);
+    assert_eq!(second[0].checkpoint.as_ref().unwrap().last_uid, 4);
+
+    // A server that cannot tell is still read.
+    let other = Server::new(vec![all_mail()]);
+    let reads = other.sync(&HashMap::new(), &SyncOptions::default()).await;
+    assert_eq!(reads[0].error, None);
+    assert_eq!(reads[0].read, 2);
+}
+
+#[tokio::test]
 async fn an_account_without_folders_is_an_error() {
     let server = Server::new(Vec::new());
     assert_eq!(
@@ -675,6 +754,26 @@ async fn mail_from_before_a_company_was_added_is_found_later() {
         log.iter().filter(|line| line.contains("SINCE")).count()
     };
     assert_eq!(searches(&server), 2);
+}
+
+#[tokio::test]
+async fn mail_from_the_own_domain_of_a_company_is_found_now_and_later() {
+    let server = Server::new(vec![inbox(vec![
+        mail(1, "Jane Doe <jane@initech.example>", "Tuesday at 10?", "x"),
+        mail(2, "Jane Doe <jane@gmail.com>", "Tuesday at 10?", "private"),
+    ])]);
+    let options = SyncOptions {
+        companies: vec!["Initech Ltd".to_owned()],
+        ..SyncOptions::default()
+    };
+    let now = server.sync(&HashMap::new(), &options).await;
+    assert_eq!(now[0].replies.len(), 1);
+    assert_eq!(now[0].replies[0].from_address, "jane@initech.example");
+
+    let before = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    assert_eq!(subjects(&before), Vec::<&str>::new());
+    let later = server.sync(&checkpoints(&before), &options).await;
+    assert_eq!(later[0].replies, now[0].replies);
 }
 
 #[tokio::test]

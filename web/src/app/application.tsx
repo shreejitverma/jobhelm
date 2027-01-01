@@ -3,15 +3,23 @@ import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, ApplicationDraft, Stage } from "../api/types.ts";
 import { formatDate, formatMoment } from "../lib/format.ts";
-import { href } from "../lib/router.ts";
-import { ALL_STAGES, draftOf, emptyDraft, withStage } from "../lib/stages.ts";
+import { ALL_STAGES, draftOf, emptyDraft, isSent, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
-import { ConfirmDialog, Dialog } from "../ui/dialog.tsx";
+import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
 import { SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Loaded, Note, StageDot } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
-import { applicationsChanged, differences, useApplications, useHistory } from "./data.ts";
+import {
+  applicationsChanged,
+  differences,
+  filledDay,
+  forgetApplication,
+  rememberFilledDay,
+  showApplication,
+  useApplications,
+  useHistory,
+} from "./data.ts";
 
 type Errors = { company?: string; role?: string; url?: string; next_action?: string };
 
@@ -40,8 +48,14 @@ function tidy(draft: ApplicationDraft): ApplicationDraft {
 }
 
 /** The form's state: the draft, its problems, and how to send it. */
-function useDraft(start: ApplicationDraft, send: (draft: ApplicationDraft) => Promise<void>) {
+function useDraft(
+  start: ApplicationDraft,
+  /** The day the application was sent, when JobHelm filled it in and the user did not. */
+  startFilled: string | null,
+  send: (draft: ApplicationDraft, filled: string | null) => Promise<void>,
+) {
   const [draft, setDraft] = useState(start);
+  const [filled, setFilled] = useState(startFilled);
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -58,7 +72,7 @@ function useDraft(start: ApplicationDraft, send: (draft: ApplicationDraft) => Pr
     setBusy(true);
     setFailure(undefined);
     try {
-      await send(tidy(draft));
+      await send(tidy(draft), filled);
     } catch (error) {
       setFailure(messageOf(error));
     } finally {
@@ -66,21 +80,26 @@ function useDraft(start: ApplicationDraft, send: (draft: ApplicationDraft) => Pr
     }
   };
 
-  return { draft, setDraft, errors, failure, busy, submit };
+  return { draft, setDraft, filled, setFilled, errors, failure, busy, submit };
 }
 
 function Fields({
-  draft,
-  setDraft,
-  errors,
+  form: { draft, setDraft, filled, setFilled, errors, busy },
+  wasSent,
 }: {
-  draft: ApplicationDraft;
-  setDraft: (draft: ApplicationDraft) => void;
-  errors: Errors;
+  form: ReturnType<typeof useDraft>;
+  /** True when it is stored as sent. */
+  wasSent: boolean;
 }) {
   const set = (change: Partial<ApplicationDraft>) => setDraft({ ...draft, ...change });
+  const setStage = (stage: Stage) => {
+    const next = withStage(draft, stage, { day: filled, wasSent });
+    if (next.applied_on !== draft.applied_on) setFilled(next.applied_on);
+    setDraft(next);
+  };
   return (
-    <div className="space-y-5">
+    // Nothing can be typed while it is being saved, since the form closes after that.
+    <fieldset disabled={busy} className="min-w-0 space-y-5">
       <div className="grid gap-5 sm:grid-cols-2">
         <TextField
           label={m.application.company}
@@ -103,7 +122,7 @@ function Fields({
         <SelectField
           label={m.application.stage}
           value={draft.stage}
-          onChange={(event) => setDraft(withStage(draft, event.target.value as Stage))}
+          onChange={(event) => setStage(event.target.value as Stage)}
         >
           {ALL_STAGES.map((stage) => (
             <option key={stage} value={stage}>
@@ -115,7 +134,10 @@ function Fields({
           label={m.application.appliedOn}
           type="date"
           value={draft.applied_on ?? ""}
-          onChange={(event) => set({ applied_on: event.target.value || null })}
+          onChange={(event) => {
+            setFilled(null);
+            set({ applied_on: event.target.value || null });
+          }}
         />
       </div>
       <TextField
@@ -153,7 +175,7 @@ function Fields({
         placeholder={m.application.notesPlaceholder}
         onChange={(event) => set({ notes: event.target.value })}
       />
-    </div>
+    </fieldset>
   );
 }
 
@@ -169,24 +191,27 @@ export function AddApplication({
   const notify = useNotify();
   const formId = useId();
   const [first] = useState<ApplicationDraft>(() => ({ ...emptyDraft(), ...start }));
-  const [leaving, setLeaving] = useState(false);
-  const form = useDraft(first, async (draft) => {
+  const filledAtFirst = start.applied_on === undefined ? first.applied_on : null;
+  const form = useDraft(first, filledAtFirst, async (draft, filled) => {
     const added = await api.addApplication(draft);
-    await applicationsChanged();
+    rememberFilledDay(added.id, filled);
+    showApplication(added);
     notify.say(m.application.created(added.company));
     onAdded?.(added);
     onClose();
+    void applicationsChanged();
   });
   const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
+  const unsaved = useUnsaved(changed, onClose);
 
   return (
     <Dialog
       side
       title={m.application.addTitle}
-      onClose={() => (changed ? setLeaving(true) : onClose())}
+      onClose={unsaved.close}
       footer={
         <>
-          <Button look="quiet" onClick={onClose}>
+          <Button look="quiet" onClick={unsaved.close}>
             {m.common.cancel}
           </Button>
           <Button look="primary" type="submit" form={formId} busy={form.busy}>
@@ -203,23 +228,10 @@ export function AddApplication({
             </Note>
           </div>
         )}
-        <Fields {...form} />
+        <Fields form={form} wasSent={false} />
       </form>
-      {leaving && <DiscardDialog onDiscard={onClose} onStay={() => setLeaving(false)} />}
+      {unsaved.question}
     </Dialog>
-  );
-}
-
-function DiscardDialog({ onDiscard, onStay }: { onDiscard: () => void; onStay: () => void }) {
-  return (
-    <ConfirmDialog
-      title={m.application.discardTitle}
-      body={m.application.discardBody}
-      confirm={m.application.discard}
-      cancel={m.application.keepEditing}
-      onConfirm={onDiscard}
-      onCancel={onStay}
-    />
   );
 }
 
@@ -245,7 +257,7 @@ function EditApplication({
 }) {
   const notify = useNotify();
   const formId = useId();
-  const [asking, setAsking] = useState<"leave" | "delete" | null>(null);
+  const [asking, setAsking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string>();
   // What the form was filled from. The application itself can change while this is open.
@@ -255,9 +267,9 @@ function EditApplication({
   // A card opened while its own move is being saved gets its version a moment later.
   const isSame = Object.keys(differences(draftOf(application), first)).length === 0;
   const { updated_at } = isSame ? application : base;
-  const form = useDraft(first, async (draft) => {
+  const form = useDraft(first, filledDay(base.id), async (draft, filled) => {
     try {
-      await api.updateApplication(base.id, { ...draft, updated_at });
+      showApplication(await api.updateApplication(base.id, { ...draft, updated_at }));
     } catch (error) {
       if (!isConflict(error)) throw error;
       const now = (await api.applications()).find((each) => each.id === base.id);
@@ -266,9 +278,10 @@ function EditApplication({
       void applicationsChanged();
       return;
     }
-    await applicationsChanged();
+    rememberFilledDay(base.id, filled);
     notify.say(m.application.saved);
     onClose();
+    void applicationsChanged();
   });
   const mine = differences(tidy(form.draft), first);
   const continueFrom = (now: Application, kept: Partial<ApplicationDraft>) => {
@@ -277,6 +290,7 @@ function EditApplication({
     setNewer(undefined);
   };
   const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
+  const unsaved = useUnsaved(changed, onClose);
 
   const remove = async () => {
     setDeleting(true);
@@ -285,8 +299,9 @@ function EditApplication({
       await api.deleteApplication(base.id, updated_at);
       notify.say(m.application.deleted(application.company));
       onClose();
+      forgetApplication(base.id);
       // Its history is gone too, so that is not asked for again.
-      await invalidate("applications", "overview", "jobs");
+      void invalidate("applications", "overview", "suggestions", "jobs");
     } catch (error) {
       if (isConflict(error)) {
         const all = await api.applications().catch(() => []);
@@ -305,10 +320,10 @@ function EditApplication({
       side
       title={application.role}
       subtitle={<p className="text-sm text-muted-foreground">{application.company}</p>}
-      onClose={() => (changed ? setAsking("leave") : onClose())}
+      onClose={unsaved.close}
       footer={
         <>
-          <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking("delete")}>
+          <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking(true)}>
             {m.application.delete}
           </Button>
           <Button
@@ -331,8 +346,7 @@ function EditApplication({
           <LinkButton
             size="small"
             icon="jobs"
-            href={href("jobs", { job: application.job_id })}
-            onClick={onClose}
+            {...unsaved.link("jobs", { job: application.job_id })}
           >
             {m.application.viewJob}
           </LinkButton>
@@ -341,11 +355,10 @@ function EditApplication({
           <LinkButton
             size="small"
             icon="cv"
-            href={href("cv", {
+            {...unsaved.link("cv", {
               job: application.job_id,
               name: m.common.at(application.role, application.company),
             })}
-            onClick={onClose}
           >
             {m.application.checkCv}
           </LinkButton>
@@ -367,11 +380,11 @@ function EditApplication({
             onUseNewer={() => continueFrom(newer, {})}
           />
         )}
-        <Fields {...form} />
+        <Fields form={form} wasSent={isSent(base.stage)} />
       </form>
       <History id={application.id} />
-      {asking === "leave" && <DiscardDialog onDiscard={onClose} onStay={() => setAsking(null)} />}
-      {asking === "delete" && (
+      {unsaved.question}
+      {asking && (
         <ConfirmDialog
           title={m.application.deleteTitle}
           body={m.application.deleteBody(application.role, application.company)}
@@ -379,7 +392,7 @@ function EditApplication({
           busy={deleting}
           error={deleteError}
           onConfirm={() => void remove()}
-          onCancel={() => setAsking(null)}
+          onCancel={() => setAsking(false)}
         />
       )}
     </Dialog>

@@ -4,7 +4,8 @@ Reads employer replies over IMAP without changing the mailbox.
 
 - Folders are opened with `EXAMINE`, and messages are fetched with `BODY.PEEK`.
 - Sender and subject decide what is job mail; no other body is downloaded.
-- Gmail is read through All Mail. Elsewhere Sent, Drafts, Trash, and Junk are skipped.
+  Mail from the own domain of a tracked employer counts, but never from a domain that many share, such as gmail.com or greenhouse.io.
+- Gmail is read through All Mail, without what the user sent. Elsewhere Sent, Drafts, Trash, and Junk are skipped.
 - A checkpoint is returned only for a folder that was read completely.
 
 ## Why commands bypass the library's helpers

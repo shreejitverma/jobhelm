@@ -14,8 +14,8 @@ static HYPOTHETICAL: Pattern = Pattern::new(
     r"\bif\ (your | you\ (are | were | have | meet | do | don't | haven't | wish | need | progress) | we | selected | successful | shortlisted
         | there | this | it | invited | chosen | an?\b | the\b)
     | \b(should | were)\ (you | your | we)\ | \b(we | you | they | team | recruiter | employer)\ (may | might)\b
-    | \bonce\ (we | our | your\ application | the\ (team | hiring)) | \bin\ the\ event\b | \bassume\b
-    | \b(shortlisted | selected | successful | suitable | qualified)\ (candidates | applicants)\ (will | may | are | would | can | receive)
+    | \bwhether\ (we | your | to | or\ not)\b | \bonce\ (we | our | your\ application | the\ (team | hiring)) | \bin\ the\ event\b | \bassume\b
+    | \b(shortlisted | selected | successful | suitable | qualified)\ (candidates | applicants)\ (will | may | are | would | can | receive | to\b)
     | \b(candidates | applicants)\ (will | are | may | can)\b | \bonly\ (candidates | applicants | those)
     | \b(our | the)\ (interview | hiring | recruitment | selection | application)\ process\ (is | has | includes | consists | involves | usually | typically)
     | \b(usually | typically | normally)\b | \bany\ (job\ )?offers?\b | \b(fraud | scam)",
@@ -31,10 +31,10 @@ static NEGATED: Pattern = Pattern::new(
 
 static OFFER: Pattern = Pattern::new(
     r"\b(pleased | delighted | happy | excited | thrilled | glad | proud | like | love | honou?red | pleasure)\ to\ (formally\ |officially\ |now\ |be\ able\ to\ )*
-        (offer\ you | extend\b.{0,40}\boffer\b | make\ you\b.{0,20}\boffer\b | confirm\b.{0,30}\b(job | employment | your | formal | our)\ offer\b)
-    | \b(decided | agreed | chosen)\ to\ offer\ you\b
+        (offer\ you\b.{0,80}\b(role | position | post | job | vacancy | place | employment | contract | apprenticeship | internship | placement | traineeship)\b | extend\b.{0,40}\boffer\b | make\ you\b.{0,20}\boffer\b | confirm\b.{0,30}\b(job | employment | your | formal | our)\ offer\b)
+    | \b(decided | agreed | chosen)\ to\ offer\ you\b.{0,80}\b(role | position | post | job | vacancy | place | employment | contract | apprenticeship | internship | placement | traineeship)\b
     | \b(job | role | position | post)\ is\ yours\b
-    | \bwe\ are\ offering\ you\b
+    | \bwe\ are\ offering\ you\b.{0,80}\b(role | position | post | job | vacancy | place | employment | contract | apprenticeship | internship | placement | traineeship)\b
     | \b(attached | enclosed | find | sign | review | send\w* | sent)\b.{0,40}\b(offer\ letter | letter\ of\ offer | offer\ of\ employment | contract\ of\ employment | employment\ contract | formal\ offer)\b
     | \b(offer\ letter | letter\ of\ offer | offer\ of\ employment | formal\ offer | contract\ of\ employment | employment\ contract)\b.{0,30}\b(attached | enclosed | below | ready)\b
     | \b(accept | sign | countersign)\ (and\ return\ )?(this | our | your | the)\ (job\ |formal\ )?offer\b
@@ -44,7 +44,8 @@ static OFFER: Pattern = Pattern::new(
 /// Things that are offered without being a job.
 static OFFERED_OTHER: Pattern = Pattern::new(
     r"\b(offer\ you | offering\ you | selected | chosen | successful)\b.{0,70}\b(interview\w* | call | chat | slot | discount | free | trial | assessment | feedback
-        | voucher | coupon | coaching | opportunity\ to\ (meet | speak | talk | discuss | interview) | next\ (stage | round | step) | shortlist\w*)\b",
+        | voucher | coupon | coaching | opportunity\ to\ (meet | speak | talk | discuss | interview) | next\ (stage | round | step) | shortlist\w*
+        | (following | available | these | some | several)\ (times | dates | slots) | (technical | skills? | aptitude | online | written | practical | typing | coding)\ (test | exercise | task))\b",
 );
 static OFFER_SUBJECT: Pattern = Pattern::new(
     r"\b(job\ offer | offer\ letter | letter\ of\ offer | offer\ of\ (employment | a\ (job | place | position | role)) | employment\ offer | formal\ offer | your\ offer | contract\ of\ employment | employment\ contract)\b
@@ -63,12 +64,12 @@ static REJECTION: Pattern = Pattern::new(
     | \b(mov\w+ | go(ing | ne)? | went | proceed\w* | progress\w* | continu\w+)\ (forward\ |ahead\ )?with\ (candidates? | applicants? | someone | people)\ (else | who | whose | that | with)\b
     | \b(in | go(ing | ne)? | mov\w+ | took | taken)\ (in\ )?(a | another)\ different\ direction\b | \b(in | go(ing)?)\ another\ direction\b
     | \b(not | won't | unable\ to | cannot | can't)\ (be\ )?(able\ to\ )?(invit(e | ing) | interview(ing)? | shortlist(ing)? | select(ing)? | hir(e | ing) | offer(ing)?)\ you\ (to | for | an?\b | the\b | on\ this | at\ this)
-    | \b(have | has | had)\ (now\ |already\ |since\ |just\ |recently\ )*(filled | closed | appointed\ (to | someone))\ (this | the | our)?\ ?(\w+\ )?(position | role | vacancy | post | job | opening)?\b
+    | \b(have | has | had)\ (now\ |already\ |since\ |just\ |recently\ )*(filled | closed | appointed\ (someone\ )?(to | for))\ (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\b
     | \b(chosen | selected | decided | offered | appointed | pursu\w+ | hired | shortlisted | favou?r\ of)\b.{0,60}\b(another | other | different | stronger | internal | more\ (suitable | qualified | experienced))\ (candidate | applicant | individual)s?\b
     | \b(candidates? | applicants? | others | someone)\ (who | whose)\b.{0,60}\b(more\ closely | closer | better | more\ relevant | stronger)\b
     | \b(application | candidacy | interview | you)\b.{0,50}\b(was | were | has | have | is | are | been)\b.{0,20}\b(unsuccessful | not\ (been\ )?(successful | selected | shortlisted | chosen | accepted) | declined | rejected)\b
     | \bnot\ (be\ )?(been\ )?(successful | selected | shortlisted | chosen)\ (for | on | to | in | at)\b
-    | \b(position | role | vacancy | post | job | opening)\ (has | have)\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?(filled | closed | cancelled | canceled | withdrawn)\b
+    | \b((position | role | vacancy | post | job | opening)\ has | (positions | roles | vacancies | posts | jobs | openings)\ have)\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?(filled | closed | cancelled | canceled | withdrawn)\b
     | \b(position | role | vacancy | post | job | opening)\ is\ no\ longer\ (available | open)
     | \bregret\ to\ (inform | advise | tell | say | let | notify)\b | \bregret\ that\ (we | your | you)\b
     | \b(unable | not\ able | not\ in\ a\ position | not\ going)\ to\ (offer | extend)\b.{0,30}\b(position | role | job | post | place | offer | interview | employment | internship | placement | apprenticeship)\b
@@ -80,7 +81,8 @@ static REJECTION: Pattern = Pattern::new(
 );
 /// A plan changed, but the application goes on.
 static REJECTION_TRAP: Pattern = Pattern::new(
-    r"\b(reschedul\w* | postpon\w* | another\ (date | time | day) | different\ (date | time | day) | sponsor\w* | relocation | technical\ issue)\b",
+    r"\b(reschedul\w* | postpon\w* | another\ (date | time | day) | different\ (date | time | day) | sponsor\w* | relocation | technical\ issue
+        | (cannot | can't | unable\ to | not\ able\ to)\ (proceed | progress | continue | move | take | go | consider)\b.{0,80}\b(until | unless | without) | application\ (window | period | deadline))\b",
 );
 static REJECTION_SUBJECT: Pattern = Pattern::new(
     r"\b(unsuccessful | not\ (been\ )?(selected | successful | shortlisted) | regret | (position | role | vacancy)\ (has\ been\ |is\ )?(filled | closed)
@@ -88,7 +90,7 @@ static REJECTION_SUBJECT: Pattern = Pattern::new(
 );
 
 static ASSESSMENT: Pattern = Pattern::new(
-    r"\b(complete | take | finish | start | begin | invit\w+ | sit | attend | access | submit | do | attached | attempt | link\ to | sent\ you | assigned | return | record | prepare | send\ you)\b.{0,90}
+    r"\b(complete | take | finish | (selected | chosen | shortlisted)\ for | start | begin | invit\w+ | sit | attend | access | submit | do | attached | attempt | link\ to | sent\ you | assigned | return | record | prepare | send\ you)\b.{0,90}
         \b(assessments? | coding\ (challenge | test | exercise | assessment) | take[-\ ]home | homework\ assignment
         | (skills? | aptitude | online | technical | written | practical | situational\ judge?ment | psychometric | personality | typing | numerical | language | proofreading | writing | translation | drawing | design | knowledge | screening | paid | literacy | numeracy)\ (test | tests | exercise | exam | questionnaire | task)
         | case\ study | work\ sample | hackerrank | codility | codesignal | testgorilla | one-way\ (video\ )?interview | on-demand\ (video\ )?interview | trial\ task | sample\ lesson\ plan)\b

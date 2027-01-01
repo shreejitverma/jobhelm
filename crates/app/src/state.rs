@@ -9,6 +9,8 @@ use crate::{
     services::Services,
 };
 
+const WENT_WRONG: &str = "Something went wrong inside JobHelm. Please try again.";
+
 /// A running JobHelm. Cloning it is cheap and shares everything.
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
@@ -77,14 +79,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs a change of several steps to its end. The server drops a request when
+/// the browser hangs up, as on a reload, and the change must not stop halfway.
+pub(crate) async fn to_the_end<T: Send + 'static>(
+    change: impl Future<Output = Result<T, Problem>> + Send + 'static,
+) -> Result<T, Problem> {
+    tokio::spawn(change)
+        .await
+        .unwrap_or_else(|_| Err(Problem::new(Kind::Internal, WENT_WRONG)))
+}
+
 /// Runs blocking work. A panic in it becomes a problem to report.
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Problem> {
-    tokio::task::spawn_blocking(work).await.map_err(|_| {
-        Problem::new(
-            Kind::Internal,
-            "Something went wrong inside JobHelm. Please try again.",
-        )
-    })
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Problem::new(Kind::Internal, WENT_WRONG))
 }

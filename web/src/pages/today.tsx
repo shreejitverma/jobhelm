@@ -1,8 +1,11 @@
+import { useState } from "react";
 import { api, jobQueryString } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
 import type { Application, Job, Overview, StaleApplication, Suggestion } from "../api/types.ts";
+import { NeverRead, neverRead } from "../app/boards.tsx";
 import {
   isMailRead,
+  useApplicationId,
   useApplications,
   useBoards,
   useMail,
@@ -282,7 +285,9 @@ function NewJobs() {
   // Jobs already in the pipeline are not news, so ask for more than are shown and leave those out.
   const query = { ...queryFor(lookingFor), posted_within_days: 7, limit: NEW_JOBS_ASKED };
   const jobs = useResource(`jobs${jobQueryString(query)}`, () => api.jobs(query));
-  const fresh = jobs.data?.items.filter((job) => job.application_id === null) ?? [];
+  const applicationId = useApplicationId();
+  const unread = neverRead(boards.data);
+  const fresh = jobs.data?.items.filter((job) => applicationId(job) === null) ?? [];
   const everySeen = jobs.data !== undefined && jobs.data.total <= NEW_JOBS_ASKED;
   const what = describeLookingFor(lookingFor);
   const allJobs = href("jobs", {
@@ -327,6 +332,7 @@ function NewJobs() {
           if (page.items.length > 0) {
             return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
           }
+          if (unread.length > 0) return <NeverRead boards={unread} />;
           const none = boards.data?.length === 0;
           return (
             <EmptyState
@@ -350,6 +356,12 @@ function NewJobs() {
 
 function NewJob({ job }: { job: Job }) {
   const tracker = useTracker();
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    await tracker.track(job, "saved");
+    setBusy(false);
+  };
   return (
     <li className="flex items-start gap-3 px-4 py-4 sm:px-5">
       <div className="min-w-0 flex-1">
@@ -366,8 +378,9 @@ function NewJob({ job }: { job: Job }) {
       <Button
         size="small"
         icon="bookmark"
+        disabled={busy}
         aria-label={m.jobs.saveLabel(job.title)}
-        onClick={() => void tracker.track(job, "saved")}
+        onClick={() => void save()}
       >
         {m.jobs.save}
       </Button>

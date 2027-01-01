@@ -36,6 +36,20 @@ describe("stages", () => {
     expect(withStage(sent, "interview").applied_on).toBe("2026-01-02");
   });
 
+  it("takes back a date that was only filled in when it was not sent after all", () => {
+    const filled = { day: today(), wasSent: false };
+    const applied = emptyDraft();
+    expect(withStage(applied, "saved", filled).applied_on).toBeNull();
+    expect(withStage(applied, "withdrawn", filled).applied_on).toBeNull();
+    const again = withStage(withStage(applied, "withdrawn", filled), "applied");
+    expect(again.applied_on).toBe(today());
+    // A date the user typed is not filled in, even when it is the same day.
+    expect(withStage(applied, "saved").applied_on).toBe(today());
+    // What was stored as sent was sent, also when it is withdrawn later.
+    const sent = { day: today(), wasSent: true };
+    expect(withStage(applied, "withdrawn", sent).applied_on).toBe(today());
+  });
+
   it("lets an email move an application on, never back or out of a closed stage", () => {
     expect(movesForward("applied", "interview")).toBe(true);
     expect(movesForward("offer", "rejected")).toBe(true);

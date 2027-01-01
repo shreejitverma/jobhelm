@@ -1,6 +1,52 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type SyntheticEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import { href, navigate, type PageName, type Params } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "./button.tsx";
+
+/**
+ * Opens the browser's own dialog, and turns every way to close it into a question to its owner,
+ * so nothing unsaved is lost. Escape is handled as a key: after two presses in a row, Chrome closes
+ * a dialog without asking. If the browser closes it all the same, it opens again.
+ */
+function useModal(onClose: () => void) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const isOwn = (event: SyntheticEvent) => event.target === event.currentTarget;
+  return {
+    ref,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.nativeEvent.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    },
+    onCancel: (event: SyntheticEvent) => {
+      if (!isOwn(event) || !event.cancelable) return;
+      event.preventDefault();
+      onClose();
+    },
+    onClose: (event: SyntheticEvent) => {
+      // The event comes late: by then the dialog can be open again.
+      if (!isOwn(event) || !ref.current || ref.current.open) return;
+      ref.current.showModal();
+      onClose();
+    },
+  };
+}
 
 /**
  * A modal built on the browser's own dialog, which keeps focus inside and gives it back after.
@@ -21,15 +67,8 @@ export function Dialog({
   side?: boolean;
   subtitle?: ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const modal = useModal(onClose);
   const titleId = useId();
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
 
   const shape = side
     ? "panel-right my-0 mr-0 ml-auto h-dvh max-h-dvh w-full max-w-xl border-l"
@@ -37,15 +76,10 @@ export function Dialog({
 
   return (
     <dialog
-      ref={ref}
+      {...modal}
+      // A click outside asks to close, too.
+      closedby="any"
       aria-labelledby={titleId}
-      // Escape and a click outside both ask to close. The owner decides, so nothing unsaved is lost.
-      {...{ closedby: "any" }}
-      onCancel={(event) => {
-        if (event.target !== event.currentTarget) return;
-        event.preventDefault();
-        onClose();
-      }}
       className={`bg-card p-0 text-foreground ${shape}`}
     >
       <div className={`flex flex-col ${side ? "h-full" : "max-h-[calc(100dvh-2rem)]"}`}>
@@ -89,28 +123,16 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const modal = useModal(onCancel);
   const titleId = useId();
   const bodyId = useId();
 
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-
   return (
     <dialog
-      ref={ref}
+      {...modal}
       role="alertdialog"
       aria-labelledby={titleId}
       aria-describedby={bodyId}
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onCancel();
-      }}
       className="m-auto w-[calc(100%-2rem)] max-w-md rounded-card border bg-card p-6 text-foreground"
     >
       <h2 id={titleId} className="text-lg font-bold tracking-tight">
@@ -132,4 +154,35 @@ export function ConfirmDialog({
       </div>
     </dialog>
   );
+}
+
+/** Asks before typed text is lost, whichever way out of a form is taken. */
+export function useUnsaved(changed: boolean, close: () => void) {
+  const [next, setNext] = useState<() => void>();
+  const leave = (go: () => void) => (changed ? setNext(() => go) : go());
+  return {
+    close: () => leave(close),
+    /** What a link to another page needs. One that opens in a new tab leaves the form alone. */
+    link: (page: PageName, params: Params) => ({
+      href: href(page, params),
+      onClick: (event: MouseEvent) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        leave(() => {
+          close();
+          navigate(page, params);
+        });
+      },
+    }),
+    question: next && (
+      <ConfirmDialog
+        title={m.application.discardTitle}
+        body={m.application.discardBody}
+        confirm={m.application.discard}
+        cancel={m.application.keepEditing}
+        onConfirm={next}
+        onCancel={() => setNext(undefined)}
+      />
+    ),
+  };
 }

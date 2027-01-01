@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
 import type { Application, ApplicationDraft, Job, MailStatus, Stage } from "../api/types.ts";
-import { draftFromJob, draftOf, withStage } from "../lib/stages.ts";
+import { draftFromJob, draftOf, isSent, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { useNotify } from "../ui/toast.tsx";
 
@@ -31,7 +31,49 @@ export function isMailRead(mail: MailStatus): boolean {
 
 /** Everything that depends on an application. */
 export function applicationsChanged(): Promise<void> {
-  return invalidate("applications", "overview", "history", "jobs");
+  return invalidate("applications", "overview", "suggestions", "history", "jobs");
+}
+
+/** Shows an application as the server just stored it, without waiting for a reload. */
+export function showApplication(stored: Application): void {
+  const all = peekResource<Application[]>("applications");
+  if (!all) return;
+  const isKnown = all.some((each) => each.id === stored.id);
+  setResource(
+    "applications",
+    isKnown ? all.map((each) => (each.id === stored.id ? stored : each)) : [...all, stored],
+  );
+}
+
+/** Stops showing an application that was deleted. */
+export function forgetApplication(id: number): void {
+  const all = peekResource<Application[]>("applications");
+  if (all) {
+    setResource(
+      "applications",
+      all.filter((each) => each.id !== id),
+    );
+  }
+}
+
+/**
+ * Finds the application for a job. The applications know it first: reading one job again can wait
+ * for its board.
+ */
+export function useApplicationId(): (job: Job) => number | null {
+  const applications = useApplications().data;
+  return (job) =>
+    applications
+      ? (applications.find((each) => each.job_id === job.id)?.id ?? null)
+      : job.application_id;
+}
+
+/** Days that JobHelm filled in as the day an application was sent, by application. */
+const filledDays = new Map<number, string>();
+export const filledDay = (id: number): string | null => filledDays.get(id) ?? null;
+export function rememberFilledDay(id: number, day: string | null): void {
+  if (day) filledDays.set(id, day);
+  else filledDays.delete(id);
 }
 
 /** The fields that differ, as they are in `draft`. */
@@ -50,16 +92,6 @@ export function useTracker() {
   const notify = useNotify();
 
   return useMemo(() => {
-    const showUpdated = (updated: Application) => {
-      const all = peekResource<Application[]>("applications");
-      if (all) {
-        setResource(
-          "applications",
-          all.map((each) => (each.id === updated.id ? updated : each)),
-        );
-      }
-    };
-
     /** Saves the draft and shows it at once, and puts the old one back if the server refuses. */
     const save = async (
       application: Application,
@@ -74,17 +106,17 @@ export function useTracker() {
       });
       const ended = attempt.catch(() => stored);
       saving.set(id, ended);
-      showUpdated({ ...application, ...draft });
+      showApplication({ ...application, ...draft });
       const isLast = () => saving.get(id) === ended;
       try {
         const saved = await attempt;
         if (isLast()) {
-          showUpdated(saved);
+          showApplication(saved);
           void applicationsChanged();
         }
         return saved;
       } catch (error) {
-        if (isLast()) showUpdated(stored);
+        if (isLast()) showApplication(stored);
         if (isConflict(error)) {
           notify.problem(m.application.changedElsewhere(application.company));
           void applicationsChanged();
@@ -130,21 +162,25 @@ export function useTracker() {
     };
 
     return {
-      move: (application: Application, stage: Stage) =>
-        application.stage === stage
-          ? Promise.resolve()
-          : saveWithUndo(
-              application,
-              withStage(draftOf(application), stage),
-              m.pipeline.moved(application.company, m.stages[stage]),
-            ),
+      move: async (application: Application, stage: Stage): Promise<void> => {
+        if (application.stage === stage) return;
+        const { id, company, applied_on } = application;
+        const draft = withStage(draftOf(application), stage, {
+          day: filledDay(id),
+          wasSent: isSent(application.stage),
+        });
+        if (draft.applied_on !== applied_on) rememberFilledDay(id, draft.applied_on);
+        await saveWithUndo(application, draft, m.pipeline.moved(company, m.stages[stage]));
+      },
 
       change: saveWithUndo,
 
       track: async (job: Job, stage: "saved" | "applied"): Promise<void> => {
         try {
           const added = await api.addApplication(draftFromJob(job, stage));
-          await applicationsChanged();
+          if (added.applied_on) rememberFilledDay(added.id, added.applied_on);
+          showApplication(added);
+          void applicationsChanged();
           const message =
             stage === "saved" ? m.jobs.savedToast(job.title) : m.jobs.appliedToast(job.title);
           notify.say(message, {
@@ -153,6 +189,7 @@ export function useTracker() {
               try {
                 await saving.get(added.id);
                 await api.deleteApplication(added.id, added.updated_at);
+                forgetApplication(added.id);
                 notify.say(m.common.undone);
               } catch (error) {
                 notify.problem(
@@ -161,7 +198,7 @@ export function useTracker() {
                     : messageOf(error),
                 );
               }
-              await applicationsChanged();
+              void applicationsChanged();
             },
           });
         } catch (error) {
@@ -174,7 +211,7 @@ export function useTracker() {
       setHidden: async (job: Job, hidden: boolean): Promise<void> => {
         const set = async (value: boolean) => {
           await api.setHidden(job.id, value);
-          await invalidate("jobs");
+          void invalidate("jobs");
         };
         try {
           await set(hidden);

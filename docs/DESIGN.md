@@ -132,9 +132,14 @@ pub fn classify(subject: &str, body: &str) -> Signal;
 TLS only. Folders are opened with `EXAMINE`; fetches use `BODY.PEEK`.
 An address at a well-known provider only signs in to that provider's servers, whatever server is asked for, so a mistake cannot send its password elsewhere.
 Headers decide what is job mail, and no other body is downloaded.
+Job mail comes from a hiring service, or has a subject about an application, or comes from an employer the user tracks: it names that employer, or is from the employer's own domain.
+A domain that many employers or people share, such as `greenhouse.io` or `gmail.com`, never counts as an employer's own.
+Nothing that is read leaves this computer.
+Where the server can tell, as Gmail can, mail the user sent is left out of every search.
 A checkpoint is returned only for a folder that was read completely, and the caller saves it only after the replies are stored.
 It names the companies that were looked for.
-When a company is added later, its folder is searched again from the first day that was read, for that company's name only.
+When a company is added later, its folder is searched again from the first day that was read, for that company's mail only.
+When a server numbers a folder anew, the folder is read again from that day too.
 The `testing` feature accepts any certificate, for a test server; a release build with it does not compile.
 
 ### cv
@@ -192,6 +197,7 @@ If JobHelm already has the port, a second start only opens the browser.
 
 The server binds to loopback only.
 It rejects requests whose `Host` is not loopback, and any state-changing request without the header `X-JobHelm: 1` or with a foreign `Origin`.
+A change of several steps runs to its end when the browser hangs up, so a reload never leaves it half done.
 It sends a strict Content-Security-Policy.
 The policy allows no inline scripts or styles, so the web build must not produce any.
 Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.

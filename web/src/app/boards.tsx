@@ -1,14 +1,15 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { BoardStatus, CatalogEntry } from "../api/types.ts";
 import { formatAgo, formatTime } from "../lib/format.ts";
+import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button, IconButton, LinkButton } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
-import { SelectField, TextField } from "../ui/form.tsx";
+import { clearIfSent, SelectField, TextField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
-import { Facts, Loaded, RowList } from "../ui/layout.tsx";
+import { EmptyState, Facts, Loaded, RowList } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { useBoards, useCatalog } from "./data.ts";
 
@@ -94,6 +95,25 @@ function StopWatching({ board, onClose }: { board: BoardStatus; onClose: () => v
   );
 }
 
+/** The boards that have never been read, because reading them failed. Their jobs are unknown. */
+export function neverRead(boards: BoardStatus[] | undefined): BoardStatus[] {
+  return (boards ?? []).filter((board) => board.error !== null && board.last_read === null);
+}
+
+/** Stands in for "no jobs" when that is not known. */
+export function NeverRead({ boards, children }: { boards: BoardStatus[]; children?: ReactNode }) {
+  return (
+    <EmptyState
+      icon="warning"
+      title={m.boards.neverReadTitle}
+      body={boards.map((board) => `${board.company}: ${board.error}`).join(" ")}
+    >
+      <LinkButton href={href("settings", { section: "boards" })}>{m.boards.seeBoards}</LinkButton>
+      {children}
+    </EmptyState>
+  );
+}
+
 export function AddBoard() {
   const notify = useNotify();
   const [url, setUrl] = useState("");
@@ -117,8 +137,8 @@ export function AddBoard() {
       // Watching worked either way, but a failed first read must not look like success.
       if (board.error) notify.problem(m.boards.addedButFailed(board.company));
       else notify.say(m.boards.added(board.company));
-      setUrl("");
-      setCompany("");
+      setUrl(clearIfSent(url));
+      setCompany(clearIfSent(company));
       await invalidate("boards", "jobs");
     } catch (failure) {
       setError(messageOf(failure));
