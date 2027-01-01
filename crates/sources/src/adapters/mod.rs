@@ -11,7 +11,7 @@ mod smartrecruiters;
 mod teamtailor;
 mod workable;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use jobhelm_core::{Posting, Workplace};
@@ -129,7 +129,7 @@ impl Source<'_> {
     fn collector(&self) -> Collector<'_> {
         Collector {
             board: self.board,
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             postings: Vec::new(),
             unreadable: 0,
         }
@@ -168,7 +168,8 @@ struct Draft {
 /// Gathers the postings of a board across its pages.
 struct Collector<'a> {
     board: &'a Board,
-    seen: HashSet<String>,
+    /// Where each posting is in `postings`, by its id.
+    seen: HashMap<String, usize>,
     postings: Vec<Posting>,
     unreadable: usize,
 }
@@ -192,12 +193,21 @@ impl Collector<'_> {
 
     fn push(&mut self, draft: Draft) {
         match self.posting(draft) {
-            // Postings move between pages while a board is read.
-            Some(posting) => {
-                if self.seen.insert(posting.external_id.clone()) {
+            Some(posting) => match self.seen.get(&posting.external_id) {
+                None => {
+                    self.seen
+                        .insert(posting.external_id.clone(), self.postings.len());
                     self.postings.push(posting);
                 }
-            }
+                // Workable repeats a job for every city it is in. Elsewhere this
+                // is a posting that moved between pages during the read.
+                Some(&first) => {
+                    if let Some(first) = self.postings.get_mut(first) {
+                        first.location =
+                            join([Some(&*first.location), Some(&*posting.location)], "; ");
+                    }
+                }
+            },
             None => self.unreadable += 1,
         }
     }

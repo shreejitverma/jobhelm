@@ -27,7 +27,7 @@ pub struct CatalogEntry {
 ///
 /// Each was read live with `examples/read_boards.rs`, which also checks the
 /// list again. Recruitee is left out because its boards close to the public on
-/// 10 February 2027, and Workable because it blocked the check.
+/// 10 February 2027.
 #[must_use]
 pub fn catalog() -> &'static [CatalogEntry] {
     &CATALOG
@@ -75,10 +75,12 @@ const EMPLOYERS: &[Employer] = &[
     ("Aurora Housing Authority", "smartrecruiters:aurorahousingauthority", &["Public service"], &["US"]),
     ("Avery Dennison", "smartrecruiters:averydennison", &["Manufacturing"], &["US", "VN", "MX", "IN", "NL", "CN"]),
     ("Axios", "greenhouse:axios", &["Media and arts"], &["US"]),
+    ("Banff Hospitality Collective", "workable:banffcollective", &["Hospitality"], &["CA"]),
     ("Berliner Verkehrsbetriebe (BVG)", "smartrecruiters:berlinerverkehrsbetriebebvg1", &["Transport and logistics", "Public service"], &["DE"]),
     ("Betterment", "greenhouse:betterment", &["Finance"], &["US"]),
     ("BEW Berliner Energie und Wärme", "smartrecruiters:bew", &["Energy and environment"], &["DE"]),
     ("Beyond Bank Australia", "smartrecruiters:beyondbankaustralia", &["Finance"], &["AU"]),
+    ("Biffa", "workable:biffa", &["Energy and environment", "Transport and logistics"], &["GB"]),
     ("Birmingham Disability Resource Centre", "teamtailor:birminghamdisabilityresourcecentre", &["Nonprofit"], &["GB"]),
     ("Blue Bottle Coffee", "lever:bluebottlecoffee", &["Hospitality"], &["US", "JP", "KR"]),
     ("Blue Education", "teamtailor:blueeducation-1694685843", &["Education"], &["CN", "GB"]),
@@ -165,6 +167,7 @@ const EMPLOYERS: &[Employer] = &[
     ("LifeStance Health", "lever:lifestance", &["Healthcare"], &["US"]),
     ("Linear", "ashby:linear", &["Software"], &[]),
     ("Liverpool Football Club", "smartrecruiters:liverpoolfootballclub", &["Sport and leisure", "Hospitality"], &["GB"]),
+    ("Logistics UK", "workable:logistics-uk", &["Transport and logistics"], &["GB"]),
     ("Los Tacos", "teamtailor:lostacos", &["Hospitality"], &["NO"]),
     ("Louvre Hotels Group", "smartrecruiters:louvrehotelsgroup", &["Hospitality"], &["FR", "PL"]),
     ("Lucid Motors", "greenhouse:lucidmotors", &["Manufacturing"], &["US", "SA"]),
@@ -197,6 +200,7 @@ const EMPLOYERS: &[Employer] = &[
     ("OTTO FUCHS", "smartrecruiters:ottofuchskg", &["Manufacturing"], &["DE"]),
     ("Pan Macmillan", "teamtailor:panmacmillan", &["Media and arts"], &["GB"]),
     ("PharmaChoice Canada", "lever:pharmachoicecanada", &["Healthcare", "Retail"], &["CA"]),
+    ("Pharmacy2U", "workable:pharmacy2u", &["Healthcare"], &["GB"]),
     ("Philz Coffee", "greenhouse:philzcoffeecareers", &["Hospitality"], &["US"]),
     ("Portsmouth Hospitals University NHS Trust", "smartrecruiters:portsmouthhospitalsuniversitynhstrust", &["Healthcare"], &["GB"]),
     ("Pratham International", "greenhouse:prathaminternational", &["Nonprofit", "Education"], &["IN", "MG"]),
@@ -205,6 +209,7 @@ const EMPLOYERS: &[Employer] = &[
     ("ProPublica", "greenhouse:propublica", &["Media and arts", "Nonprofit"], &["US"]),
     ("Public Storage", "smartrecruiters:publicstorage", &["Retail"], &["US"]),
     ("Qantas Group", "smartrecruiters:qantasgroup", &["Transport and logistics"], &["AU"]),
+    ("Raspberry Pi Foundation", "workable:raspberrypifoundation", &["Nonprofit", "Education"], &["GB", "US"]),
     ("Razorpay", "greenhouse:razorpaysoftwareprivatelimited", &["Finance", "Software"], &["IN", "MY"]),
     ("RE:GEN Yorkshire and East Midlands", "teamtailor:regenyorkshireandeastmidlands", &["Trades and construction"], &["GB"]),
     ("Reformation", "greenhouse:reformation", &["Retail"], &["US"]),
@@ -224,6 +229,7 @@ const EMPLOYERS: &[Employer] = &[
     ("Sodexo Australia", "smartrecruiters:sodexo", &["Hospitality"], &["AU"]),
     ("Sodexo Canada", "smartrecruiters:sodexocanadaltd", &["Hospitality"], &["CA"]),
     ("Somerset Cricket", "teamtailor:somersetcricketclub", &["Sport and leisure"], &["GB"]),
+    ("Starling Bank", "workable:starling-bank", &["Finance"], &["GB"]),
     ("Sweetgreen", "greenhouse:sweetgreen", &["Hospitality"], &["US"]),
     ("Swiggy", "smartrecruiters:swiggy", &["Transport and logistics", "Software"], &["IN"]),
     ("The Langham, London", "smartrecruiters:thelanghamlondon1", &["Hospitality"], &["GB"]),

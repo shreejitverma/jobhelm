@@ -80,7 +80,8 @@ enum Part {
 /// each of them with `certain: false`. Words that are not places are ignored.
 #[must_use]
 pub fn place_of(location: &str) -> Place {
-    let location = text::start(location, 500);
+    // Some jobs list dozens of cities.
+    let location = text::start(location, 2_000);
     let mut place = Place {
         remote: is_remote(location),
         ..Place::default()

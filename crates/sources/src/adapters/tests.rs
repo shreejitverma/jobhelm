@@ -253,7 +253,10 @@ async fn workable() {
     };
     assert_eq!(
         (teacher.company.as_str(), teacher.location.as_str()),
-        ("Harbour School", "Athens, Attica, Greece")
+        (
+            "Harbour School",
+            "Athens, Attica, Greece; Patras, Achaea, Greece"
+        )
     );
     assert_eq!(
         (teacher.workplace, tutor.workplace),
