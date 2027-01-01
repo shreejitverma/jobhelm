@@ -1,0 +1,140 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { m } from "../messages.ts";
+import { changes, open, useServer } from "../test/render.tsx";
+
+describe("the first visit", () => {
+  it("opens a setup of four steps, and every one can be skipped", async () => {
+    const server = useServer("empty");
+    const { user } = open("#/");
+    for (let step = 1; step <= 4; step += 1) {
+      expect(await screen.findByText(m.setup.step(step, 4))).toBeVisible();
+      await user.click(await screen.findByRole("button", { name: m.setup.skipStep }));
+    }
+    expect(await screen.findByRole("heading", { name: m.pages.today })).toBeVisible();
+    expect(changes(server)).toEqual([]);
+    expect(localStorage.getItem("jobhelm.setupDone")).toBe("true");
+  });
+
+  it("uses what the user looks for on Today", async () => {
+    const server = useServer("empty");
+    const { user } = open("#/");
+    await user.type(await screen.findByLabelText(m.looking.text), "nurse");
+    await user.click(screen.getByRole("button", { name: m.setup.next }));
+    await user.click(
+      await screen.findByRole("button", { name: m.boards.watchLabel("Harbourlight Hospitals") }),
+    );
+    await user.click(await screen.findByRole("button", { name: m.setup.next }));
+    await user.click(screen.getByRole("button", { name: m.setup.skipAll }));
+    const jobs = await screen.findByRole("list", { name: m.today.newJobsTitle });
+    expect(within(jobs).getAllByRole("listitem")).toHaveLength(3);
+    expect(changes(server).map(({ path }) => path)).toEqual(["/boards", "/refresh"]);
+  });
+
+  it("does not interrupt someone who already has data", async () => {
+    useServer();
+    open("#/");
+    expect(await screen.findByText(m.today.emailsTitle)).toBeVisible();
+    expect(window.location.hash).not.toContain("setup");
+  });
+});
+
+describe("Today", () => {
+  it("counts what needs attention and ticks off an action, with undo", async () => {
+    const server = useServer();
+    const { user } = open("#/today");
+    expect(await screen.findByText(m.today.summary(8))).toBeVisible();
+    const action = "Finish the spreadsheet task";
+    await user.click(screen.getByRole("button", { name: m.today.dueDoneLabel(action) }));
+    expect(await screen.findByText(m.today.summary(7))).toBeVisible();
+    await user.click(screen.getByRole("button", { name: m.common.undo }));
+    expect(await screen.findByText(m.today.summary(8))).toBeVisible();
+    expect(server.state.applications.find((each) => each.id === 1)?.next_action).toBe(action);
+  });
+
+  it("leaves out jobs that are already in the pipeline", async () => {
+    useServer();
+    open("#/today");
+    const jobs = within(await screen.findByRole("list", { name: m.today.newJobsTitle }));
+    expect(jobs.getByText("Software engineer")).toBeVisible();
+    expect(jobs.queryByText("Ward nurse, surgery")).toBeNull();
+  });
+});
+
+it("says when JobHelm stops answering, and recovers", async () => {
+  useServer();
+  const working = globalThis.fetch;
+  vi.stubGlobal("fetch", async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  const { user } = open("#/insights");
+  expect(await screen.findByText(m.app.unreachable)).toBeVisible();
+  vi.stubGlobal("fetch", working);
+  const notice = screen.getByText(m.app.unreachable).parentElement;
+  if (!notice) throw new Error("no notice");
+  await user.click(within(notice).getByRole("button", { name: m.common.retry }));
+  expect(await screen.findByText(m.insights.funnelTitle)).toBeVisible();
+  await waitFor(() => expect(screen.queryByText(m.app.unreachable)).toBeNull());
+});
+
+describe("Settings", () => {
+  it("shows steps for the provider in the address, and never keeps the password", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=mail");
+    await user.type(await screen.findByLabelText(m.mail.address), "sam@icloud.com");
+    expect(
+      screen.getByRole("heading", { name: m.mail.howTo(m.mail.providers.icloud.name) }),
+    ).toBeVisible();
+    await user.type(screen.getByLabelText(m.mail.password), "wrong");
+    await user.click(screen.getByRole("button", { name: m.mail.connect }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("did not accept that password");
+    await user.clear(screen.getByLabelText(m.mail.password));
+    await user.type(screen.getByLabelText(m.mail.password), "abcd efgh");
+    await user.click(screen.getByRole("button", { name: m.mail.connect }));
+    await waitFor(() => expect(screen.getByLabelText(m.mail.password)).toHaveValue(""));
+    expect(server.state.accounts.map((each) => each.address)).toContain("sam@icloud.com");
+    expect(JSON.stringify({ ...localStorage })).not.toContain("abcd");
+  });
+
+  it("is honest that Outlook cannot be connected", async () => {
+    useServer();
+    const { user } = open("#/settings?section=mail");
+    await user.type(await screen.findByLabelText(m.mail.address), "sam@outlook.com");
+    expect(screen.getByText(m.mail.outlookTitle)).toBeVisible();
+    expect(screen.queryByRole("button", { name: m.mail.connect })).toBeNull();
+  });
+
+  it("explains a link that cannot be watched", async () => {
+    useServer();
+    const { user } = open("#/settings?section=boards");
+    await user.type(
+      await screen.findByLabelText(m.boards.url),
+      "https://www.linkedin.com/company/x",
+    );
+    await user.click(screen.getByRole("button", { name: m.boards.add }));
+    expect(await screen.findByText(/LinkedIn and Indeed do not allow this\. Look/)).toBeVisible();
+  });
+
+  it("asks for the key again when the address of the AI service changes", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=ai");
+    await user.click(await screen.findByRole("radio", { name: m.ai.compatible }));
+    await user.type(screen.getByLabelText(m.ai.baseUrl), "http://localhost:11434/v1");
+    await user.type(screen.getByLabelText(m.ai.model), "llama3.1");
+    await user.type(screen.getByLabelText(/^API key/), "secret");
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    expect(await screen.findByText(m.ai.keySaved)).toBeVisible();
+    expect(screen.getByLabelText(/^API key/)).toHaveValue("");
+    await user.type(screen.getByLabelText(m.ai.baseUrl), "x");
+    expect(screen.queryByText(m.ai.keySaved)).toBeNull();
+    expect(server.ai.has_key).toBe(true);
+  });
+
+  it("switches the theme and remembers it", async () => {
+    useServer();
+    const { user } = open("#/settings?section=look");
+    await user.click(await screen.findByRole("radio", { name: m.look.light }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("jobhelm.theme")).toBe('"light"');
+  });
+});

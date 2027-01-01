@@ -1,0 +1,26 @@
+import { render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
+import { App } from "../app/app.tsx";
+import { createMockServer, type MockServer } from "../mock/server.ts";
+
+/** Sends every request to an in-page server, so tests never touch the network. */
+export function useServer(kind: "full" | "empty" = "full"): MockServer {
+  const server = createMockServer(kind);
+  vi.stubGlobal("fetch", (input: string, init: RequestInit = {}) =>
+    server.handle(new URL(input, "http://127.0.0.1:4627"), init),
+  );
+  return server;
+}
+
+/** Opens the whole app at an address such as `#/jobs`. */
+export function open(hash: string) {
+  window.location.hash = hash;
+  const user = userEvent.setup();
+  return { user, ...render(<App />) };
+}
+
+/** The requests that changed something. */
+export function changes(server: MockServer) {
+  return server.requests.filter((request) => request.method !== "GET");
+}

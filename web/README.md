@@ -1,0 +1,29 @@
+# JobHelm web app
+
+The dashboard: React, TypeScript, Vite, and Tailwind.
+The server embeds `dist/`, so `npm run build` comes before building the `jobhelm` binary.
+
+| Command            | What it does                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------- |
+| `npm run dev:mock` | The whole app at `http://127.0.0.1:5180` with made-up data and no server           |
+| `npm run dev`      | The app against a running `jobhelm`; set `JOBHELM_URL` when it is not on port 4627 |
+| `npm run check`    | Types, lint, and format; `npm run fix` applies what it can                         |
+| `npm test`         | Behavior tests against the in-page mock server                                     |
+| `npm run build`    | The production build, then `scripts/check-build.mjs`                               |
+
+With `dev:mock`, add one of these before the `#` in the address: `?mock=empty` (a new user), `?mock=ai` (AI connected), `?mock=down` (JobHelm not answering), or `?mock=errors`.
+
+## Where things are
+
+- `src/messages.ts` holds every word on screen.
+- `src/api/client.ts` is the only place that sends requests, and `src/api/store.ts` caches the answers.
+- `src/api/generated/` comes from Rust; `src/api/pending.ts` holds the shapes that do not yet.
+- `src/app/` has parts shared by pages, `src/pages/` the pages, and `src/ui/` the basic controls.
+- `src/mock/` is a stand-in server for `dev:mock` and the tests. It never reaches the production build.
+
+## Rules that are easy to break
+
+- The page runs under a strict Content-Security-Policy: no inline scripts, no inline styles in HTML, no `data:` assets, and nothing from other sites. The build check covers what it can see.
+- `public/theme.js` sets the theme before the first paint. It is a file of its own because inline scripts are blocked.
+- Job descriptions, emails, and AI text are shown as plain text, and a link from outside is used only when it starts with `http://` or `https://`.
+- Theme, setup, and "what you want" are kept in the browser. Everything else is in JobHelm's database.
