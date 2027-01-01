@@ -8,7 +8,7 @@ import { MailFailures, useMailSync } from "../pages/inbox.tsx";
 import { Button, ExternalLink, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
 import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
-import { Loaded, Note, RowList } from "../ui/layout.tsx";
+import { LeftBehind, Loaded, Note, RowList } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { useMail } from "./data.ts";
 import domains from "./mail-domains.json";
@@ -136,6 +136,7 @@ export function ConnectMail() {
   const set = (change: Partial<NewAccount>) => setForm((now) => ({ ...now, ...change }));
   const [problems, setProblems] = useState<Problems>({});
   const [busy, setBusy] = useState(false);
+  const [warning, setWarning] = useState<string>();
 
   /** A server typed for one provider must not get the password of another. */
   const choose = (next: Provider) => {
@@ -160,6 +161,7 @@ export function ConnectMail() {
     setProblems(found);
     if (Object.keys(found).length > 0) return;
     setBusy(true);
+    setWarning(undefined);
     try {
       const status = await api.addMailAccount({
         address: address.trim(),
@@ -168,6 +170,7 @@ export function ConnectMail() {
         ...(server?.port ? { port: number } : {}),
       });
       setResource("mail", status);
+      setWarning(status.warning);
       notify.say(m.mail.connected(address.trim()));
       setForm((now) => ({
         ...now,
@@ -192,6 +195,7 @@ export function ConnectMail() {
 
   return (
     <form noValidate onSubmit={connect} className="space-y-6">
+      <LeftBehind warning={warning} />
       <RadioChips label={m.mail.provider} options={PROVIDERS} value={provider} onChange={choose} />
       {canConnect && <Steps provider={provider} />}
       {problems.request && (

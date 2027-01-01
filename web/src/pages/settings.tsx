@@ -20,7 +20,7 @@ import { saveFile } from "../lib/save-file.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
-import { Card, Loaded, Note, PageHeader } from "../ui/layout.tsx";
+import { Card, LeftBehind, Loaded, Note, PageHeader } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
 type SectionName = keyof typeof m.settings.sections;
@@ -215,6 +215,7 @@ function AiForm({ status }: { status: AiStatus }) {
   const { choice, model, baseUrl, key } = form;
   const set = (change: Partial<AiFields>) => setForm((now) => ({ ...now, ...change }));
   const [problems, setProblems] = useState<AiProblems>({});
+  const [warning, setWarning] = useState<string>();
   const [busy, setBusy] = useState(false);
 
   // The server drops a saved key when the service or its address changes.
@@ -257,7 +258,9 @@ function AiForm({ status }: { status: AiStatus }) {
           };
     setBusy(true);
     try {
-      setResource("ai", await api.saveAi(draft));
+      const saved = await api.saveAi(draft);
+      setResource("ai", saved);
+      setWarning(saved.warning);
       // What was typed while it was being saved stays.
       const now = keptValue<AiFields>("ai settings") ?? form;
       if (now === form) forget("ai settings");
@@ -280,6 +283,7 @@ function AiForm({ status }: { status: AiStatus }) {
             <p className="mt-2 text-sm text-muted-foreground">{m.ai.dataNote}</p>
           )}
         </div>
+        <LeftBehind warning={warning} />
         {problems.request && (
           <Note tone="bad" alert>
             {problems.request}

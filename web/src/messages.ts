@@ -142,6 +142,7 @@ export const m = {
   },
 
   errors: {
+    leftBehind: "Something stayed in the password store",
     unreachable: "JobHelm did not answer. Check that it is still running, then try again.",
     server: "Something went wrong inside JobHelm. Try again in a moment.",
     notFound: "That is no longer here. Reload the page to see what changed.",
@@ -436,6 +437,8 @@ export const m = {
     chooseOther: "Choose another file",
     unreadable:
       "This file could not be read. If it is kept online, download it first. Then choose it again.",
+    waiting: "JobHelm is waiting for your answer",
+    answer: "Go to the question",
     hasNames: "Does the first row have the names of the columns?",
     firstRow: (cells: string) => `The first row: ${cells}`,
     addAnyway: "Add anyway",

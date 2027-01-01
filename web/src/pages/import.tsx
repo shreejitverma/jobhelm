@@ -121,7 +121,7 @@ export function ImportPage() {
         )}
         {preview && request && (
           <>
-            <Card>
+            <Card className={preview.names_needed ? WAITING : ""}>
               <RadioChips
                 label={m.importing.hasNames}
                 options={[
@@ -145,7 +145,7 @@ export function ImportPage() {
               />
             )}
             {preview.date_order_needed && (
-              <Card>
+              <Card className={preview.date_order ? "" : WAITING}>
                 <RadioChips
                   label={m.importing.dateOrder}
                   options={[
@@ -166,9 +166,16 @@ export function ImportPage() {
               }}
             />
             <div className="sticky bottom-20 flex flex-wrap items-center gap-4 rounded-card border bg-card p-4 nav:bottom-4">
-              <p role="status" className="min-w-0 flex-1 basis-52 text-sm">
-                {preview.blocked ?? m.importing.ready(preview.to_add, preview.to_skip)}
-              </p>
+              <div role="status" className="min-w-0 flex-1 basis-52 text-sm">
+                {isWaiting(preview) && (
+                  <p className="flex items-center gap-2 font-semibold">
+                    <Icon name="warning" className="size-4 text-warn" />
+                    {m.importing.waiting}
+                  </p>
+                )}
+                <p>{preview.blocked ?? m.importing.ready(preview.to_add, preview.to_skip)}</p>
+              </div>
+              {isWaiting(preview) && <Button onClick={goToQuestion}>{m.importing.answer}</Button>}
               <Button
                 look="primary"
                 busy={busy}
@@ -183,6 +190,27 @@ export function ImportPage() {
       </div>
     </>
   );
+}
+
+/** Marks a question without an answer, for the eye and for `goToQuestion`. */
+const WAITING = "waiting border-warn/60";
+
+/** True when nothing can be added before the user has answered something. */
+function isWaiting(preview: ImportPreview): boolean {
+  return (
+    preview.names_needed ||
+    (preview.date_order_needed && preview.date_order === null) ||
+    preview.stage_words.some((each) => each.stage === null)
+  );
+}
+
+/** The page can be long, so the button at the bottom leads to the first open question. */
+function goToQuestion(): void {
+  const first = document.querySelector<HTMLElement>(
+    'main .waiting input, main select[aria-invalid="true"]',
+  );
+  first?.scrollIntoView({ block: "center" });
+  first?.focus({ preventScroll: true });
 }
 
 /** The first row, as it is in the file. Without names, it is the first application. */

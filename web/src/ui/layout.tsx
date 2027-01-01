@@ -147,6 +147,16 @@ export function Note({
   );
 }
 
+/** A password or key that could not be removed. The server says what to do about it. */
+export function LeftBehind({ warning }: { warning: string | undefined }) {
+  if (!warning) return null;
+  return (
+    <Note tone="warn" title={m.errors.leftBehind} alert>
+      {warning}
+    </Note>
+  );
+}
+
 export function Skeleton({ rows = 3 }: { rows?: number }) {
   return (
     <div role="status" className="space-y-3">

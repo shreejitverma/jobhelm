@@ -150,3 +150,17 @@ describe("going back to a backup", () => {
     expect(screen.getByText(/jobhelm-before-restore/)).toBeVisible();
   });
 });
+
+it("makes it plain that an answer is missing, and leads to the question", async () => {
+  useServer();
+  const { user } = open("#/import");
+  const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+  const rows = "Company,Role,Status\nBluebell Cafe,Cook,Zzyzx";
+  await user.upload(input, new File([rows], "jobs.csv", { type: "text/csv" }));
+  const word = await screen.findByLabelText(m.importing.wordMeans("Zzyzx"));
+  expect(screen.getByText(m.importing.waiting)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: m.importing.answer }));
+  expect(word).toHaveFocus();
+  await user.selectOptions(word, "applied");
+  await waitFor(() => expect(screen.queryByText(m.importing.waiting)).toBeNull());
+});

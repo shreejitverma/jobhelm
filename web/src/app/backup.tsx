@@ -8,7 +8,7 @@ import { m } from "../messages.ts";
 import { ChooseFile } from "../pages/import.tsx";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog } from "../ui/dialog.tsx";
-import { Note } from "../ui/layout.tsx";
+import { LeftBehind, Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { useAi, useMail } from "./data.ts";
 
@@ -88,6 +88,11 @@ function Restored({ done }: { done: RestoreDone }) {
       }
     >
       <p>{holds(done.now)}</p>
+      {done.warning && (
+        <div className="mt-4">
+          <LeftBehind warning={done.warning} />
+        </div>
+      )}
       {rows.length > 0 && (
         <section aria-label={m.backup.reconnectTitle} className="mt-5">
           <h3 className="font-bold">{m.backup.reconnectTitle}</h3>
