@@ -1,0 +1,47 @@
+import type { Level, Workplace } from "../api/types.ts";
+import type { LookingFor } from "../lib/preferences.ts";
+import { m } from "../messages.ts";
+import { ChipGroup, TextField } from "../ui/form.tsx";
+
+const LEVELS = (Object.keys(m.levels) as Level[]).map((value) => ({
+  value,
+  label: m.levels[value],
+}));
+const WORKPLACES = (Object.keys(m.workplaces) as Workplace[]).map((value) => ({
+  value,
+  label: m.workplaces[value],
+}));
+
+export const ANYTHING: LookingFor = { text: "", levels: [], workplaces: [] };
+
+export function LookingForFields({
+  value,
+  onChange,
+}: {
+  value: LookingFor;
+  onChange: (value: LookingFor) => void;
+}) {
+  return (
+    <div className="space-y-6">
+      <TextField
+        label={m.looking.text}
+        value={value.text}
+        placeholder={m.looking.textPlaceholder}
+        hint={m.looking.textHint}
+        onChange={(event) => onChange({ ...value, text: event.target.value })}
+      />
+      <ChipGroup
+        label={m.jobs.level}
+        options={LEVELS}
+        selected={value.levels}
+        onChange={(levels) => onChange({ ...value, levels })}
+      />
+      <ChipGroup
+        label={m.jobs.workplace}
+        options={WORKPLACES}
+        selected={value.workplaces}
+        onChange={(workplaces) => onChange({ ...value, workplaces })}
+      />
+    </div>
+  );
+}
