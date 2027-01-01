@@ -35,6 +35,9 @@ It is free, with no account, no ads, and no subscription.
 
 ## Install
 
+> **The first release is being finished.**
+> The downloads below will work once it is out. Until then, you can build it yourself.
+
 **Mac and Linux.** Open Terminal, paste this line, and press Enter:
 
 ```sh

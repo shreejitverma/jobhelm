@@ -241,9 +241,12 @@ impl Store {
 }
 
 fn track(application: Application, changes: &[(Stage, Date)]) -> Track {
+    let draft = &application.draft;
+    let withdrawn_after_sending = draft.stage == Stage::Withdrawn && draft.applied_on.is_some();
     let furthest = changes
         .iter()
         .map(|(stage, _)| least_reached(*stage))
+        .chain(withdrawn_after_sending.then_some(Stage::Applied))
         .max_by_key(|stage| *stage as u8)
         .unwrap_or(Stage::Saved);
     let sent_on = (furthest != Stage::Saved)
@@ -271,7 +274,8 @@ fn track(application: Application, changes: &[(Stage, Date)]) -> Track {
 }
 
 /// How far an application must have come to be in this stage. A rejection
-/// means it was sent; stepping away can happen before that.
+/// means it was sent; stepping away can happen before that, so there the date
+/// it was sent decides.
 const fn least_reached(stage: Stage) -> Stage {
     match stage {
         Stage::Rejected => Stage::Applied,
@@ -287,7 +291,8 @@ fn quiet_days(track: &Track, today: Date) -> Option<u32> {
         draft.stage,
         Stage::Applied | Stage::Assessment | Stage::Interview
     );
-    if !waiting || draft.next_action_on.is_some() {
+    let planned = !draft.next_action.is_empty() || draft.next_action_on.is_some();
+    if !waiting || planned {
         return None;
     }
     let days = (today - track.last_news).get_days();

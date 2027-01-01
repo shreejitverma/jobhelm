@@ -10,28 +10,12 @@ import { RadioChips, TextField } from "../ui/form.tsx";
 import { Loaded, Note, RowList } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { useMail } from "./data.ts";
+import domains from "./mail-domains.json";
 
 type Known = keyof typeof m.mail.providers;
 type Provider = Known | "outlook" | "other";
 
-const DOMAINS: Record<string, Provider> = {
-  "gmail.com": "gmail",
-  "googlemail.com": "gmail",
-  "icloud.com": "icloud",
-  "me.com": "icloud",
-  "mac.com": "icloud",
-  "yahoo.com": "yahoo",
-  "yahoo.co.uk": "yahoo",
-  "yahoo.co.in": "yahoo",
-  "ymail.com": "yahoo",
-  "fastmail.com": "fastmail",
-  "fastmail.fm": "fastmail",
-  "outlook.com": "outlook",
-  "hotmail.com": "outlook",
-  "hotmail.co.uk": "outlook",
-  "live.com": "outlook",
-  "msn.com": "outlook",
-};
+const DOMAINS = domains as Record<string, Provider>;
 
 const PASSWORD_PAGES: Record<Known, string> = {
   gmail: "https://myaccount.google.com/apppasswords",
@@ -137,12 +121,26 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
   const [problems, setProblems] = useState<Problems>({});
   const [busy, setBusy] = useState(false);
 
+  const clearServer = () => {
+    setHost("");
+    setPort("");
+  };
+  /** A server typed for one provider must not get the password of another. */
+  const choose = (next: Provider) => {
+    if (next === provider) return;
+    setProvider(next);
+    clearServer();
+    setProblems({});
+  };
+
   const connect = async (event: FormEvent) => {
     event.preventDefault();
+    const server = provider === "other" ? { host: host.trim(), port: port.trim() } : null;
     const found: Problems = {};
     if (!/^\S+@\S+\.\S+$/.test(address.trim())) found.address = m.mail.addressRequired;
     if (!password) found.password = m.mail.passwordRequired;
-    if (port && !(Number.isInteger(Number(port)) && Number(port) > 0 && Number(port) < 65536)) {
+    const number = Number(server?.port);
+    if (server?.port && !(Number.isInteger(number) && number > 0 && number < 65536)) {
       found.port = m.mail.portInvalid;
     }
     setProblems(found);
@@ -152,13 +150,14 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
       const status = await api.addMailAccount({
         address: address.trim(),
         password,
-        ...(host.trim() ? { host: host.trim() } : {}),
-        ...(port ? { port: Number(port) } : {}),
+        ...(server?.host ? { host: server.host } : {}),
+        ...(server?.port ? { port: number } : {}),
       });
       setResource("mail", status);
       notify.say(m.mail.connected(address.trim()));
       setAddress("");
       setPassword("");
+      clearServer();
       onConnected?.();
     } catch (failure) {
       setProblems({ request: messageOf(failure) });
@@ -171,17 +170,12 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
     setAddress(value);
     const domain = value.split("@")[1]?.trim().toLowerCase();
     const known = domain ? DOMAINS[domain] : undefined;
-    if (known) setProvider(known);
+    if (known) choose(known);
   };
 
   return (
     <form noValidate onSubmit={connect} className="space-y-6">
-      <RadioChips
-        label={m.mail.provider}
-        options={PROVIDERS}
-        value={provider}
-        onChange={setProvider}
-      />
+      <RadioChips label={m.mail.provider} options={PROVIDERS} value={provider} onChange={choose} />
       {provider === "outlook" ? (
         <Note tone="warn" title={m.mail.outlookTitle}>
           {m.mail.outlookBody}

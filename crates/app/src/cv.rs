@@ -111,12 +111,37 @@ pub(crate) struct ChosenJob {
 
 impl ChosenJob {
     /// The text with the employer's name left out, since a CV does not need it
-    /// and a comparison would call it a missing term.
-    fn without_company(&self) -> String {
-        if self.company.is_empty() {
+    /// and a comparison would call it a missing term. Only whole words are the
+    /// name: an employer called Ro is not in "Route planning".
+    pub(crate) fn without_company(&self) -> String {
+        let name = self.company.trim();
+        if name.is_empty() {
             return self.text.clone();
         }
-        self.text.replace(&self.company, "")
+        let mut kept = String::with_capacity(self.text.len());
+        let mut from = 0;
+        for (at, _) in self.text.match_indices(name) {
+            let end = at + name.len();
+            let before = self.text[..at].chars().next_back();
+            let after = self.text[end..].chars().next();
+            if !before.is_some_and(char::is_alphanumeric)
+                && !after.is_some_and(char::is_alphanumeric)
+            {
+                kept.push_str(&self.text[from..at]);
+                from = end;
+            }
+        }
+        kept.push_str(&self.text[from..]);
+        kept
+    }
+}
+
+impl From<Posting> for ChosenJob {
+    fn from(posting: Posting) -> Self {
+        Self {
+            text: describe(&posting),
+            company: posting.company,
+        }
     }
 }
 
@@ -249,15 +274,11 @@ pub(crate) async fn chosen_job(app: &App, choice: JobChoice) -> Result<Option<Ch
         // Comparing with the title alone would look like a result, and not be one.
         return Err(Problem::new(Kind::Outside, error));
     }
-    let posting = opened.job.posting;
-    Ok(Some(ChosenJob {
-        text: describe(&posting),
-        company: posting.company,
-    }))
+    Ok(Some(opened.job.posting.into()))
 }
 
 /// A posting as one text.
-pub(crate) fn describe(posting: &Posting) -> String {
+fn describe(posting: &Posting) -> String {
     [
         &posting.title,
         &posting.company,

@@ -1,0 +1,4 @@
+# Commands for the no-mistakes gate; the same checks as CI.
+commands:
+  lint: 'cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && npm --prefix web ci && npm --prefix web run check'
+  test: 'npm --prefix web ci && npm --prefix web test && npm --prefix web run build && cargo test --workspace --locked'

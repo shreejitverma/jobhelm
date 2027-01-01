@@ -32,6 +32,14 @@ describe("the first visit", () => {
     expect(changes(server).map(({ path }) => path)).toEqual(["/boards"]);
   });
 
+  it("keeps what was typed when the rest is skipped", async () => {
+    useServer("empty");
+    const { user } = open("#/");
+    await user.type(await screen.findByLabelText(m.looking.text), "nurse");
+    await user.click(screen.getByRole("button", { name: m.setup.skipAll }));
+    expect(await screen.findByText(new RegExp(m.today.newJobsHint("nurse")))).toBeVisible();
+  });
+
   it("does not interrupt someone who already has data", async () => {
     useServer();
     open("#/");
@@ -95,6 +103,37 @@ describe("Settings", () => {
     await waitFor(() => expect(screen.getByLabelText(m.mail.password)).toHaveValue(""));
     expect(server.state.accounts.map((each) => each.address)).toContain("sam@icloud.com");
     expect(JSON.stringify({ ...localStorage })).not.toContain("abcd");
+  });
+
+  it("never sends one provider's password to the server typed for another", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=mail");
+    const connect = async (password: string) => {
+      await user.type(screen.getByLabelText(/^(App p|P)assword$/), password);
+      await user.click(screen.getByRole("button", { name: m.mail.connect }));
+      await waitFor(() => expect(screen.getByLabelText(m.mail.address)).toHaveValue(""));
+    };
+    await user.click(await screen.findByRole("radio", { name: m.mail.otherProvider }));
+    await user.type(screen.getByLabelText(m.mail.address), "sam@work.example");
+    await user.type(screen.getByLabelText(/^Server name/), "imap.work.example");
+    await user.type(screen.getByLabelText(/^Port/), "1993");
+    await connect("work password");
+    expect(screen.getByLabelText(/^Server name/)).toHaveValue("");
+
+    // Typed again, and then the address turns out to be at a provider JobHelm knows.
+    await user.type(screen.getByLabelText(/^Server name/), "imap.work.example");
+    await user.type(screen.getByLabelText(/^Port/), "no port");
+    await user.type(screen.getByLabelText(m.mail.address), "sam@gmail.com");
+    await connect("abcd efgh");
+    expect(changes(server).map(({ body }) => body)).toEqual([
+      {
+        address: "sam@work.example",
+        password: "work password",
+        host: "imap.work.example",
+        port: 1993,
+      },
+      { address: "sam@gmail.com", password: "abcd efgh" },
+    ]);
   });
 
   it("is honest that Outlook cannot be connected", async () => {

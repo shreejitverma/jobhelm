@@ -8,6 +8,7 @@ mod model;
 mod pay;
 mod store;
 
+pub use matching::{CompanyName, names_any};
 pub use model::*;
 pub use store::{
     BackupSummary, BoardOutcome, CvAnswer, CvInfo, Decision, FollowUp, ImportDone, ImportRecord,

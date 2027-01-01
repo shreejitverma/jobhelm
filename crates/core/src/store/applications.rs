@@ -7,7 +7,7 @@ use super::{
     Result, Store, StoreError,
     sql::{At, Code, Day},
 };
-use crate::{Application, ApplicationDraft, Stage, StageChange};
+use crate::{Application, ApplicationDraft, ApplicationUpdate, Stage, StageChange};
 
 const COLUMNS: &str = "id, job_id, company, role, url, stage, applied_on, next_action, \
      next_action_on, notes, created_at, updated_at, found_through, worked_there_before, cv_id, \
@@ -31,17 +31,27 @@ impl Store {
     }
 
     /// Replaces what the user recorded. A new stage is added to the history.
+    ///
+    /// Refused when the application changed after the version the update was
+    /// made from, since that would undo a change the user has not seen.
     pub fn update_application(
         &mut self,
         id: i64,
-        draft: &ApplicationDraft,
+        update: &ApplicationUpdate,
         now: Timestamp,
     ) -> Result<Application> {
-        let draft = checked(draft)?;
+        let draft = checked(&update.draft)?;
         let transaction = self.write()?;
         let before = find(&transaction, id)?;
         if before.draft == draft {
             return Ok(before);
+        }
+        if before.updated_at != update.updated_at {
+            return Err(StoreError::Conflict(
+                "This application changed after you opened it, so nothing was saved. Look at it \
+                 as it is now, then make your change again."
+                    .into(),
+            ));
         }
         check_job(&transaction, draft.job_id, Some(id))?;
         check_cv(&transaction, draft.cv_id)?;

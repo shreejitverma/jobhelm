@@ -3,7 +3,7 @@
 //! This catches what has a recognisable form: numbers, dates, names, and known skills, tools,
 //! and qualifications. It cannot catch a false claim made only of everyday words.
 
-use jobhelm_cv::terms::{self, TermKind};
+use jobhelm_cv::terms::{self, Form, FoundTerm, TermKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use ts_rs::TS;
@@ -86,6 +86,16 @@ const NUMBER_WORDS: [(&str, u32); 29] = [
     ("thousand", 1000),
 ];
 
+/// Qualifications whose usual name claims no more than any other spelling: a `BSc` is a bachelor's
+/// degree. Elsewhere a group holds different things, such as a forklift and a licence for one.
+const GENERAL_NAMES: [&str; 5] = [
+    "bachelor's degree",
+    "master's degree",
+    "doctorate",
+    "HGV licence",
+    "OSHA certification",
+];
+
 /// Lists what `text` claims and none of the `sources` say.
 ///
 /// For a CV edit the source is the CV. For a letter or an answer, pass the CV and the user's
@@ -97,7 +107,7 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
     let source = sources.join("\n");
     let mut found: Vec<(usize, FactKind, String)> = Vec::new();
 
-    let known: HashSet<&str> = terms::find(&source).iter().map(|term| term.name).collect();
+    let known = terms::find(&source);
     let source_words = words(&source);
     let source_set: HashSet<String> = source_words
         .iter()
@@ -107,10 +117,7 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
     for term in terms::find(&text) {
         covered.push((term.start, term.end));
         let written = &text[term.start..term.end];
-        let literal = words(written)
-            .iter()
-            .all(|word| source_set.contains(&word.folded));
-        if !known.contains(term.name) && !literal {
+        if !is_supported(&term, written, &known) && !is_quoted(written, &source) {
             let kind = match term.kind {
                 TermKind::Qualification => FactKind::Qualification,
                 TermKind::Tool => FactKind::Tool,
@@ -177,6 +184,33 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
             text,
         })
         .collect()
+}
+
+/// True when a term of the source says at least as much. Spellings in one group can name different
+/// things, as an `MSc` and an `MBA` do, so only a change of wording passes. When in doubt it does
+/// not: a needless warning costs a look, and a missed one can cost the job.
+fn is_supported(term: &FoundTerm, written: &str, known: &[FoundTerm]) -> bool {
+    let has_number = written.chars().any(|c| c.is_ascii_digit());
+    let is_rewording = match term.kind {
+        TermKind::Qualification => term.form == Form::Name && GENERAL_NAMES.contains(&term.name),
+        TermKind::Skill | TermKind::Tool => term.form != Form::Short && !has_number,
+    };
+    known
+        .iter()
+        .filter(|other| other.name == term.name)
+        .any(|other| is_rewording || other.spelling == term.spelling)
+}
+
+/// True when the source has the same words in a row, in any letter case.
+fn is_quoted(written: &str, source: &str) -> bool {
+    let (written, source) = (written.to_lowercase(), source.to_lowercase());
+    // `R` is not in `R&D`, nor `C` in `C++`.
+    let joins = |c: char| c.is_alphanumeric() || "&+#".contains(c);
+    source.match_indices(&written).any(|(at, _)| {
+        let before = source[..at].chars().next_back();
+        let after = source[at + written.len()..].chars().next();
+        !before.is_some_and(joins) && !after.is_some_and(joins)
+    })
 }
 
 /// Blanks out `[placeholders]`, which the user fills in, and keeps every position.
@@ -359,6 +393,51 @@ mod tests {
             ("Led triage.", FactKind::Skill, "triage"),
         ] {
             assert_eq!(found(text), [(kind, words.to_owned())], "{text}");
+        }
+    }
+
+    #[test]
+    fn another_qualification_is_flagged_although_it_is_of_the_same_kind() {
+        for (cv, text, words) in [
+            ("MSc Finance", "Holds an MBA", "MBA"),
+            ("BA History", "Has a BSc", "BSc"),
+            ("BEng Civil Engineering", "Has an LLB", "LLB"),
+            ("bachelor's degree in law", "Has an LLB", "LLB"),
+            ("CELTA, 2019", "Has a DELTA", "DELTA"),
+            ("HGV Class 2 driver", "HGV Class 1 driver", "Class 1"),
+            ("OSHA 10 card, team of 30", "Has an OSHA 30 card", "OSHA 30"),
+            (
+                "Drove a forklift",
+                "Has a forklift licence",
+                "forklift licence",
+            ),
+            ("MIG welding", "TIG welding", "TIG"),
+            ("British Sign Language (BSL)", "Uses ASL", "ASL"),
+            ("Led R&D in C++", "Programs in R", "R"),
+        ] {
+            let found: Vec<String> = check_facts(text, &[cv])
+                .into_iter()
+                .map(|warning| warning.text)
+                .collect();
+            assert_eq!(found, [words], "{cv}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_same_qualification_in_other_words_is_not_flagged() {
+        for (cv, text) in [
+            ("B.Sc. Nursing", "Has a BSc in nursing"),
+            ("BSc Nursing", "Has a bachelor's degree in nursing"),
+            ("MBA", "Has a master's degree"),
+            ("HGV Class 2", "Has an HGV licence"),
+            ("OSHA 10 card", "Has an OSHA 10 card"),
+            ("OSHA 10 card", "Trained in OSHA rules"),
+            ("bsc nursing", "Has a BSc"),
+            ("TIG welding", "Welding and TIG"),
+            ("K8s and Postgres", "Kubernetes and PostgreSQL"),
+            ("Mentored juniors", "Mentoring juniors"),
+        ] {
+            assert_eq!(check_facts(text, &[cv]), [], "{cv}: {text}");
         }
     }
 

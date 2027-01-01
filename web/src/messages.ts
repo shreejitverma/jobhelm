@@ -115,6 +115,8 @@ export const m = {
   },
 
   common: {
+    yes: "Yes",
+    no: "No",
     cancel: "Cancel",
     close: "Close",
     save: "Save",
@@ -528,7 +530,22 @@ export const m = {
     companyRequired: "Add the company name.",
     roleRequired: "Add the role.",
     urlInvalid: "Use a full link that starts with https:// or http://",
+    nextActionRequired: "Add what to do on that day, or clear the date.",
     missing: "This application is no longer here.",
+    changedElsewhere: (company: string) =>
+      `${company} changed somewhere else, so this was not saved. You now see it as it is. Make your change again if you still want it.`,
+    conflictTitle: "This application changed somewhere else",
+    conflictBody:
+      "It changed in another window, or through an email you approved, after you opened it here. What you typed is still below and is not saved yet.",
+    conflictNow: (field: string, value: string) => `${field} is now: ${value}`,
+    conflictBoth: "You changed this too. Keeping yours replaces it.",
+    conflictEmpty: "empty",
+    conflictFound: "How you found it",
+    conflictWorked: "Worked there before",
+    conflictCv: "The CV you sent",
+    conflictChoose: "Choose what to keep, then check it and save.",
+    keepMine: "Keep my changes",
+    useNewer: "Use the newer version",
   },
 
   inbox: {

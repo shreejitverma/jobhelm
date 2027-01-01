@@ -1,8 +1,8 @@
-import { type FormEvent, useId, useState } from "react";
-import { api, messageOf } from "../api/client.ts";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
-import type { Application, ApplicationDraft, FoundThrough, Stage } from "../api/types.ts";
-import { formatMoment } from "../lib/format.ts";
+import type { Application, ApplicationDraft, CvInfo, FoundThrough, Stage } from "../api/types.ts";
+import { formatDate, formatMoment } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
 import { ALL_STAGES, draftOf, emptyDraft, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -11,10 +11,10 @@ import { ConfirmDialog, Dialog } from "../ui/dialog.tsx";
 import { Checkbox, SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Loaded, Note, StageDot } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
-import { applicationsChanged, useApplications, useCvs, useHistory } from "./data.ts";
+import { applicationsChanged, differences, useApplications, useCvs, useHistory } from "./data.ts";
 import { PeopleHere } from "./people.tsx";
 
-type Errors = { company?: string; role?: string; url?: string };
+type Errors = { company?: string; role?: string; url?: string; next_action?: string };
 
 function check(draft: ApplicationDraft): Errors {
   const errors: Errors = {};
@@ -22,6 +22,9 @@ function check(draft: ApplicationDraft): Errors {
   if (!draft.role.trim()) errors.role = m.application.roleRequired;
   if (draft.url.trim() && !/^https?:\/\/\S+$/i.test(draft.url.trim())) {
     errors.url = m.application.urlInvalid;
+  }
+  if (draft.next_action_on && !draft.next_action.trim()) {
+    errors.next_action = m.application.nextActionRequired;
   }
   return errors;
 }
@@ -33,8 +36,7 @@ function tidy(draft: ApplicationDraft): ApplicationDraft {
     role: draft.role.trim(),
     url: draft.url.trim(),
     next_action: draft.next_action.trim(),
-    // A date with nothing to do would show up as an empty reminder.
-    next_action_on: draft.next_action.trim() ? draft.next_action_on : null,
+    notes: draft.notes.trim(),
   };
 }
 
@@ -49,7 +51,7 @@ function useDraft(start: ApplicationDraft, send: (draft: ApplicationDraft) => Pr
     event.preventDefault();
     const found = check(draft);
     setErrors(found);
-    const first = (["company", "role", "url"] as const).find((name) => found[name]);
+    const first = (["company", "role", "url", "next_action"] as const).find((name) => found[name]);
     if (first) {
       event.currentTarget.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
       return;
@@ -60,6 +62,7 @@ function useDraft(start: ApplicationDraft, send: (draft: ApplicationDraft) => Pr
       await send(tidy(draft));
     } catch (error) {
       setFailure(messageOf(error));
+    } finally {
       setBusy(false);
     }
   };
@@ -130,8 +133,10 @@ function Fields({
       <div className="grid gap-5 sm:grid-cols-[1fr_auto]">
         <TextField
           label={m.application.nextAction}
+          name="next_action"
           optional
           value={draft.next_action}
+          error={errors.next_action}
           placeholder={m.application.nextActionPlaceholder}
           onChange={(event) => set({ next_action: event.target.value })}
         />
@@ -305,13 +310,34 @@ function EditApplication({
   const [asking, setAsking] = useState<"leave" | "delete" | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string>();
-  const [first] = useState(() => draftOf(application));
+  // What the form was filled from. The application itself can change while this is open.
+  const [base, setBase] = useState(application);
+  const [newer, setNewer] = useState<Application>();
+  const first = draftOf(base);
+  // A card opened while its own move is being saved gets its version a moment later.
+  const isSame = Object.keys(differences(draftOf(application), first)).length === 0;
+  const { updated_at } = isSame ? application : base;
   const form = useDraft(first, async (draft) => {
-    await api.updateApplication(application.id, draft);
+    try {
+      await api.updateApplication(base.id, { ...draft, updated_at });
+    } catch (error) {
+      if (!isConflict(error)) throw error;
+      const now = (await api.applications()).find((each) => each.id === base.id);
+      if (!now) throw error;
+      setNewer(now);
+      void applicationsChanged();
+      return;
+    }
     await applicationsChanged();
     notify.say(m.application.saved);
     onClose();
   });
+  const mine = differences(tidy(form.draft), first);
+  const continueFrom = (now: Application, kept: Partial<ApplicationDraft>) => {
+    setBase(now);
+    form.setDraft({ ...draftOf(now), ...kept });
+    setNewer(undefined);
+  };
   const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
 
   const remove = async () => {
@@ -340,7 +366,13 @@ function EditApplication({
           <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking("delete")}>
             {m.application.delete}
           </Button>
-          <Button look="primary" type="submit" form={formId} busy={form.busy} disabled={!changed}>
+          <Button
+            look="primary"
+            type="submit"
+            form={formId}
+            busy={form.busy}
+            disabled={!changed || newer !== undefined}
+          >
             {m.application.save}
           </Button>
         </>
@@ -382,6 +414,14 @@ function EditApplication({
             </Note>
           </div>
         )}
+        {newer && (
+          <Conflict
+            theirs={differences(draftOf(newer), first)}
+            mine={mine}
+            onKeep={() => continueFrom(newer, mine)}
+            onUseNewer={() => continueFrom(newer, {})}
+          />
+        )}
         <Fields {...form} />
       </form>
       {application.cv_id === null && application.cv_name && (
@@ -406,6 +446,83 @@ function EditApplication({
         />
       )}
     </Dialog>
+  );
+}
+
+/** Every field but the link to the job, so a new one cannot be left out of the question. */
+const FIELD_LABELS: Record<Exclude<keyof ApplicationDraft, "job_id">, string> = {
+  company: m.application.company,
+  role: m.application.role,
+  url: m.application.url,
+  stage: m.application.stage,
+  applied_on: m.application.appliedOn,
+  next_action: m.application.nextAction,
+  next_action_on: m.application.nextActionOn,
+  notes: m.application.notes,
+  found_through: m.application.conflictFound,
+  worked_there_before: m.application.conflictWorked,
+  cv_id: m.application.conflictCv,
+};
+
+function shown(
+  draft: Partial<ApplicationDraft>,
+  field: keyof typeof FIELD_LABELS,
+  cvs: CvInfo[],
+): string {
+  const value = draft[field];
+  if (field === "worked_there_before") return value ? m.common.yes : m.common.no;
+  if (!value) return m.application.conflictEmpty;
+  if (field === "found_through" && draft.found_through) return m.foundThrough[draft.found_through];
+  if (field === "cv_id") return cvs.find((cv) => cv.id === value)?.name ?? "";
+  if (field === "stage" && draft.stage) return m.stages[draft.stage];
+  if (field === "applied_on" || field === "next_action_on") return formatDate(String(value));
+  return String(value);
+}
+
+/** Shows what changed elsewhere, and asks what to do with what was typed here. */
+function Conflict({
+  theirs,
+  mine,
+  onKeep,
+  onUseNewer,
+}: {
+  theirs: Partial<ApplicationDraft>;
+  mine: Partial<ApplicationDraft>;
+  onKeep: () => void;
+  onUseNewer: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  // The Save button is at the bottom, and this can be out of sight.
+  useEffect(() => box.current?.focus(), []);
+  const cvs = useCvs().data ?? [];
+  const fields = (Object.keys(FIELD_LABELS) as (keyof typeof FIELD_LABELS)[]).filter(
+    (field) => field in theirs,
+  );
+  return (
+    <div ref={box} tabIndex={-1} className="mb-5 outline-none">
+      <Note tone="warn" title={m.application.conflictTitle} alert>
+        <p>{m.application.conflictBody}</p>
+        <ul className="my-2 list-disc space-y-1 pl-5 text-foreground">
+          {fields.map((field) => (
+            <li key={field} className="break-words whitespace-pre-line">
+              {m.application.conflictNow(FIELD_LABELS[field], shown(theirs, field, cvs))}
+              {field in mine && (
+                <span className="block text-warn">{m.application.conflictBoth}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+        <p>{m.application.conflictChoose}</p>
+        <div className="mt-3 flex flex-wrap gap-3">
+          <Button size="small" look="primary" onClick={onKeep}>
+            {m.application.keepMine}
+          </Button>
+          <Button size="small" onClick={onUseNewer}>
+            {m.application.useNewer}
+          </Button>
+        </div>
+      </Note>
+    </div>
   );
 }
 

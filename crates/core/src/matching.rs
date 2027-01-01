@@ -235,6 +235,41 @@ impl Message {
     }
 }
 
+/// A company's name in the one form that every part of JobHelm compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanyName(Vec<String>);
+
+impl CompanyName {
+    /// The name without an ending such as "Ltd", as messages are matched.
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self(company_words(name))
+    }
+
+    /// The name with its ending, for one that says too little without it.
+    #[must_use]
+    pub fn with_ending(name: &str) -> Self {
+        Self(words(name))
+    }
+
+    /// True for one word of at most two letters, which ordinary text is full of.
+    #[must_use]
+    pub fn is_too_short(&self) -> bool {
+        match self.0.as_slice() {
+            [] => true,
+            [word] => word.chars().count() <= 2,
+            _ => false,
+        }
+    }
+}
+
+/// True when the text names one of the companies, as whole words.
+#[must_use]
+pub fn names_any(text: &str, companies: &[CompanyName]) -> bool {
+    let text = words(text);
+    companies.iter().any(|company| contains(&text, &company.0))
+}
+
 /// Lowercase words, split at anything that is not a letter or a digit.
 pub(crate) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()

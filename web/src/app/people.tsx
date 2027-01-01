@@ -1,5 +1,5 @@
 import { type FormEvent, useId, useState } from "react";
-import { ApiError, api, messageOf } from "../api/client.ts";
+import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, Job, Person, PersonDraft } from "../api/types.ts";
 import { daysFromToday, formatDate, today } from "../lib/format.ts";
@@ -249,7 +249,7 @@ export function PersonDialog({
       setFailure(messageOf(error));
       setBusy(false);
       // Changed in another window: saving again is then the user's own choice.
-      if (person && error instanceof ApiError && error.status === 409) {
+      if (person && isConflict(error)) {
         const now = (await api.people()).find((each) => each.id === person.id);
         if (now) setBased(now.updated_at);
       }

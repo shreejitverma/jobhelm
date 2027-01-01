@@ -1,7 +1,7 @@
 //! Word documents: a zip archive of XML parts.
 
 use super::CvError;
-use super::guard::Deadline;
+use super::guard::{Budget, Deadline};
 use super::plain::tidy;
 use crate::model::CvLayout;
 use quick_xml::events::{BytesStart, Event};
@@ -9,8 +9,8 @@ use quick_xml::{Reader, XmlVersion};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-/// Most that one part of the document may unpack to. Only text parts are unpacked.
-const MAX_PART_BYTES: u64 = 24 * 1024 * 1024;
+/// Most that all parts together may unpack to. Only text parts are unpacked.
+const MAX_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 const MAX_FILES: usize = 5_000;
 /// A picture after this many characters is not at the top of the CV.
 const TOP_CHARACTERS: usize = 1_500;
@@ -24,8 +24,9 @@ pub(super) fn read(bytes: &[u8], deadline: &Deadline) -> Result<(String, CvLayou
     if archive.len() > MAX_FILES {
         return Err(CvError::TooLarge);
     }
-    let main = main_part(&mut archive)?;
-    let xml = part(&mut archive, &main)?.ok_or(CvError::Damaged)?;
+    let mut budget = Budget::new(MAX_TOTAL_BYTES);
+    let main = main_part(&mut archive, &mut budget)?;
+    let xml = part(&mut archive, &main, &mut budget)?.ok_or(CvError::Damaged)?;
     let mut body = Body::default();
     body.parse(&xml, deadline)?;
 
@@ -46,7 +47,7 @@ pub(super) fn read(bytes: &[u8], deadline: &Deadline) -> Result<(String, CvLayou
     edges.sort();
     let mut header_footer = String::new();
     for name in edges {
-        if let Some(xml) = part(&mut archive, &name)? {
+        if let Some(xml) = part(&mut archive, &name, &mut budget)? {
             let mut edge = Body::default();
             edge.parse(&xml, deadline)?;
             header_footer.push_str(&edge.text);
@@ -64,9 +65,9 @@ fn has_xml_extension(name: &str) -> bool {
 }
 
 /// The name of the part that holds the text. Word does not always call it `document.xml`.
-fn main_part(archive: &mut Archive<'_>) -> Result<String, CvError> {
+fn main_part(archive: &mut Archive<'_>, budget: &mut Budget) -> Result<String, CvError> {
     const USUAL: &str = "word/document.xml";
-    let Some(relations) = part(archive, "_rels/.rels")? else {
+    let Some(relations) = part(archive, "_rels/.rels", budget)? else {
         return Ok(USUAL.to_owned());
     };
     let mut reader = Reader::from_str(&relations);
@@ -92,18 +93,20 @@ fn main_part(archive: &mut Archive<'_>) -> Result<String, CvError> {
     Ok(target.to_owned())
 }
 
-/// Unpacks one part, up to the limit, whatever size the archive claims.
-fn part(archive: &mut Archive<'_>, name: &str) -> Result<Option<String>, CvError> {
+/// Unpacks one part, as far as the budget goes, whatever size the archive claims.
+fn part(
+    archive: &mut Archive<'_>,
+    name: &str,
+    budget: &mut Budget,
+) -> Result<Option<String>, CvError> {
     let Ok(file) = archive.by_name(name) else {
         return Ok(None);
     };
     let mut bytes = Vec::new();
-    file.take(MAX_PART_BYTES + 1)
+    file.take(budget.left() as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| CvError::Damaged)?;
-    if bytes.len() as u64 > MAX_PART_BYTES {
-        return Err(CvError::TooLarge);
-    }
+    budget.spend(bytes.len())?;
     super::plain::decode(&bytes).map(Some)
 }
 
@@ -431,6 +434,25 @@ mod tests {
         assert_eq!(read(b"PK\x03\x04broken", "cv.docx"), Err(CvError::Damaged));
         let cut = archive(&[("word/document.xml", "<w:document><w:p></w:x>")]);
         assert_eq!(read(&cut, "cv.docx"), Err(CvError::Damaged));
+    }
+
+    #[test]
+    fn many_headers_share_one_limit() {
+        let with_headers = |count: usize, header: &str| {
+            let body = document(&paragraph("Ana Ruiz"));
+            let names: Vec<String> = (0..count).map(|n| format!("word/header{n}.xml")).collect();
+            let mut parts = vec![("word/document.xml", body.as_str())];
+            parts.extend(names.iter().map(|name| (name.as_str(), header)));
+            read(&archive(&parts), "cv.docx")
+        };
+        // Nothing in these is text, so only what they unpack to can stop them.
+        let empty = format!("<w:hdr>{}</w:hdr>", "<w:x/>".repeat(1024 * 1024 / 2));
+        assert!(with_headers(2, &empty).is_ok());
+        assert_eq!(with_headers(9, &empty), Err(CvError::TooLarge));
+
+        let long = format!("<w:hdr>{}</w:hdr>", paragraph(&"word ".repeat(20_000)));
+        assert!(with_headers(2, &long).is_ok());
+        assert_eq!(with_headers(4, &long), Err(CvError::TooLarge));
     }
 
     #[test]

@@ -27,6 +27,11 @@ struct Stopped(CvError);
 pub(super) struct Deadline(Instant);
 
 impl Deadline {
+    #[cfg(test)]
+    pub(super) fn after(time: Duration) -> Self {
+        Self(Instant::now() + time)
+    }
+
     pub(super) fn check(self) -> Result<(), CvError> {
         if Instant::now() < self.0 {
             Ok(())
@@ -39,6 +44,25 @@ impl Deadline {
     /// panic message is printed.
     pub(super) fn stop(error: CvError) -> ! {
         resume_unwind(Box::new(Stopped(error)))
+    }
+}
+
+/// What a file may still unpack to, over all of its streams and parts together.
+#[derive(Debug)]
+pub(super) struct Budget(usize);
+
+impl Budget {
+    pub(super) fn new(bytes: usize) -> Self {
+        Self(bytes)
+    }
+
+    pub(super) fn left(&self) -> usize {
+        self.0
+    }
+
+    pub(super) fn spend(&mut self, bytes: usize) -> Result<(), CvError> {
+        self.0 = self.0.checked_sub(bytes).ok_or(CvError::TooLarge)?;
+        Ok(())
     }
 }
 

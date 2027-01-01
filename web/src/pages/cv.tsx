@@ -1,5 +1,5 @@
 import { type FormEvent, useId, useState } from "react";
-import { ApiError, api, messageOf } from "../api/client.ts";
+import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, useResource } from "../api/store.ts";
 import type {
   CvAnswer,
@@ -390,7 +390,7 @@ function Question({
       setText(saved?.answer ?? "");
     } catch (failure) {
       setError(messageOf(failure));
-      if (failure instanceof ApiError && failure.status === 409) {
+      if (isConflict(failure)) {
         // What was typed stays here. Saving again replaces the other version, if the user wants.
         const now = (await api.cvAnswers(cv.id)).find((each) => each.question === question.ask);
         setBased(now?.updated_at ?? null);

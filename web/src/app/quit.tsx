@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ApiError, api, messageOf } from "../api/client.ts";
+import { api, isConflict, messageOf } from "../api/client.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
@@ -39,7 +39,7 @@ export function QuitButton() {
       await api.quit(anyway);
       setStopped(true);
     } catch (error) {
-      if (!anyway && error instanceof ApiError && error.status === 409) setReason(error.message);
+      if (!anyway && isConflict(error)) setReason(messageOf(error));
       else notify.problem(messageOf(error));
     } finally {
       setBusy(false);

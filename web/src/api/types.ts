@@ -7,6 +7,7 @@ export type { AiText } from "./generated/AiText.ts";
 export type { AiUpdate } from "./generated/AiUpdate.ts";
 export type { Application } from "./generated/Application.ts";
 export type { ApplicationDraft } from "./generated/ApplicationDraft.ts";
+export type { ApplicationUpdate } from "./generated/ApplicationUpdate.ts";
 export type { Asked } from "./generated/Asked.ts";
 export type { BackupSummary } from "./generated/BackupSummary.ts";
 export type { BoardFailure } from "./generated/BoardFailure.ts";

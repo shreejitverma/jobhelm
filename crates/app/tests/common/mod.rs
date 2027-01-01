@@ -155,10 +155,12 @@ impl Services for FakeServices {
         let answers = self.descriptions.lock().unwrap();
         answers.get(external_id).cloned().unwrap_or(Ok(None))
     }
-    fn guess_mail_host(&self, address: &str) -> Option<String> {
-        address
-            .ends_with("@mail.example")
-            .then(|| "imap.mail.example".to_owned())
+    fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String> {
+        if address.ends_with("@mail.example") && given.is_empty() {
+            return Ok("imap.mail.example".to_owned());
+        }
+        // Choosing sends nothing, so the real one does it here too.
+        Live::new()?.mail_host(address, given)
     }
     async fn test_login(&self, _account: &Account, password: &Secret) -> ServiceResult<()> {
         if password.expose() == PASSWORD {

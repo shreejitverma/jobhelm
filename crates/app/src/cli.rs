@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     App, Kind, Problem, boards,
-    cv::{self, JobChoice},
+    cv::{self, ChosenJob, JobChoice},
     data, export, mail,
     secrets::Secrets,
     server::{self, AssetSource},
@@ -479,7 +479,8 @@ async fn read_document(file: &Path) -> Result<CvText, Problem> {
     cv::read(name.into_owned(), bytes).await
 }
 
-/// The description behind a link, or in a file.
+/// What to compare a CV with: the job behind a link, without the employer's
+/// name, or the text of a file.
 async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
     if !job.starts_with("https://") && !job.starts_with("http://") {
         let file = Path::new(job);
@@ -505,7 +506,7 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
              file instead of the link.",
         )
     })?;
-    Ok(cv::describe(&posting))
+    Ok(ChosenJob::from(posting).without_company())
 }
 
 async fn stored_job(app: &App, id: i64) -> Result<String, Problem> {
@@ -514,7 +515,7 @@ async fn stored_job(app: &App, id: i64) -> Result<String, Problem> {
         ..JobChoice::default()
     };
     let job = cv::chosen_job(app, choice).await?;
-    Ok(job.map_or_default(|job| job.text))
+    Ok(job.map_or_default(|job| job.without_company()))
 }
 
 fn describe_review(review: &CvReview) -> String {

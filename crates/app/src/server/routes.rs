@@ -15,8 +15,9 @@ use axum::{
 use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use jobhelm_ai::{CvAdvice, SuggestedModel};
 use jobhelm_core::{
-    Application, ApplicationDraft, BackupSummary, CvAnswer, CvInfo, Decision, ImportDone,
-    ImportRecord, ImportUndone, JobQuery, Overview, Person, PersonDraft, StageChange, Suggestion,
+    Application, ApplicationDraft, ApplicationUpdate, BackupSummary, CvAnswer, CvInfo, Decision,
+    ImportDone, ImportRecord, ImportUndone, JobQuery, Overview, Person, PersonDraft, StageChange,
+    Suggestion,
 };
 use jobhelm_cv::{CvQuestionSet, CvReview};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -330,10 +331,10 @@ async fn add_application(
 async fn update_application(
     State(app): State<App>,
     Part(id): Part<i64>,
-    Body(draft): Body<ApplicationDraft>,
+    Body(update): Body<ApplicationUpdate>,
 ) -> Answer<Application> {
     let updated = app
-        .with_store(move |store| store.update_application(id, &draft, Timestamp::now()))
+        .with_store(move |store| store.update_application(id, &update, Timestamp::now()))
         .await?;
     Ok(Json(updated))
 }
