@@ -463,10 +463,19 @@ async fn an_application_can_be_added_changed_and_deleted() {
         json!({ "stage": "applied", "count": 1 })
     );
 
-    assert_eq!(desk.delete(&path).await.status, StatusCode::NO_CONTENT);
+    let version = |application: &Value| {
+        let updated_at = application["updated_at"].as_str().unwrap();
+        format!("{path}?updated_at={updated_at}")
+    };
+    assert_eq!(desk.delete(&path).await.status, StatusCode::BAD_REQUEST);
+    let refused = desk.delete(&version(&added.json())).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(refused.error().contains("changed after you opened it"));
+    let current = version(&changed.json());
+    assert_eq!(desk.delete(&current).await.status, StatusCode::NO_CONTENT);
     assert_eq!(desk.get("/api/applications").await.json(), json!([]));
     for missing in [
-        desk.delete(&path).await,
+        desk.delete(&current).await,
         desk.put(&path, update).await,
         desk.get(&format!("{path}/history")).await,
     ] {
@@ -943,6 +952,32 @@ async fn a_saved_key_only_goes_where_it_was_entered_for() {
         .await;
     assert_eq!(emptied.json()["has_key"], false);
     assert_eq!(kept(), None);
+}
+
+#[tokio::test]
+async fn a_locked_password_store_changes_no_ai_settings() {
+    let desk = Desk::new();
+    let connect = |url: &str, key: &str| {
+        json!({ "provider": "open_ai_compatible", "model": "m", "base_url": url, "key": key })
+    };
+    let before = desk
+        .put("/api/ai", connect("https://ai.example/v1", KEY))
+        .await
+        .json();
+    *desk.secrets.broken.lock().unwrap() = true;
+    for change in [
+        connect("https://ai.example/v1", "another key"),
+        connect("https://other.example/v1", "another key"),
+        connect("https://other.example/v1", ""),
+        json!({ "provider": null }),
+    ] {
+        let refused = desk.put("/api/ai", change.clone()).await;
+        assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(refused.error().contains("password store"), "{change}");
+        assert_eq!(desk.get("/api/ai").await.json(), before, "{change}");
+    }
+    let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    assert_eq!(kept.as_deref(), Some(KEY));
 }
 
 #[tokio::test]

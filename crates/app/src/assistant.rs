@@ -107,7 +107,7 @@ pub async fn status(app: &App) -> Result<AiStatus, Problem> {
 pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
     let before = app.with_store(|store| store.get::<Settings>(AI)).await?;
     let Some(provider) = update.provider else {
-        replace(app, None, KeyChange::Forget).await?;
+        replace(app, before, None, KeyChange::Forget).await?;
         return status(app).await;
     };
     let model = update.model.unwrap_or_default().trim().to_owned();
@@ -125,7 +125,7 @@ pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
     let same_place = before
         .as_ref()
         .is_some_and(|before| before.provider == provider && before.base_url == base_url);
-    let kept_key = same_place && before.is_some_and(|before| before.has_key);
+    let kept_key = same_place && before.as_ref().is_some_and(|before| before.has_key);
     let key = match update.key {
         Some(key) if key.is_blank() => KeyChange::Forget,
         Some(key) => KeyChange::Save(key),
@@ -156,7 +156,7 @@ pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
         base_url,
         has_key,
     };
-    replace(app, Some(settings), key).await?;
+    replace(app, before, Some(settings), key).await?;
     status(app).await
 }
 
@@ -167,20 +167,28 @@ enum KeyChange {
 }
 
 /// Disconnects first and connects last. If it stops halfway, no key is left
-/// next to an address it does not belong to.
-async fn replace(app: &App, settings: Option<Settings>, key: KeyChange) -> Result<(), Problem> {
+/// next to an address it does not belong to. When the password store refuses,
+/// the key is still the old one, and so the old settings return.
+async fn replace(
+    app: &App,
+    before: Option<Settings>,
+    after: Option<Settings>,
+    key: KeyChange,
+) -> Result<(), Problem> {
     app.with_store(|store| store.remove(AI)).await?;
-    app.with_secrets(move |secrets| match key {
-        KeyChange::Save(key) => secrets.set(AI, &key),
-        KeyChange::Keep => Ok(()),
-        KeyChange::Forget => secrets.delete(AI),
-    })
-    .await?;
+    let changed = app
+        .with_secrets(move |secrets| match key {
+            KeyChange::Save(key) => secrets.set(AI, &key),
+            KeyChange::Keep => Ok(()),
+            KeyChange::Forget => secrets.delete(AI),
+        })
+        .await;
+    let settings = if changed.is_ok() { after } else { before };
     if let Some(settings) = settings {
         app.with_store(move |store| store.put(AI, &settings))
             .await?;
     }
-    Ok(())
+    changed
 }
 
 /// Models to offer in the settings.

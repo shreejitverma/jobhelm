@@ -143,6 +143,14 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     return found;
   };
 
+  const checkVersion = (stored: Application, seen: string | null): void => {
+    if (stored.updated_at === seen) return;
+    throw new Refusal(
+      "This application changed after you opened it, so JobHelm left it as it is. Look at it now, then make your change again.",
+      409,
+    );
+  };
+
   const change = (id: number, draft: ApplicationDraft, byEmail: boolean): Application => {
     const before = application(id);
     const now = new Date().toISOString();
@@ -161,7 +169,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
   const mailStatus = (): MailStatus => ({
     accounts: state.accounts,
     last_sync: state.lastSync,
-    failures: [],
+    failures: state.mailFailures,
   });
 
   const refreshStatus = (): RefreshStatus => {
@@ -302,16 +310,11 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         const before = application(id);
         const fields = Object.keys(draft) as (keyof ApplicationDraft)[];
         if (fields.every((field) => before[field] === draft[field])) return reply(before);
-        if (before.updated_at !== updated_at) {
-          throw new Refusal(
-            "This application changed after you opened it, so nothing was saved. Look at it as it is now, then make your change again.",
-            409,
-          );
-        }
+        checkVersion(before, updated_at);
         return reply(change(id, draft, false));
       }
       case "DELETE /applications/*": {
-        application(id);
+        checkVersion(application(id), query.get("updated_at"));
         state.applications = state.applications.filter((each) => each.id !== id);
         state.history.delete(id);
         for (const job of state.jobs) if (job.application_id === id) job.application_id = null;
@@ -343,9 +346,13 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "DELETE /mail/accounts/*":
         state.accounts = state.accounts.filter((each) => each.address !== second);
         return done();
-      case "POST /mail/sync":
-        state.lastSync = new Date().toISOString();
+      case "POST /mail/sync": {
+        const now = new Date().toISOString();
+        state.lastSync = now;
+        state.accounts = state.accounts.map((each) => ({ ...each, last_sync: now }));
+        state.mailFailures = [];
         return reply(mailStatus());
+      }
       case "GET /suggestions":
         // Worked out on every read, so a proposal always fits the application as it is now.
         return reply(

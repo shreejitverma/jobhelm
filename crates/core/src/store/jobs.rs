@@ -236,16 +236,31 @@ impl Store {
             .optional()?)
     }
 
-    /// The newest posting with exactly this link.
+    /// The newest posting with exactly this link, or else the only one that the
+    /// link leads to.
     pub fn job_by_url(&self, url: &str) -> Result<Option<Job>> {
-        Ok(self
+        let exact = self
             .connection
             .query_row(
                 &format!("SELECT {COLUMNS} FROM {TABLES} WHERE j.url = ?1 ORDER BY j.id DESC"),
                 [url],
                 job_from_row,
             )
-            .optional()?)
+            .optional()?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let (page, _) = link_parts(url);
+        let near: Vec<(i64, String)> = self
+            .connection
+            .prepare("SELECT id, url FROM jobs WHERE substr(url, 1, length(?1)) = ?1")?
+            .query_map([page], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut fitting = near.iter().filter(|(_, posting)| leads_to(url, posting));
+        match (fitting.next(), fitting.next()) {
+            (Some((id, _)), None) => self.job(*id),
+            _ => Ok(None),
+        }
     }
 
     /// Hides a posting from the list, or shows it again.
@@ -268,6 +283,24 @@ impl Store {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// The page a link opens, and the parts that follow its address.
+fn link_parts(link: &str) -> (&str, impl Iterator<Item = &str>) {
+    let end = link.find(['?', '#']).unwrap_or(link.len());
+    let (page, rest) = link.split_at(end);
+    let parts = rest.split(['?', '&', '#']).filter(|part| !part.is_empty());
+    (page.trim_end_matches('/'), parts)
+}
+
+/// True when a link opens a posting. A shared link often has extra parts at its
+/// end. What the posting's own link has there must be in it too, because some
+/// boards put the job's id there.
+fn leads_to(link: &str, posting: &str) -> bool {
+    let (page, given) = link_parts(link);
+    let (own_page, mut own) = link_parts(posting);
+    let given: Vec<&str> = given.collect();
+    page == own_page && own.all(|part| given.contains(&part))
 }
 
 /// The `WHERE` part for a query, and its values in order.

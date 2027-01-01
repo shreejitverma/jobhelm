@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     extract::{
         DefaultBodyLimit, FromRequest, FromRequestParts, Multipart, Path, Query, Request, State,
-        rejection::JsonRejection,
+        rejection::{JsonRejection, QueryRejection},
     },
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -84,6 +84,8 @@ pub(super) fn api(app: App) -> Router {
         .with_state(app)
 }
 
+const UNCLEAR: &str = "JobHelm did not understand that request. Reload the page and try again.";
+
 /// A JSON body. Its errors never quote the request, which may hold a password.
 struct Body<T>(T);
 
@@ -101,9 +103,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
                     "That is too long for JobHelm. Shorten it and try again.",
                 ))
             }
-            Err(_) => Err(Problem::invalid(
-                "JobHelm did not understand that request. Reload the page and try again.",
-            )),
+            Err(_) => Err(Problem::invalid(UNCLEAR)),
         }
     }
 }
@@ -264,8 +264,19 @@ async fn update_application(
     Ok(Json(updated))
 }
 
-async fn delete_application(State(app): State<App>, Part(id): Part<i64>) -> Done {
-    app.with_store(move |store| store.delete_application(id))
+/// The version of an application that the user was looking at.
+#[derive(Deserialize)]
+struct Seen {
+    updated_at: Timestamp,
+}
+
+async fn delete_application(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    seen: Result<Query<Seen>, QueryRejection>,
+) -> Done {
+    let Query(Seen { updated_at }) = seen.map_err(|_| Problem::invalid(UNCLEAR))?;
+    app.with_store(move |store| store.delete_application(id, updated_at))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

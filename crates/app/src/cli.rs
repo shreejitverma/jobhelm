@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     App, Kind, Problem, boards,
-    cv::{self, ChosenJob, JobChoice},
+    cv::{self, JobChoice},
     export, mail,
     secrets::Secrets,
     server::{self, AssetSource},
@@ -400,9 +400,8 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
             fs::read_to_string(file).map_err(|error| unreadable(file, &error))
         };
     }
-    let url = job.to_owned();
-    if let Some(job) = app.with_store(move |store| store.job_by_url(&url)).await? {
-        return stored_job(app, job.id).await;
+    if let Some(saved) = saved_job(app, job).await? {
+        return Ok(saved);
     }
     // JobHelm only visits job boards, so a link elsewhere is not followed.
     let missing = || {
@@ -412,42 +411,24 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
         )
     };
     let key = app.services().board_key(job).ok_or_else(missing)?;
-    let postings = app.services().read_board(&key, None).await?.postings;
-    let exact = postings.iter().find(|posting| posting.url == job);
-    let mut posting = exact
-        .or_else(|| {
-            // A shared link often has extra parts at its end. They only count as
-            // extra when one job fits without them: some boards put its id there.
-            let mut close = postings
-                .iter()
-                .filter(|posting| same_page(&posting.url, job));
-            close.next().filter(|_| close.next().is_none())
-        })
-        .cloned()
-        .ok_or_else(missing)?;
-    if posting.description.is_empty() {
-        let fetched = app.services().description(&key, &posting.external_id);
-        posting.description = fetched.await?.unwrap_or_default();
-    }
-    Ok(ChosenJob::from(posting).without_company())
+    let error = boards::read_for_job(app, key).await?;
+    saved_job(app, job)
+        .await?
+        .ok_or_else(|| error.map_or_else(missing, |error| Problem::new(Kind::Outside, error)))
 }
 
-async fn stored_job(app: &App, id: i64) -> Result<String, Problem> {
+/// What to compare a CV with, when the job behind a link is saved.
+async fn saved_job(app: &App, link: &str) -> Result<Option<String>, Problem> {
+    let url = link.to_owned();
+    let Some(job) = app.with_store(move |store| store.job_by_url(&url)).await? else {
+        return Ok(None);
+    };
     let choice = JobChoice {
-        job_id: Some(id),
+        job_id: Some(job.id),
         job_description: None,
     };
     let job = cv::chosen_job(app, choice).await?;
-    Ok(job.map_or_default(|job| job.without_company()))
-}
-
-/// True when two links differ only in what follows the page's address.
-fn same_page(one: &str, other: &str) -> bool {
-    fn page(url: &str) -> &str {
-        let end = url.find(['?', '#']).unwrap_or(url.len());
-        url[..end].trim_end_matches('/')
-    }
-    page(one) == page(other)
+    Ok(job.map(|job| job.without_company()))
 }
 
 fn describe_review(review: &CvReview) -> String {

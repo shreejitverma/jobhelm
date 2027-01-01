@@ -3,13 +3,13 @@
 use std::{sync::Arc, time::Duration};
 
 use futures_util::{StreamExt, stream};
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use jobhelm_core::{BoardOutcome, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    App, Problem,
+    App, Kind, Problem,
     services::{BoardRules, Services},
 };
 
@@ -247,7 +247,7 @@ async fn read_all(app: App, boards: Vec<BoardStatus>) {
                     Ok(Ok(read)) => {
                         let mut state = app.refresh_state();
                         state.added += read.outcome.added;
-                        state.skipped += u32::from(read.skipped);
+                        state.skipped += u32::from(read.next_read.is_some());
                         read.error
                     }
                     Ok(Err(problem)) => Some(problem.message),
@@ -270,14 +270,46 @@ async fn read_all(app: App, boards: Vec<BoardStatus>) {
 #[derive(Debug, Default)]
 struct Read {
     outcome: BoardOutcome,
-    /// It was read a short while ago, so it was left alone.
-    skipped: bool,
+    /// When it may be read, if it was left alone because that is not now.
+    next_read: Option<Timestamp>,
     error: Option<String>,
 }
 
-/// Reads a board and stores what it lists. Only a problem with the store is an
-/// error here; a problem with the board is part of the result.
+/// Reads a board to find one job, whether the user watches it or not. Returns
+/// what went wrong with the board, if anything did.
+pub(crate) async fn read_for_job(app: &App, key: String) -> Result<Option<String>, Problem> {
+    let read = read_board(app, key).await?;
+    let Some(next_read) = read.next_read else {
+        return Ok(read.error);
+    };
+    let next_read = next_read.to_zoned_datetime(TimeZone::system());
+    Err(Problem::new(
+        Kind::Conflict,
+        format!(
+            "JobHelm asked this board for its jobs a short while ago, and does not have that one. \
+             The board can be read again on {}. To go on now, save the job's description to a \
+             text file, and use that file instead of the link.",
+            next_read.strftime("%-d %B at %H:%M")
+        ),
+    ))
+}
+
+/// Reads a board that the user watches.
 async fn read_one(app: App, key: String) -> Result<Read, Problem> {
+    let setting = format!("{WATCHED}{key}");
+    let watched = app
+        .with_store(move |store| store.get::<Watched>(&setting))
+        .await?;
+    if watched.is_none() {
+        return Ok(Read::default());
+    }
+    read_board(&app, key).await
+}
+
+/// Reads a board, unless it is too soon, and stores what it lists. Only a
+/// problem with the store is an error here; a problem with the board is part of
+/// the result.
+async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
     let rules = app.services().board_rules(&key);
     let claimed = {
         let key = key.clone();
@@ -291,10 +323,7 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
     let board = app.services().read_board(&key, company.as_deref()).await;
     let is_feed = rules.is_some_and(|rules| rules.is_feed);
     app.with_store(move |store| {
-        // The user may have removed it in the meantime.
-        if store.get::<Watched>(&format!("{WATCHED}{key}"))?.is_none() {
-            return Ok(Read::default());
-        }
+        let is_watched = store.get::<Watched>(&format!("{WATCHED}{key}"))?.is_some();
         let now = Timestamp::now();
         let log_key = format!("{LOG}{key}");
         let mut log: Log = store.get(&log_key)?.unwrap_or_default();
@@ -306,6 +335,12 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
                 log.read_at = Some(now);
                 log.company = single_company(&board.postings).or(log.company);
                 log.error = (!complete && !is_feed).then(|| PARTIAL.to_owned());
+                if !is_watched {
+                    // It was read for one job, or removed in the meantime. Its jobs
+                    // are kept as those of a removed board are.
+                    store.close_board(&key, now)?;
+                    log.removed_at = Some(now);
+                }
                 outcome
             }
             Err(error) => {
@@ -319,7 +354,7 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
         store.put(&log_key, &log)?;
         Ok(Read {
             outcome,
-            skipped: false,
+            next_read: None,
             error: log.error,
         })
     })
@@ -336,15 +371,14 @@ enum Claim {
 /// Notes that a read starts. Writing that down before the read means that a
 /// second click, or a second copy of JobHelm, leaves the board alone.
 fn claim(store: &mut Store, key: &str, rules: Option<&BoardRules>) -> Result<Claim, StoreError> {
-    let Some(watched) = store.get::<Watched>(&format!("{WATCHED}{key}"))? else {
-        return Ok(Claim::Leave(Read::default()));
-    };
+    let watched: Watched = store.get(&format!("{WATCHED}{key}"))?.unwrap_or_default();
     let now = Timestamp::now();
     let log_key = format!("{LOG}{key}");
     let mut log: Log = store.get(&log_key)?.unwrap_or_default();
-    if log.next_read(rules, now).is_some() {
+    let next_read = log.next_read(rules, now);
+    if next_read.is_some() {
         return Ok(Claim::Leave(Read {
-            skipped: true,
+            next_read,
             error: log.error,
             ..Read::default()
         }));

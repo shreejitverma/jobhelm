@@ -516,6 +516,63 @@ fn a_change_made_from_an_old_version_is_refused_and_loses_nothing() {
 }
 
 #[test]
+fn deleting_an_old_version_is_refused_and_loses_nothing() {
+    let mut store = Store::in_memory().unwrap();
+    let added = store
+        .add_application(&draft("Acme", "Nurse", Stage::Saved), days_ago(2))
+        .unwrap();
+    let mut noted = added.draft.clone();
+    noted.notes = "Ask about shifts".into();
+    let newer = change(&mut store, added.id, &noted, days_ago(1)).unwrap();
+
+    let refused = store.delete_application(added.id, added.updated_at);
+    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert_eq!(store.applications().unwrap(), std::slice::from_ref(&newer));
+    assert_eq!(store.history(added.id).unwrap().len(), 1);
+
+    store
+        .delete_application(added.id, newer.updated_at)
+        .unwrap();
+    assert_eq!(store.applications().unwrap(), vec![]);
+}
+
+#[test]
+fn a_link_with_extra_parts_finds_its_job_and_never_another() {
+    let mut store = Store::in_memory().unwrap();
+    let at = |id: &str, url: &str| Posting {
+        url: url.into(),
+        ..posting(id, "Nurse")
+    };
+    let all = [
+        at("1", "https://jobs.example/1"),
+        at("2", "https://careers.example/jobs?id=2"),
+        at("3", "https://twins.example/job/"),
+        at("4", "https://twins.example/job"),
+    ];
+    store.record_board(BOARD, &all, true, days_ago(1)).unwrap();
+    let found = |link: &str| {
+        let job = store.job_by_url(link).unwrap();
+        job.map(|job| job.posting.external_id)
+    };
+    for (link, expected) in [
+        ("https://jobs.example/1", Some("1")),
+        ("https://jobs.example/1/?utm_source=a-friend#apply", Some("1")),
+        ("https://careers.example/jobs?utm_source=x&id=2", Some("2")),
+        ("https://twins.example/job", Some("4")),
+        // The id is another one, or is missing.
+        ("https://careers.example/jobs?id=3", None),
+        ("https://careers.example/jobs?id=22", None),
+        ("https://careers.example/jobs", None),
+        ("https://jobs.example/11", None),
+        ("https://jobs.example", None),
+        // Two jobs fit.
+        ("https://twins.example/job?from=x", None),
+    ] {
+        assert_eq!(found(link).as_deref(), expected, "{link}");
+    }
+}
+
+#[test]
 fn a_posting_knows_its_application_and_has_only_one() {
     let mut store = Store::in_memory().unwrap();
     store
@@ -544,7 +601,7 @@ fn a_posting_knows_its_application_and_has_only_one() {
     ));
     assert_eq!(store.applications().unwrap().len(), 1);
 
-    store.delete_application(first.id).unwrap();
+    store.delete_application(first.id, days_ago(0)).unwrap();
     assert_eq!(store.job(job).unwrap().unwrap().application_id, None);
 }
 
@@ -573,11 +630,11 @@ fn a_deleted_application_is_gone_everywhere() {
         .add_application(&draft("Acme", "Nurse", Stage::Applied), days_ago(1))
         .unwrap()
         .id;
-    store.delete_application(id).unwrap();
+    store.delete_application(id, days_ago(1)).unwrap();
     assert_eq!(store.applications().unwrap(), vec![]);
     for result in [
         store.history(id).map(|_| ()),
-        store.delete_application(id),
+        store.delete_application(id, days_ago(1)),
         change(
             &mut store,
             id,

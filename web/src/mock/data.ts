@@ -6,6 +6,7 @@ import type {
   FactWarning,
   Job,
   MailAccountStatus,
+  MailFailure,
   SavedCv,
   Signal,
   Stage,
@@ -23,6 +24,8 @@ export type State = {
   boards: BoardStatus[];
   accounts: MailAccountStatus[];
   lastSync: string | null;
+  /** What the last check of the email could not read. */
+  mailFailures: MailFailure[];
   cv: SavedCv | null;
 };
 
@@ -393,6 +396,7 @@ export function fullState(): State {
       },
     ],
     lastSync,
+    mailFailures: [],
     cv: { file_name: "robin-ashdown-cv.pdf", text: SAMPLE_CV },
   };
 }
@@ -407,6 +411,7 @@ export function emptyState(): State {
     boards: [],
     accounts: [],
     lastSync: null,
+    mailFailures: [],
     cv: null,
   };
 }

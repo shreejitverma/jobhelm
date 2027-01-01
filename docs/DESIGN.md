@@ -50,7 +50,7 @@ fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job>;   
 // Applications. Every stage change is recorded in history.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
 fn update_application(&mut self, id: i64, update: &ApplicationUpdate, now: Timestamp) -> Result<Application>; // a draft and the updated_at it was made from
-fn delete_application(&mut self, id: i64) -> Result<()>;
+fn delete_application(&mut self, id: i64, updated_at: Timestamp) -> Result<()>;
 fn applications(&self) -> Result<Vec<Application>>;
 fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
 fn overview(&self, today: Date) -> Result<Overview>;     // count per stage, funnel (furthest stage ever reached), rates, due actions, stale applications, weekly counts
@@ -63,7 +63,7 @@ fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>>;
 fn put<T: Serialize>(&mut self, key: &str, value: &T) -> Result<()>;
 fn remove(&mut self, key: &str) -> Result<()>;
 fn list<T: DeserializeOwned>(&self, prefix: &str) -> Result<Vec<(String, T)>>; // one key per board or account, so two running copies never overwrite each other
-fn job_by_url(&self, url: &str) -> Result<Option<Job>>;
+fn job_by_url(&self, url: &str) -> Result<Option<Job>>; // the exact link, or the only job it leads to when it has extra parts
 fn open_jobs(&self) -> Result<HashMap<String, u32>>;     // by board key
 fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
 ```
@@ -76,8 +76,9 @@ The match and the proposed stage are worked out when suggestions are read, so th
 `decide` refuses such a move too, since an open page can show an old proposal; the user can still make it on the application itself.
 A job can have one application.
 
-An update names the `updated_at` of the version the user was looking at.
-When the application has changed since, `update_application` saves nothing and answers with a conflict, so a page left open never overwrites newer data.
+An update and a delete name the `updated_at` of the version the user was looking at.
+When the application has changed since, `update_application` and `delete_application` do nothing and answer with a conflict, checked in the same transaction.
+So a page left open, or a late Undo, never overwrites or deletes newer data.
 The web app then keeps what was typed, shows what changed elsewhere, and asks which to keep.
 
 `CompanyName` is the one way to compare a company's name: whole words, without case, punctuation, or an ending such as "Ltd".
@@ -195,6 +196,7 @@ It sends a strict Content-Security-Policy.
 The policy allows no inline scripts or styles, so the web build must not produce any.
 Passwords and API keys live in the operating system's keychain, never in the database, logs, or responses.
 A saved AI key is dropped when the provider or its address changes, so it never goes to a place it was not entered for.
+When the keychain refuses a change, the AI settings stay as they were.
 
 Every data folder has keychain entries of its own, named after its full path, so a test folder can never touch the real ones.
 A folder that is moved needs its passwords again.
@@ -203,6 +205,8 @@ Job boards, mail, and AI sit behind the `Services` trait in `crates/app/src/serv
 A board is read again only after `Board::min_interval`, or 15 minutes after a read that failed, whatever asks for it.
 The start of a read is saved first, so a second click or a second copy of JobHelm leaves the board alone.
 Removing a board and adding it again does not get around that: its jobs close, and open again.
+`cv check --job LINK` looks for a saved job first, and then reads the board under the same rule, watched or not.
+The jobs of a board that is not watched are kept closed, like those of a removed board, so checking again needs no second read.
 A feed job closes when no read has listed it for 30 days.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
@@ -222,7 +226,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `GET /applications` | | `Application[]` |
 | `POST /applications` | `ApplicationDraft` | `Application` |
 | `PUT /applications/{id}` | `ApplicationUpdate`: a draft with the `updated_at` it was made from | `Application`; 409 when it has changed since |
-| `DELETE /applications/{id}` | | 204 |
+| `DELETE /applications/{id}` | `updated_at` of the version to delete | 204; 409 when it has changed since |
 | `GET /applications/{id}/history` | | `StageChange[]` |
 | `GET /overview` | | `Overview` |
 | `GET /mail` | | `MailStatus` (accounts without passwords, last sync, failures) |

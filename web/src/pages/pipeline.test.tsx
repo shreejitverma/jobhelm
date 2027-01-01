@@ -290,6 +290,24 @@ describe("the application panel", () => {
     expect(changes(server)[0]?.method).toBe("DELETE");
   });
 
+  it("does not delete what changed in another window before it is seen", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Electrician" }));
+    changeElsewhere(server, 4, { notes: "Their notes" });
+    await user.click(screen.getByRole("button", { name: m.application.delete }));
+    const question = within(screen.getByRole("alertdialog", { name: m.application.deleteTitle }));
+    await user.click(question.getByRole("button", { name: m.application.deleteConfirm }));
+    expect(await question.findByRole("alert")).toHaveTextContent("changed after you opened it");
+    expect(stored(server, 4)?.notes).toBe("Their notes");
+
+    await user.click(question.getByRole("button", { name: m.common.cancel }));
+    expect(screen.getByLabelText(/^Notes/)).toHaveValue("Their notes");
+    await user.click(screen.getByRole("button", { name: m.application.delete }));
+    await user.click(screen.getByRole("button", { name: m.application.deleteConfirm }));
+    await waitFor(() => expect(stored(server, 4)).toBeUndefined());
+  });
+
   it("explains what is missing in a new application and goes there", async () => {
     const server = useServer();
     const { user } = open("#/pipeline");

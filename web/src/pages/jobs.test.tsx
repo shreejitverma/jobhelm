@@ -90,6 +90,26 @@ describe("the Jobs page", () => {
     expect(server.state.applications).toHaveLength(before);
   });
 
+  it("keeps a saved job that was changed before the undo", async () => {
+    const server = useServer();
+    const { user } = open("#/jobs?job=5");
+    const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+    await user.click(within(detail).getByRole("button", { name: m.jobs.save }));
+    await user.click(await within(detail).findByRole("button", { name: m.jobs.viewApplication }));
+    await user.type(await screen.findByLabelText(/^Notes/), "Ask Imani about the team");
+    await user.click(screen.getByRole("button", { name: m.application.save }));
+    await screen.findByText(m.application.saved);
+    const added = server.state.applications.at(-1);
+    if (!added) throw new Error("nothing was added");
+    await user.click(screen.getByRole("button", { name: m.common.undo }));
+    expect(await screen.findByText(m.application.keptSinceAdded(added.company))).toBeVisible();
+    expect(screen.queryByText(m.common.undone)).toBeNull();
+    expect(server.state.applications.at(-1)).toMatchObject({
+      job_id: 5,
+      notes: "Ask Imani about the team",
+    });
+  });
+
   it("hides a job, and can undo it", async () => {
     useServer();
     const { user } = open("#/jobs?job=5");

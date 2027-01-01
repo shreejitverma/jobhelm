@@ -2,8 +2,10 @@ import { api, jobQueryString } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
 import type { Application, Job, Overview, StaleApplication, Suggestion } from "../api/types.ts";
 import {
+  isMailRead,
   useApplications,
   useBoards,
+  useMail,
   useOverview,
   useSuggestions,
   useTracker,
@@ -43,9 +45,11 @@ const NEW_JOBS_ASKED = 50;
 export function TodayPage() {
   const overview = useOverview();
   const suggestions = useSuggestions();
+  const mail = useMail();
   const waiting = suggestions.data ?? [];
+  const mailUnread = mail.data !== undefined && !isMailRead(mail.data);
   const needs =
-    overview.data && suggestions.data
+    overview.data && suggestions.data && (mail.data || mail.error !== undefined)
       ? waiting.length + overview.data.due.length + overview.data.stale.length
       : undefined;
 
@@ -57,8 +61,12 @@ export function TodayPage() {
         intro={
           needs !== undefined && (
             <>
-              <strong className="font-semibold text-foreground">{m.today.summary(needs)}</strong>{" "}
-              {needs === 0 ? m.today.allClear : m.today.summaryHint}
+              <strong className="font-semibold text-foreground">
+                {needs === 0 && mailUnread ? m.today.mailUnread : m.today.summary(needs)}
+              </strong>{" "}
+              {needs > 0 && m.today.summaryHint}
+              {needs === 0 && mailUnread && m.today.mailUnreadHint}
+              {needs === 0 && mail.data && !mailUnread && m.today.allClear}
             </>
           )
         }

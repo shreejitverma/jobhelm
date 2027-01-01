@@ -61,6 +61,16 @@ describe("Today", () => {
     expect(server.state.applications.find((each) => each.id === 1)?.next_action).toBe(action);
   });
 
+  it("does not say all is done while the email was never checked", async () => {
+    const server = useServer();
+    server.state.suggestions = [];
+    server.state.applications = [];
+    server.state.accounts = server.state.accounts.map((each) => ({ ...each, last_sync: null }));
+    open("#/today");
+    expect(await screen.findByText(m.today.mailUnread)).toBeVisible();
+    expect(screen.queryByText(new RegExp(m.today.allClear))).toBeNull();
+  });
+
   it("leaves out jobs that are already in the pipeline", async () => {
     useServer();
     open("#/today");

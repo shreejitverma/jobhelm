@@ -62,13 +62,7 @@ impl Store {
         if before.draft == draft {
             return Ok(before);
         }
-        if before.updated_at != update.updated_at {
-            return Err(StoreError::Conflict(
-                "This application changed after you opened it, so nothing was saved. Look at it \
-                 as it is now, then make your change again."
-                    .into(),
-            ));
-        }
+        check_version(&before, update.updated_at)?;
         check_job(&transaction, draft.job_id, Some(id))?;
         save(&transaction, id, &draft, now)?;
         if before.draft.stage != draft.stage {
@@ -80,14 +74,13 @@ impl Store {
         Ok(application)
     }
 
-    /// Forgets an application and its history.
-    pub fn delete_application(&mut self, id: i64) -> Result<()> {
-        let deleted = self
-            .connection
-            .execute("DELETE FROM applications WHERE id = ?1", [id])?;
-        if deleted == 0 {
-            return Err(StoreError::NotFound("application"));
-        }
+    /// Forgets an application and its history. Refused when it changed after
+    /// `updated_at`, the version the user was looking at.
+    pub fn delete_application(&mut self, id: i64, updated_at: Timestamp) -> Result<()> {
+        let transaction = self.write()?;
+        check_version(&find(&transaction, id)?, updated_at)?;
+        transaction.execute("DELETE FROM applications WHERE id = ?1", [id])?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -115,6 +108,19 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// Refuses a change that was made from an older version: it would undo what the
+/// user has not seen.
+fn check_version(stored: &Application, seen: Timestamp) -> Result<()> {
+    if stored.updated_at == seen {
+        return Ok(());
+    }
+    Err(StoreError::Conflict(
+        "This application changed after you opened it, so JobHelm left it as it is. Look at it \
+         now, then make your change again."
+            .into(),
+    ))
 }
 
 /// The draft with stray spaces removed, or what is wrong with it.
