@@ -107,7 +107,7 @@ Recruitee boards stop being public on 10 February 2027.
 ```rust
 pub struct Account { pub address: String, pub host: String, pub port: u16 }
 pub fn guess_host(address: &str) -> Option<&'static str>;
-pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date }
+pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date, pub companies: Vec<String> }
 pub struct SyncOptions { pub companies: Vec<String>, pub days: u32, pub include_spam: bool } // Default: no companies, 30 days, no spam
 pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
 pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, options: &SyncOptions) -> Result<Vec<FolderRead>, MailError>;
@@ -119,13 +119,16 @@ pub fn classify(subject: &str, body: &str) -> Signal;
 TLS only. Folders are opened with `EXAMINE`; fetches use `BODY.PEEK`.
 Headers decide what is job mail, and no other body is downloaded.
 A checkpoint is returned only for a folder that was read completely, and the caller saves it only after the replies are stored.
+It names the companies that were looked for.
+When a company is added later, its folder is searched again from the first day that was read, for that company's name only.
+The `testing` feature accepts any certificate, for a test server; a release build with it does not compile.
 
 ### cv
 
 ```rust
 pub fn read(bytes: &[u8], file_name: &str) -> Result<CvText, CvError>;      // pdf, docx, md, txt
 pub fn from_text(text: &str) -> Result<CvText, CvError>;                     // typed or pasted text
-pub fn review(cv: &CvText, job_description: Option<&str>) -> CvReview;      // deterministic
+pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvReview; // deterministic; "present" is the end of this_year
 ```
 
 `read` blocks for up to 20 seconds, so call it from a blocking task.

@@ -8,6 +8,10 @@ repository.workspace = true
 publish.workspace = true
 description = "Read-only IMAP sync that recognises employer replies"
 
+[features]
+# Accepts any certificate, for a test server. Debug builds only; see src/testing.rs.
+testing = []
+
 [dependencies]
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 base64 = "0.23"
