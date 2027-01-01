@@ -18,7 +18,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use cvs::{CvAnswer, CvInfo};
 pub use imports::{ImportDone, ImportRecord, ImportUndone};
-pub use jobs::{BoardOutcome, JobQuery, Page};
+pub use jobs::{BoardOutcome, JobQuery, Locations, Page};
 pub use overview::{
     Overview, Rates, SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication,
     WeekCount,

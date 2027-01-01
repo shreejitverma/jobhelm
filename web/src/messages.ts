@@ -231,7 +231,7 @@ export const m = {
   jobs: {
     intro: "Jobs from the boards you watch.",
     search: "Search jobs",
-    searchPlaceholder: "Job title, company, or place",
+    searchPlaceholder: "Job title, company, or skill",
     filters: "Filters",
     filtersActive: (n: number) => `Filters, ${figure.format(n)} on`,
     level: "Level",
@@ -259,6 +259,8 @@ export const m = {
     includeClosed: "Show closed jobs",
     clear: "Clear filters",
     found: (n: number) => `${count(n, "job", "jobs")} found`,
+    alsoUnclear: (n: number) =>
+      `, and ${count(n, "other", "others")} that may be elsewhere, shown last`,
     listLabel: "Jobs found",
     detailLabel: "Job details",
     pagination: "Pages of jobs",

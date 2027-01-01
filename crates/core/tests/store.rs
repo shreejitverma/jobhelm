@@ -8,8 +8,8 @@
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use jobhelm_core::{
     Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, FoundThrough,
-    ImportDone, JobQuery, Level, PersonDraft, Posting, Reply, Signal, SourceVerdict, Stage,
-    StageChange, Store, StoreError, Workplace,
+    ImportDone, JobQuery, Level, Locations, PersonDraft, Posting, Reply, Signal, SourceVerdict,
+    Stage, StageChange, Store, StoreError, Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -1166,10 +1166,21 @@ fn jobs_can_be_limited_to_locations() {
     let mut locations = store.locations().unwrap();
     locations.sort();
     assert_eq!(locations, ["", "Leeds", "York, \"Centre\""]);
-    let within = |names: &[&str]| JobQuery {
-        locations: Some(names.iter().map(|name| (*name).to_owned()).collect()),
+    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let places = |sure: &[&str], unclear: &[&str]| JobQuery {
+        locations: Some(Locations {
+            sure: list(sure),
+            unclear: list(unclear),
+        }),
         ..JobQuery::default()
     };
+    let within = |names: &[&str]| places(names, &[]);
+    assert_eq!(titles(&store, &places(&["Leeds"], &[""])), ["a", "c"]);
+    let first = JobQuery {
+        limit: 1,
+        ..places(&["Leeds"], &[""])
+    };
+    assert_eq!(titles(&store, &first), ["a"], "what is sure comes first");
     assert_eq!(
         titles(&store, &within(&["York, \"Centre\"", ""])),
         ["c", "b"]

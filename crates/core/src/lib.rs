@@ -12,7 +12,7 @@ pub use matching::{CompanyName, names_any};
 pub use model::*;
 pub use store::{
     BackupSummary, BoardOutcome, CvAnswer, CvInfo, Decision, FollowUp, ImportDone, ImportRecord,
-    ImportUndone, JobQuery, Overview, Page, Person, PersonDraft, PersonLink, Rates, Restored,
-    SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication, Store, StoreError,
-    WeekCount,
+    ImportUndone, JobQuery, Locations, Overview, Page, Person, PersonDraft, PersonLink, Rates,
+    Restored, SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication, Store,
+    StoreError, WeekCount,
 };

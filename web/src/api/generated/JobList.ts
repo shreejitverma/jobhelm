@@ -14,6 +14,10 @@ items: Array<ListedJob>,
  */
 total: number, 
 /**
+ * How many of them come last because their location is unclear.
+ */
+unclear: number, 
+/**
  * The place asked for is not one JobHelm knows, so jobs everywhere are shown.
  */
 place_unknown: boolean, };

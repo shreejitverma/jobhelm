@@ -47,16 +47,18 @@ impl From<AiError> for ServiceError {
 }
 
 /// The libraries write errors to stand in the middle of a sentence. Here they
-/// stand alone.
+/// stand alone. The name of a server at the start stays as it is.
 pub(crate) fn sentence(text: &str) -> String {
     let text = text.trim();
+    let first_word = text.split_whitespace().next().unwrap_or_default();
+    let is_server = first_word.trim_end_matches('.').contains('.');
     let mut letters = text.chars();
-    let mut sentence: String = letters
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .chain(letters)
-        .collect();
+    let first = letters.next().into_iter();
+    let mut sentence: String = if is_server {
+        text.to_owned()
+    } else {
+        first.flat_map(char::to_uppercase).chain(letters).collect()
+    };
     if !sentence.ends_with(['.', '!', '?']) {
         sentence.push('.');
     }
@@ -164,6 +166,7 @@ mod tests {
             ("could not reach x.example", "Could not reach x.example."),
             ("\"a b\" is not valid", "\"a b\" is not valid."),
             ("Add a key.", "Add a key."),
+            ("www.x.example is busy", "www.x.example is busy."),
             ("\u{e9}t\u{e9}", "\u{c9}t\u{e9}."),
         ] {
             assert_eq!(sentence(text), expected);

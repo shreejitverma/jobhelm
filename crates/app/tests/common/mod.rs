@@ -434,7 +434,7 @@ pub fn board_failed() -> SourceError {
 }
 
 /// How [`board_failed`] is shown.
-pub const BOARD_FAILED: &str = "Boards.example answered with error 500.";
+pub const BOARD_FAILED: &str = "boards.example answered with error 500.";
 
 pub fn failed<T>(message: &str) -> ServiceResult<T> {
     Err(ServiceError(message.into()))

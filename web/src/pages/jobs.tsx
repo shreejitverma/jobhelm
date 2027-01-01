@@ -169,7 +169,8 @@ export function JobsPage() {
               )}
               {!empty && (
                 <p role="status" className={`label-mono mb-3 ${beside}`}>
-                  {m.jobs.found(page.total)}
+                  {m.jobs.found(page.total - page.unclear)}
+                  {page.unclear > 0 && m.jobs.alsoUnclear(page.unclear)}
                 </p>
               )}
               <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">

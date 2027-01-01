@@ -782,7 +782,8 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
         (query.get("include_hidden") === "true" || !job.hidden)
       );
     })
-    .sort((a, b) => (b.posted_on ?? b.first_seen).localeCompare(a.posted_on ?? a.first_seen));
+    .sort((a, b) => (b.posted_on ?? b.first_seen).localeCompare(a.posted_on ?? a.first_seen))
+    .sort((a, b) => (place && known ? Number(unclear(a)) - Number(unclear(b)) : 0));
   const offset = Number(query.get("offset") ?? 0);
   const limit = Number(query.get("limit") ?? 50);
   // SmartRecruiters only gives a description when one job is opened.
@@ -791,7 +792,12 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
     description: job.service === "SmartRecruiters" ? "" : job.description,
     location_unclear: place !== "" && known && unclear(job),
   }));
-  return { items, total: found.length, place_unknown: place !== "" && !known };
+  return {
+    items,
+    total: found.length,
+    unclear: place && known ? found.filter(unclear).length : 0,
+    place_unknown: place !== "" && !known,
+  };
 }
 
 /** A CV as a file in a form, or as pasted text. */

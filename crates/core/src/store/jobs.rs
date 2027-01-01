@@ -45,7 +45,7 @@ pub struct JobQuery {
     /// means any. The program works this out from the place the user typed.
     #[serde(skip)]
     #[ts(skip)]
-    pub locations: Option<Vec<String>>,
+    pub locations: Option<Locations>,
     /// Also postings that are no longer listed.
     pub include_closed: bool,
     /// Also postings the user hid.
@@ -54,6 +54,15 @@ pub struct JobQuery {
     pub limit: u32,
     /// How many to skip.
     pub offset: u32,
+}
+
+/// Locations that fit the place the user wants, as the postings write them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Locations {
+    /// There for sure.
+    pub sure: Vec<String>,
+    /// Perhaps there, such as "Remote". Their jobs come last.
+    pub unclear: Vec<String>,
 }
 
 impl JobQuery {
@@ -335,7 +344,8 @@ impl Store {
         Ok(job)
     }
 
-    /// Postings that fit the query, newest first.
+    /// Postings that fit the query, newest first, and those whose location is
+    /// unclear after all others.
     pub fn jobs(&self, query: &JobQuery) -> Result<Page<Job>> {
         let (filter, mut values) = filter(query)?;
         let total = self.connection.query_row(
@@ -343,13 +353,20 @@ impl Store {
             params_from_iter(&values),
             |row| row.get(0),
         )?;
+        let mut order = "";
+        if let Some(locations) = &query.locations
+            && !locations.unclear.is_empty()
+        {
+            order = "j.location IN (SELECT value FROM json_each(?)), ";
+            values.push(serde_json::json!(locations.unclear).to_string().into());
+        }
         values.push(i64::from(query.limit.min(JobQuery::MAX_LIMIT)).into());
         values.push(i64::from(query.offset).into());
         let items = self
             .connection
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM {TABLES} WHERE {filter}
-                 ORDER BY j.listed_on DESC, j.id DESC LIMIT ? OFFSET ?"
+                 ORDER BY {order}j.listed_on DESC, j.id DESC LIMIT ? OFFSET ?"
             ))?
             .query_map(params_from_iter(&values), job_from_row)?
             .collect::<rusqlite::Result<_>>()?;
@@ -428,7 +445,8 @@ fn filter(query: &JobQuery) -> Result<(String, Vec<Value>)> {
     if let Some(locations) = &query.locations {
         // One JSON value, because SQLite limits how many values a query can have.
         clauses.push("j.location IN (SELECT value FROM json_each(?))".into());
-        values.push(serde_json::json!(locations).to_string().into());
+        let all: Vec<&String> = locations.sure.iter().chain(&locations.unclear).collect();
+        values.push(serde_json::json!(all).to_string().into());
     }
     if !query.include_closed {
         clauses.push("j.closed_at IS NULL".into());

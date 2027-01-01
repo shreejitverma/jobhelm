@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use jiff::{SignedDuration, Timestamp};
-use jobhelm_core::{Job, JobQuery, Posting, StoreError};
+use jobhelm_core::{Job, JobQuery, Locations, Posting, StoreError};
 use jobhelm_sources::{Match, Place, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -48,6 +48,8 @@ pub struct JobList {
     pub items: Vec<ListedJob>,
     /// How many there are on all pages.
     pub total: u32,
+    /// How many of them come last because their location is unclear.
+    pub unclear: u32,
     /// The place asked for is not one JobHelm knows, so jobs everywhere are shown.
     pub place_unknown: bool,
 }
@@ -110,11 +112,12 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
         return Ok(JobList {
             items: page.items.into_iter().map(|job| listed(app, job)).collect(),
             total: page.total,
+            unclear: 0,
             place_unknown,
         });
     }
     let places = app.clone();
-    let (page, fits) = app
+    let (page, sure, fits) = app
         .with_store(move |store| {
             let mut known = places.places();
             let fits: HashMap<String, Match> = store
@@ -130,11 +133,28 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
                 .filter(|(_, fit)| *fit != Match::No)
                 .collect();
             drop(known);
+            let having = |wanted: Match| {
+                let fitting = fits.iter().filter(|(_, fit)| **fit == wanted);
+                fitting
+                    .map(|(location, _)| location.clone())
+                    .collect::<Vec<String>>()
+            };
+            let mut places = Locations {
+                sure: having(Match::Yes),
+                unclear: Vec::new(),
+            };
+            let only_sure = JobQuery {
+                locations: Some(places.clone()),
+                limit: 0,
+                ..query.clone()
+            };
+            let total_sure = store.jobs(&only_sure)?.total;
+            places.unclear = having(Match::Maybe);
             let query = JobQuery {
-                locations: Some(fits.keys().cloned().collect()),
+                locations: Some(places),
                 ..query
             };
-            Ok((store.jobs(&query)?, fits))
+            Ok((store.jobs(&query)?, total_sure, fits))
         })
         .await?;
     let items = page.items.into_iter().map(|job| {
@@ -147,6 +167,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
     Ok(JobList {
         items: items.collect(),
         total: page.total,
+        unclear: page.total.saturating_sub(sure),
         place_unknown: false,
     })
 }

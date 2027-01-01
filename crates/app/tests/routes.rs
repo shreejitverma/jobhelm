@@ -1358,17 +1358,17 @@ async fn jobs_are_found_by_place_and_unclear_ones_stay_visible() {
         .unwrap();
     let find = async |place: &str| desk.get(&format!("/api/jobs?place={place}")).await.json();
     let page = find("Leeds").await;
-    assert_eq!(names(&page["items"], "title"), ["unsaid", "uk", "leeds"]);
+    assert_eq!(names(&page["items"], "title"), ["leeds", "unsaid", "uk"]);
     let unclear: Vec<_> = page["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|job| &job["location_unclear"])
         .collect();
-    assert_eq!(unclear, [&json!(true), &json!(true), &json!(false)]);
+    assert_eq!(unclear, [&json!(false), &json!(true), &json!(true)]);
     assert_eq!(
-        (&page["total"], &page["place_unknown"]),
-        (&json!(3), &json!(false))
+        (&page["total"], &page["unclear"], &page["place_unknown"]),
+        (&json!(3), &json!(2), &json!(false))
     );
     assert_eq!(find("France").await["total"], 2);
 
