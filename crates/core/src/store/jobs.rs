@@ -230,6 +230,15 @@ impl Store {
         Ok(())
     }
 
+    /// The id and link of every posting from a source.
+    pub fn links(&self, source: &str) -> Result<Vec<(i64, String)>> {
+        Ok(self
+            .connection
+            .prepare("SELECT id, url FROM jobs WHERE source = ?1")?
+            .query_map([source], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Every location that a listed posting has, each once.
     pub fn locations(&self) -> Result<Vec<String>> {
         Ok(self

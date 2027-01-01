@@ -1,11 +1,18 @@
 //! What the server and the command line share while they run.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use jobhelm_core::{Store, StoreError};
 
 use crate::{
-    Kind, Problem, boards::RefreshStatus, secrets::Secrets, secrets::SecretsError,
+    Kind, Problem,
+    boards::{LastBoard, RefreshStatus},
+    jobs::Places,
+    secrets::Secrets,
+    secrets::SecretsError,
     services::Services,
 };
 
@@ -15,22 +22,34 @@ pub struct App(Arc<Inner>);
 
 struct Inner {
     store: Mutex<Store>,
+    /// Where the database is, and where copies of it go.
+    folder: PathBuf,
     services: Arc<dyn Services>,
     secrets: Arc<dyn Secrets>,
     refresh: Mutex<RefreshStatus>,
     /// Held while accounts are read or changed, so that they take turns.
     mail: tokio::sync::Mutex<()>,
+    places: Mutex<Places>,
+    last_board: Mutex<Option<LastBoard>>,
 }
 
 impl App {
-    /// Puts the parts together.
-    pub fn new(store: Store, services: Arc<dyn Services>, secrets: Arc<dyn Secrets>) -> Self {
+    /// Puts the parts together. `folder` is the data folder.
+    pub fn new(
+        store: Store,
+        folder: PathBuf,
+        services: Arc<dyn Services>,
+        secrets: Arc<dyn Secrets>,
+    ) -> Self {
         Self(Arc::new(Inner {
             store: Mutex::new(store),
+            folder,
             services,
             secrets,
             refresh: Mutex::default(),
             mail: tokio::sync::Mutex::default(),
+            places: Mutex::default(),
+            last_board: Mutex::default(),
         }))
     }
 
@@ -64,6 +83,19 @@ impl App {
 
     pub(crate) fn refresh_state(&self) -> MutexGuard<'_, RefreshStatus> {
         lock(&self.0.refresh)
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        &self.0.folder
+    }
+
+    pub(crate) fn places(&self) -> MutexGuard<'_, Places> {
+        lock(&self.0.places)
+    }
+
+    /// The board that was read last for a single job.
+    pub(crate) fn last_board(&self) -> MutexGuard<'_, Option<LastBoard>> {
+        lock(&self.0.last_board)
     }
 
     pub(crate) fn mail_turn(&self) -> &tokio::sync::Mutex<()> {

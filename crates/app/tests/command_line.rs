@@ -19,7 +19,9 @@ use std::{
 };
 
 use clap::Parser;
-use common::{CV, FakeSecrets, FakeServices, PASSWORD, board_read, failed, posting, reply};
+use common::{
+    BOARD_FAILED, CV, FakeSecrets, FakeServices, PASSWORD, board_failed, board_read, posting, reply,
+};
 use jiff::Timestamp;
 use jobhelm_app::{
     Kind, Problem,
@@ -102,6 +104,9 @@ fn draft(company: &str) -> ApplicationDraft {
         next_action: "Call back".into(),
         next_action_on: Some("2026-06-12".parse().unwrap()),
         notes: String::new(),
+        found_through: None,
+        worked_there_before: false,
+        cv_id: None,
     }
 }
 
@@ -162,6 +167,32 @@ async fn backup_makes_a_copy_and_never_overwrites() {
 }
 
 #[tokio::test]
+async fn restore_goes_back_and_says_where_the_rest_is() {
+    let home = Home::new();
+    home.store()
+        .add_application(&draft("Then"), Timestamp::now())
+        .unwrap();
+    let copy = home.folder.path().join("copy.db");
+    let copy = copy.to_str().unwrap();
+    home.run(&["backup", copy]).await.unwrap();
+    home.store()
+        .add_application(&draft("Now"), Timestamp::now())
+        .unwrap();
+    let (out, _) = home.run(&["restore", copy]).await.unwrap();
+    assert!(out.starts_with("Restored 1 application, 0 jobs, and 0 people.\n"));
+    assert_eq!(home.store().applications().unwrap().len(), 1);
+    let previous = out.trim().rsplit_once(" in ").unwrap().1;
+    let previous = Store::open(Path::new(previous)).unwrap();
+    assert_eq!(previous.applications().unwrap().len(), 2);
+
+    let letter = home.file("letter.txt", "Dear Sam");
+    let refused = home.run(&["restore", &letter]).await.unwrap_err();
+    assert!(refused.message.contains("not a JobHelm backup"));
+    let (licenses, _) = home.run(&["licenses"]).await.unwrap();
+    assert!(licenses.contains("CC BY 4.0"));
+}
+
+#[tokio::test]
 async fn refresh_reports_what_it_found_and_what_failed() {
     let home = Home::new();
     let (out, good) = home.run(&["refresh"]).await.unwrap();
@@ -180,12 +211,12 @@ async fn refresh_reports_what_it_found_and_what_failed() {
             "greenhouse:acme".to_owned(),
             Ok(board_read(&[posting("1", "Nurse")], true)),
         ),
-        ("greenhouse:globex".to_owned(), failed("It did not answer.")),
+        ("greenhouse:globex".to_owned(), Err(board_failed())),
     ]);
     let (out, good) = home.run(&["refresh"]).await.unwrap();
     assert_eq!(
         out,
-        "Read 2 boards. Found 1 new job.\nglobex: It did not answer.\n"
+        format!("Read 2 boards. Found 1 new job.\nglobex: {BOARD_FAILED}\n")
     );
     assert!(!good);
 }

@@ -13,6 +13,10 @@ notes?: string | null,
  */
 question?: string | null, 
 /**
+ * The CV. Left out, it is the main one.
+ */
+cv_id?: number | null, 
+/**
  * A job in the list.
  */
 job_id?: number | null, 

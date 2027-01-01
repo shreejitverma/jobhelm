@@ -32,7 +32,7 @@ use jobhelm_app::{
 };
 use jobhelm_core::{Posting, Reply, Signal, Store};
 use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
-use jobhelm_sources::{BoardRead, CatalogEntry};
+use jobhelm_sources::{BoardRead, SourceError};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
@@ -84,7 +84,7 @@ pub struct MailRead {
 /// Parts that answer what the test told them to.
 pub struct FakeServices {
     /// What each board answers. A board that is not here crashes.
-    pub boards: Mutex<HashMap<String, ServiceResult<BoardRead>>>,
+    pub boards: Mutex<HashMap<String, Result<BoardRead, SourceError>>>,
     /// What each job's description answers, by its id on the board.
     pub descriptions: Mutex<HashMap<String, ServiceResult<Option<String>>>>,
     /// The boards that were read, in order.
@@ -141,7 +141,11 @@ impl Services for FakeServices {
             min_interval: *self.min_interval.lock().unwrap(),
         })
     }
-    async fn read_board(&self, key: &str, _company: Option<&str>) -> ServiceResult<BoardRead> {
+    async fn read_board(
+        &self,
+        key: &str,
+        _company: Option<&str>,
+    ) -> Result<BoardRead, SourceError> {
         self.board_reads.lock().unwrap().push(key.to_owned());
         self.gate.acquire().await.unwrap().forget();
         let answer = self.boards.lock().unwrap().get(key).cloned();
@@ -150,9 +154,6 @@ impl Services for FakeServices {
     async fn description(&self, _key: &str, external_id: &str) -> ServiceResult<Option<String>> {
         let answers = self.descriptions.lock().unwrap();
         answers.get(external_id).cloned().unwrap_or(Ok(None))
-    }
-    fn catalog(&self) -> &'static [CatalogEntry] {
-        jobhelm_sources::catalog()
     }
     fn guess_mail_host(&self, address: &str) -> Option<String> {
         address
@@ -256,6 +257,8 @@ pub struct Desk {
     pub router: Router,
     pub services: Arc<FakeServices>,
     pub secrets: Arc<FakeSecrets>,
+    /// The data folder.
+    pub folder: tempfile::TempDir,
 }
 
 fn web_app(path: &str) -> Option<Cow<'static, [u8]>> {
@@ -270,8 +273,10 @@ impl Desk {
     pub fn new() -> Self {
         let services = Arc::new(FakeServices::default());
         let secrets = Arc::new(FakeSecrets::default());
+        let folder = tempfile::tempdir().unwrap();
         let app = App::new(
-            Store::in_memory().unwrap(),
+            Store::open(&folder.path().join("jobhelm.db")).unwrap(),
+            folder.path().to_owned(),
             services.clone(),
             secrets.clone(),
         );
@@ -280,6 +285,7 @@ impl Desk {
             app,
             services,
             secrets,
+            folder,
         }
     }
 
@@ -332,8 +338,19 @@ impl Desk {
             .await
     }
 
-    /// Uploads a CV the way a browser sends a file.
+    /// Adds a CV the way a browser sends a file.
     pub async fn upload(&self, file_name: &str, content: &[u8]) -> Answer {
+        self.upload_to(Method::POST, "/api/cvs", file_name, content)
+            .await
+    }
+
+    pub async fn upload_to(
+        &self,
+        method: Method,
+        path: &str,
+        file_name: &str,
+        content: &[u8],
+    ) -> Answer {
         let mut body = format!(
             "--edge\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n\
              --edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\n\
@@ -343,7 +360,7 @@ impl Desk {
         body.extend(content);
         body.extend(b"\r\n--edge--\r\n");
         self.send(
-            change(Method::PUT, "/api/cv")
+            change(method, path)
                 .header(header::CONTENT_TYPE, "multipart/form-data; boundary=edge")
                 .body(Body::from(body))
                 .unwrap(),
@@ -352,7 +369,7 @@ impl Desk {
     }
 
     /// Decides what a board answers from now on.
-    pub fn board(&self, key: &str, answer: ServiceResult<BoardRead>) {
+    pub fn board(&self, key: &str, answer: Result<BoardRead, SourceError>) {
         let mut boards = self.services.boards.lock().unwrap();
         boards.insert(key.to_owned(), answer);
     }
@@ -402,8 +419,20 @@ pub fn board_read(postings: &[Posting], complete: bool) -> BoardRead {
     BoardRead {
         postings: postings.to_vec(),
         complete,
+        problem: None,
     }
 }
+
+/// What a board answers when it is not working.
+pub fn board_failed() -> SourceError {
+    SourceError::Status {
+        host: "boards.example".into(),
+        status: 500,
+    }
+}
+
+/// How [`board_failed`] is shown.
+pub const BOARD_FAILED: &str = "Boards.example answered with error 500.";
 
 pub fn failed<T>(message: &str) -> ServiceResult<T> {
     Err(ServiceError(message.into()))
@@ -413,6 +442,7 @@ pub fn application(company: &str, stage: &str) -> Value {
     json!({
         "job_id": null, "company": company, "role": "Nurse", "url": "", "stage": stage,
         "applied_on": null, "next_action": "", "next_action_on": null, "notes": "",
+        "found_through": null, "worked_there_before": false, "cv_id": null,
     })
 }
 

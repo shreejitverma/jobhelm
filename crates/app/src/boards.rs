@@ -4,13 +4,16 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
-use jobhelm_core::{BoardOutcome, Store, StoreError};
+use jobhelm_core::{BoardOutcome, Posting, Store, StoreError};
+use jobhelm_sources::{BoardRead, CatalogEntry, SourceError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    App, Problem,
+    App, Kind, Problem,
+    jobs::{needs_text, said, why_not_readable},
     services::{BoardRules, Services},
+    state::blocking,
 };
 
 /// Boards read at the same time.
@@ -27,8 +30,14 @@ const RETRY_AFTER: Duration = Duration::from_mins(15);
 /// taken to be closed.
 const FEED_JOB_LIFE: Duration = Duration::from_hours(30 * 24);
 
-const PARTIAL: &str =
-    "Only part of this board could be read. Jobs it no longer lists may still be shown.";
+const PARTIAL: &str = "Jobs it no longer lists may still be shown.";
+
+/// The feeds JobHelm can read, with the kind of work they list.
+const FEEDS: [(&str, &str); 3] = [
+    ("remotive", "Remote jobs"),
+    ("jobicy", "Remote jobs"),
+    ("arbeitnow", "Jobs in Germany, and remote jobs"),
+];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Watched {
@@ -45,6 +54,9 @@ struct Log {
     removed_at: Option<Timestamp>,
     company: Option<String>,
     error: Option<String>,
+    /// Something to ask the user about, which is not a failure.
+    #[serde(default)]
+    question: Option<String>,
 }
 
 impl Log {
@@ -86,6 +98,34 @@ pub struct BoardStatus {
     pub open_jobs: u32,
     /// What went wrong the last time, if anything did.
     pub error: Option<String>,
+    /// Something to check, such as whether the link is right. Not a failure.
+    pub question: Option<String>,
+}
+
+/// An employer or a feed to follow with one click.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub struct StarterBoard {
+    /// Its name.
+    pub company: String,
+    /// The board's key, to follow it with.
+    pub board: String,
+    /// The service it is on.
+    pub service: String,
+    /// Kinds of work it mostly hires for. Empty when not known.
+    pub fields: Vec<String>,
+    /// Countries it is known to hire in, as two letters. Empty when not known.
+    pub countries: Vec<String>,
+    /// True for a feed of recent jobs from many employers.
+    pub is_feed: bool,
+}
+
+/// A board read for one job, kept for a while so that adding a second job from
+/// the same employer does not read it again.
+pub(crate) struct LastBoard {
+    key: String,
+    read_at: Timestamp,
+    read: BoardRead,
 }
 
 /// A board to watch.
@@ -141,40 +181,189 @@ pub async fn list(app: &App) -> Result<Vec<BoardStatus>, Problem> {
 /// Watching a board again changes its name when one is given, and does not read
 /// it more often than its service allows.
 pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
-    let key = app.services().board_key(board.url.trim()).ok_or_else(|| {
-        Problem::invalid(
-            "JobHelm cannot read jobs from that link. Paste the link to the employer's page that \
-             lists its jobs.",
-        )
+    let link = board.url.trim();
+    let key = app.services().board_key(link).ok_or_else(|| {
+        let reason = why_not_readable(link).unwrap_or("JobHelm cannot read jobs from that link.");
+        Problem::invalid(format!(
+            "{reason} You can still keep a job from there: choose \"Add a job\" on the Jobs page \
+             and paste its text."
+        ))
     })?;
     let company = board
         .company
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
     let saved_key = key.clone();
-    app.with_store(move |store| {
-        let setting = format!("{WATCHED}{saved_key}");
-        let before: Watched = store.get(&setting)?.unwrap_or_default();
-        let company = company.or(before.company);
-        store.put(&setting, &Watched { company })?;
-        // It may have been removed so recently that it cannot be read yet.
-        let log_key = format!("{LOG}{saved_key}");
-        if let Some(mut log) = store.get::<Log>(&log_key)?
-            && let Some(removed_at) = log.removed_at.take()
-        {
-            store.reopen_board(&saved_key, removed_at)?;
-            store.put(&log_key, &log)?;
-        }
-        Ok(())
-    })
-    .await?;
-    // A failed read is kept with the board and shown with it.
-    read_one(app.clone(), key.clone()).await?;
+    let statuses_before = app
+        .with_store(move |store| {
+            let setting = format!("{WATCHED}{saved_key}");
+            let before: Option<Watched> = store.get(&setting)?;
+            let company = company.or(before.clone().and_then(|before| before.company));
+            store.put(&setting, &Watched { company })?;
+            // It may have been removed so recently that it cannot be read yet.
+            let log_key = format!("{LOG}{saved_key}");
+            if let Some(mut log) = store.get::<Log>(&log_key)?
+                && let Some(removed_at) = log.removed_at.take()
+            {
+                store.reopen_board(&saved_key, removed_at)?;
+                store.put(&log_key, &log)?;
+            }
+            Ok(before)
+        })
+        .await?;
+    // A failed read is kept with the board and shown with it. Only a board that
+    // is not there is not worth keeping.
+    let was_new = statuses_before.is_none();
+    let read = read_one(app.clone(), key.clone()).await?;
+    if read.is_gone && was_new {
+        forget(app, key).await?;
+        return Err(Problem::new(
+            Kind::NotFound,
+            "This employer's job page is not there any more. It may have moved to another system. \
+             Look for \"Careers\" on its own website, and paste that link here.",
+        ));
+    }
     list(app)
         .await?
         .into_iter()
         .find(|status| status.key == key)
         .ok_or_else(|| Problem::from(StoreError::NotFound("board")))
+}
+
+/// Takes back following a board that turned out not to be there.
+async fn forget(app: &App, key: String) -> Result<(), Problem> {
+    app.with_store(move |store| {
+        store.remove(&format!("{LOG}{key}"))?;
+        store.remove(&format!("{WATCHED}{key}"))
+    })
+    .await
+}
+
+pub(crate) async fn is_watched(app: &App, key: &str) -> Result<bool, Problem> {
+    let setting = format!("{WATCHED}{key}");
+    let watched = app
+        .with_store(move |store| store.get::<Watched>(&setting))
+        .await?;
+    Ok(watched.is_some())
+}
+
+/// Employers to start with, and the feeds.
+#[must_use]
+pub fn starter_list(app: &App) -> Vec<StarterBoard> {
+    let feeds = FEEDS.iter().filter_map(|(key, field)| {
+        let rules = app.services().board_rules(key)?;
+        Some(StarterBoard {
+            company: rules.service.to_owned(),
+            board: (*key).to_owned(),
+            service: rules.service.to_owned(),
+            fields: vec![(*field).to_owned()],
+            countries: Vec::new(),
+            is_feed: true,
+        })
+    });
+    feeds
+        .chain(jobhelm_sources::catalog().iter().map(starter))
+        .collect()
+}
+
+/// Employers whose name fits, best first.
+pub async fn search(query: String) -> Result<Vec<StarterBoard>, Problem> {
+    const SHOWN: usize = 12;
+    blocking(move || {
+        let found = jobhelm_sources::search_directory(&query, SHOWN);
+        found.iter().map(starter).collect()
+    })
+    .await
+}
+
+fn starter(entry: &CatalogEntry) -> StarterBoard {
+    StarterBoard {
+        company: entry.company.to_owned(),
+        board: entry.board.key(),
+        service: entry.board.service().to_owned(),
+        fields: entry
+            .fields
+            .iter()
+            .map(|field| (*field).to_owned())
+            .collect(),
+        countries: entry.countries.iter().map(ToString::to_string).collect(),
+        is_feed: false,
+    }
+}
+
+/// The posting behind a link, when it is on a board JobHelm can read. The
+/// board is not followed, and not read more often than its service allows.
+pub(crate) async fn posting_at(app: &App, url: &str) -> Result<Posting, Problem> {
+    let Some(key) = app.services().board_key(url) else {
+        return Err(needs_text(
+            why_not_readable(url).unwrap_or("JobHelm cannot read this site."),
+        ));
+    };
+    let rules = app.services().board_rules(&key);
+    let now = Timestamp::now();
+    let interval = rules.map_or(RETRY_AFTER, |rules| rules.min_interval);
+    let kept = app.last_board().as_ref().and_then(|last| {
+        let is_fresh = last.key == key
+            && last
+                .read_at
+                .checked_add(interval)
+                .is_ok_and(|until| until > now);
+        is_fresh.then(|| last.read.postings.clone())
+    });
+    let postings = if let Some(postings) = kept {
+        postings
+    } else {
+        let claimed = {
+            let key = key.clone();
+            app.with_store(move |store| claim_any(store, &key, rules.as_ref()))
+                .await?
+        };
+        if !claimed {
+            return Err(needs_text(
+                "JobHelm read this employer's jobs a short while ago, and this one was not there.",
+            ));
+        }
+        let read = app.services().read_board(&key, None).await;
+        let read = read.map_err(|error| needs_text(&said(&error)))?;
+        let postings = read.postings.clone();
+        *app.last_board() = Some(LastBoard {
+            key: key.clone(),
+            read_at: now,
+            read,
+        });
+        postings
+    };
+    let links = postings.iter().map(|posting| posting.url.as_str());
+    let mut posting = find_by_link(links, url)
+        .map(|index| postings[index].clone())
+        .ok_or_else(|| needs_text("JobHelm could not find this job on the employer's page."))?;
+    if posting.description.is_empty() {
+        let fetched = app.services().description(&key, &posting.external_id);
+        posting.description = fetched.await?.unwrap_or_default();
+    }
+    Ok(posting)
+}
+
+/// Which of these links is meant. A shared link often has extra parts at its end.
+/// They only count as extra when one job fits without them: some boards put
+/// the job's id there.
+pub(crate) fn find_by_link<'a>(
+    links: impl Iterator<Item = &'a str> + Clone,
+    url: &str,
+) -> Option<usize> {
+    fn page(url: &str) -> &str {
+        let end = url.find(['?', '#']).unwrap_or(url.len());
+        url[..end].trim_end_matches('/')
+    }
+    links.clone().position(|link| link == url).or_else(|| {
+        let mut close = links
+            .enumerate()
+            .filter(|(_, link)| page(link) == page(url));
+        let first = close.next();
+        first
+            .filter(|_| close.next().is_none())
+            .map(|(index, _)| index)
+    })
 }
 
 /// Stops watching a board. Its jobs count as closed; applications stay.
@@ -272,6 +461,8 @@ struct Read {
     outcome: BoardOutcome,
     /// It was read a short while ago, so it was left alone.
     skipped: bool,
+    /// There is no such board.
+    is_gone: bool,
     error: Option<String>,
 }
 
@@ -279,16 +470,22 @@ struct Read {
 /// error here; a problem with the board is part of the result.
 async fn read_one(app: App, key: String) -> Result<Read, Problem> {
     let rules = app.services().board_rules(&key);
-    let claimed = {
-        let key = key.clone();
-        app.with_store(move |store| claim(store, &key, rules.as_ref()))
-            .await?
+    // Adding one job read the whole board a moment ago. That counts.
+    let just_read = app.last_board().take_if(|last| last.key == key);
+    let board = if let Some(last) = just_read {
+        Ok(last.read)
+    } else {
+        let claimed = {
+            let key = key.clone();
+            app.with_store(move |store| claim(store, &key, rules.as_ref()))
+                .await?
+        };
+        let company = match claimed {
+            Claim::Read { company } => company,
+            Claim::Leave(read) => return Ok(read),
+        };
+        app.services().read_board(&key, company.as_deref()).await
     };
-    let company = match claimed {
-        Claim::Read { company } => company,
-        Claim::Leave(read) => return Ok(read),
-    };
-    let board = app.services().read_board(&key, company.as_deref()).await;
     let is_feed = rules.is_some_and(|rules| rules.is_feed);
     app.with_store(move |store| {
         // The user may have removed it in the meantime.
@@ -298,18 +495,26 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
         let now = Timestamp::now();
         let log_key = format!("{LOG}{key}");
         let mut log: Log = store.get(&log_key)?.unwrap_or_default();
+        let mut is_gone = false;
         let outcome = match board {
             Ok(board) => {
                 // A feed is never complete, and that is no failure.
-                let complete = board.complete && !is_feed;
+                let complete = board.complete && !is_feed && board.problem.is_none();
                 let outcome = store.record_board(&key, &board.postings, complete, now)?;
                 log.read_at = Some(now);
                 log.company = single_company(&board.postings).or(log.company);
-                log.error = (!complete && !is_feed).then(|| PARTIAL.to_owned());
+                (log.error, log.question) = match &board.problem {
+                    None => (None, None),
+                    Some(problem @ SourceError::NoJobsListed { .. }) => (None, Some(said(problem))),
+                    Some(problem) if is_feed => (Some(said(problem)), None),
+                    Some(problem) => (Some(format!("{} {PARTIAL}", said(problem))), None),
+                };
                 outcome
             }
             Err(error) => {
-                log.error = Some(error.0);
+                is_gone = matches!(error, SourceError::NotFound { .. });
+                log.error = Some(said(&error));
+                log.question = None;
                 BoardOutcome::default()
             }
         };
@@ -320,6 +525,7 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
         Ok(Read {
             outcome,
             skipped: false,
+            is_gone,
             error: log.error,
         })
     })
@@ -331,6 +537,21 @@ enum Claim {
     Read { company: Option<String> },
     /// There is nothing to do now.
     Leave(Read),
+}
+
+/// Notes that a board is read for a single job. False when it was read too
+/// recently. A watched board keeps its own times, which this must not disturb:
+/// the jobs of this read are not all stored.
+fn claim_any(store: &mut Store, key: &str, rules: Option<&BoardRules>) -> Result<bool, StoreError> {
+    let now = Timestamp::now();
+    let log_key = format!("{LOG}{key}");
+    let mut log: Log = store.get(&log_key)?.unwrap_or_default();
+    if log.next_read(rules, now).is_some() {
+        return Ok(false);
+    }
+    log.tried_at = Some(now);
+    store.put(&log_key, &log)?;
+    Ok(true)
 }
 
 /// Notes that a read starts. Writing that down before the read means that a
@@ -357,7 +578,7 @@ fn claim(store: &mut Store, key: &str, rules: Option<&BoardRules>) -> Result<Cla
 }
 
 /// The employer, when all postings have the same one.
-fn single_company(postings: &[jobhelm_core::Posting]) -> Option<String> {
+fn single_company(postings: &[Posting]) -> Option<String> {
     let (first, rest) = postings.split_first()?;
     rest.iter()
         .all(|posting| posting.company == first.company)
@@ -385,6 +606,7 @@ fn statuses(store: &Store, services: &dyn Services) -> Result<Vec<BoardStatus>, 
             next_read: log.next_read(rules.as_ref(), now),
             open_jobs: open_jobs.get(&key).copied().unwrap_or(0),
             error: log.error,
+            question: log.question,
             key,
         });
     }

@@ -10,7 +10,7 @@ use jobhelm_app::{
     services::{AiConnection, BoardRules, ServiceError, ServiceResult, Services},
 };
 use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions, testing};
-use jobhelm_sources::{BoardRead, CatalogEntry};
+use jobhelm_sources::{BoardRead, SourceError};
 
 /// Everything live, and mail from a test server such as GreenMail.
 pub struct Rehearsal(pub Live);
@@ -23,14 +23,11 @@ impl Services for Rehearsal {
     fn board_rules(&self, key: &str) -> Option<BoardRules> {
         self.0.board_rules(key)
     }
-    async fn read_board(&self, key: &str, company: Option<&str>) -> ServiceResult<BoardRead> {
+    async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError> {
         self.0.read_board(key, company).await
     }
     async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>> {
         self.0.description(key, external_id).await
-    }
-    fn catalog(&self) -> &'static [CatalogEntry] {
-        self.0.catalog()
     }
     fn guess_mail_host(&self, address: &str) -> Option<String> {
         self.0.guess_mail_host(address)

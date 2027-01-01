@@ -15,7 +15,7 @@ use common::{Desk, KEY, PASSWORD, application, change};
 use serde_json::json;
 
 /// Every route that changes something.
-const CHANGES: [(Method, &str); 16] = [
+const CHANGES: [(Method, &str); 32] = [
     (Method::POST, "/api/jobs/1/hidden"),
     (Method::POST, "/api/boards"),
     (Method::DELETE, "/api/boards/greenhouse:acme"),
@@ -27,11 +27,27 @@ const CHANGES: [(Method, &str); 16] = [
     (Method::DELETE, "/api/mail/accounts/sam@mail.example"),
     (Method::POST, "/api/mail/sync"),
     (Method::POST, "/api/suggestions/1"),
-    (Method::PUT, "/api/cv"),
+    (Method::POST, "/api/cvs"),
     (Method::POST, "/api/cv/review"),
     (Method::PUT, "/api/ai"),
     (Method::POST, "/api/ai/improve-cv"),
     (Method::POST, "/api/ai/answer"),
+    (Method::POST, "/api/jobs"),
+    (Method::DELETE, "/api/jobs/1"),
+    (Method::POST, "/api/people"),
+    (Method::PUT, "/api/people/1"),
+    (Method::DELETE, "/api/people/1"),
+    (Method::PUT, "/api/applications/1/people/1"),
+    (Method::DELETE, "/api/applications/1/people/1"),
+    (Method::PUT, "/api/applications/1/people/1/asked"),
+    (Method::POST, "/api/applications/1/people/1/followed-up"),
+    (Method::PUT, "/api/cvs/1?based_on=2026-01-01T00:00:00Z"),
+    (Method::PUT, "/api/cvs/1/name"),
+    (Method::POST, "/api/cvs/1/main"),
+    (Method::POST, "/api/import"),
+    (Method::DELETE, "/api/import/1"),
+    (Method::POST, "/api/restore"),
+    (Method::POST, "/api/restore/check"),
 ];
 
 fn with(host: Option<&str>, origin: Option<&str>, mark: Option<&str>) -> Request<Body> {
@@ -167,7 +183,7 @@ async fn requests_that_are_too_large_are_refused() {
     let answer = desk.upload("cv.txt", &file).await;
     assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(answer.error().contains("10 MB"));
-    assert_eq!(desk.get("/api/cv").await.json(), json!(null));
+    assert_eq!(desk.get("/api/cvs").await.json(), json!([]));
 
     // Ten megabytes arrive, and then the reader finds that it is no CV.
     let allowed = vec![b'x'; 10 * 1024 * 1024];

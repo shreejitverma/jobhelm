@@ -233,7 +233,7 @@ struct Task {
 impl Task {
     async fn prepare(app: &App, choice: JobChoice) -> Result<Self, Problem> {
         let ai = connection(app).await?;
-        let cv = cv::text(app).await?;
+        let cv = cv::text(app, choice.cv_id).await?;
         let job = cv::chosen_job(app, choice)
             .await?
             .ok_or_else(|| Problem::invalid("Choose a job, or paste its description."))?;

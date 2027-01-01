@@ -3,11 +3,12 @@ import type { Level } from "./Level";
 import type { Workplace } from "./Workplace";
 
 /**
- * A stored job and the credit its source asks for.
+ * A stored job and what to say about where it comes from.
  */
 export type ListedJob = { 
 /**
- * The service it was read from, such as `Remotive`.
+ * The service it was read from, such as `Remotive`; empty when the user
+ * added it as text.
  */
 service: string, 
 /**
@@ -15,6 +16,14 @@ service: string,
  * name next to a link to the posting: the feeds ask for that.
  */
 from_feed: boolean, 
+/**
+ * The user added it as text, so no board keeps it up to date.
+ */
+added_by_user: boolean, 
+/**
+ * The place asked for may or may not be where this job is.
+ */
+location_unclear: boolean, 
 /**
  * Why the description could not be fetched. Only when one job is opened.
  */
@@ -35,6 +44,11 @@ closed_at: string | null,
  * Hidden by the user.
  */
 hidden: boolean, 
+/**
+ * When the description was fetched on its own, for boards whose list
+ * leaves it out.
+ */
+described_at: string | null, 
 /**
  * The application made for it, if any.
  */
@@ -78,4 +92,10 @@ posted_on: string | null,
 /**
  * Plain-text description; empty when the source omits it.
  */
-description: string, };
+description: string, 
+/**
+ * Pay as the source publishes it in its own field, such as
+ * `USD 80,000 to 100,000 a year`. Never converted or estimated; `None`
+ * when there is no such field, though the description may still name it.
+ */
+pay: string | null, };

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use jobhelm_ai::{AiError, ApiKey, Assistant, CvAdvice, Provider, SuggestedModel};
 use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError, SyncOptions};
-use jobhelm_sources::{Board, BoardRead, CatalogEntry, Client, SourceError};
+use jobhelm_sources::{Board, BoardRead, Client, SourceError};
 
 use crate::{
     secrets::Secret,
@@ -63,9 +63,8 @@ pub(crate) fn sentence(text: &str) -> String {
     sentence
 }
 
-fn board(key: &str) -> ServiceResult<Board> {
-    Board::from_key(key)
-        .ok_or_else(|| ServiceError("This version of JobHelm cannot read this board.".into()))
+fn board(key: &str) -> Result<Board, SourceError> {
+    Board::from_key(key).ok_or_else(|| SourceError::NotFound { board: key.into() })
 }
 
 fn assistant(ai: &AiConnection) -> ServiceResult<Assistant> {
@@ -95,16 +94,12 @@ impl Services for Live {
         })
     }
 
-    async fn read_board(&self, key: &str, company: Option<&str>) -> ServiceResult<BoardRead> {
-        Ok(self.boards.read(&board(key)?, company).await?)
+    async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError> {
+        self.boards.read(&board(key)?, company).await
     }
 
     async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>> {
         Ok(self.boards.description(&board(key)?, external_id).await?)
-    }
-
-    fn catalog(&self) -> &'static [CatalogEntry] {
-        jobhelm_sources::catalog()
     }
 
     fn guess_mail_host(&self, address: &str) -> Option<String> {
@@ -178,7 +173,7 @@ mod tests {
     #[test]
     fn every_board_on_the_starter_list_can_be_followed() {
         let live = Live::new().unwrap();
-        for entry in live.catalog() {
+        for entry in jobhelm_sources::catalog() {
             let key = entry.board.key();
             assert_eq!(live.board_key(&key).as_ref(), Some(&key));
             assert!(live.board_rules(&key).is_some(), "{key}");

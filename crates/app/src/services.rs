@@ -8,7 +8,7 @@ use std::{collections::HashMap, time::Duration};
 use async_trait::async_trait;
 use jobhelm_ai::{CvAdvice, SuggestedModel};
 use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
-use jobhelm_sources::{BoardRead, CatalogEntry};
+use jobhelm_sources::{BoardRead, SourceError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -66,11 +66,9 @@ pub trait Services: Send + Sync {
     /// What to know about a board. `None` when this version cannot read it.
     fn board_rules(&self, key: &str) -> Option<BoardRules>;
     /// Reads a board.
-    async fn read_board(&self, key: &str, company: Option<&str>) -> ServiceResult<BoardRead>;
+    async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError>;
     /// Fetches one job's description, for boards whose list leaves it out.
     async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>>;
-    /// The starter list of boards.
-    fn catalog(&self) -> &'static [CatalogEntry];
 
     /// The mail server for an address, when it is a well-known one.
     fn guess_mail_host(&self, address: &str) -> Option<String>;

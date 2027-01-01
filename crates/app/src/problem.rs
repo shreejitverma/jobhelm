@@ -15,6 +15,8 @@ pub enum Kind {
     Conflict,
     /// The request is not from the JobHelm page.
     Forbidden,
+    /// A link is not enough: the text of the job is needed too.
+    NeedsText,
     /// The path exists, but not for this method.
     WrongMethod,
     /// The request is too big.
