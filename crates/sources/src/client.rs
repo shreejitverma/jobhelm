@@ -174,7 +174,7 @@ impl Client {
         let mut response = self
             .http
             .get(url)
-            .header(ACCEPT, "application/json")
+            .header(ACCEPT, "application/json, application/rss+xml")
             .send()
             .await
             .map_err(|error| broken(&error))?;

@@ -12,8 +12,8 @@ pub enum SourceError {
         /// The name as given.
         slug: String,
     },
-    /// The service has no such board.
-    #[error("no job board was found for \"{board}\"; check the link")]
+    /// The service has no such board: it has closed or moved, or never was.
+    #[error("the job board \"{board}\" is not there; it has closed or moved, or the link is wrong")]
     NotFound {
         /// The board's key.
         board: String,

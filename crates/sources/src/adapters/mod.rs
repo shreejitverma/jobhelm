@@ -8,6 +8,7 @@ mod lever;
 mod recruitee;
 mod remotive;
 mod smartrecruiters;
+mod teamtailor;
 mod workable;
 
 use std::collections::HashSet;
@@ -41,6 +42,7 @@ pub(crate) async fn read(
         Board::Workable { slug } => workable::read(&source, slug).await,
         Board::SmartRecruiters { slug } => smartrecruiters::read(&source, slug).await,
         Board::Recruitee { slug } => recruitee::read(&source, slug).await,
+        Board::Teamtailor { slug } => teamtailor::read(&source, slug).await,
         Board::Remotive => remotive::read(&source).await,
         Board::Arbeitnow => arbeitnow::read(&source).await,
         Board::Jobicy => jobicy::read(&source).await,
@@ -82,21 +84,28 @@ impl Source<'_> {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<T, SourceError> {
-        let unreadable = || SourceError::Format {
-            host: host.to_owned(),
-        };
-        let mut url = Url::parse(&format!("https://{host}/")).map_err(|_| unreadable())?;
+        let body = self.bytes(host, path, query).await?;
+        // The parser's message could quote the answer, so it is not passed on.
+        serde_json::from_slice(&body).map_err(|_| unreadable(host))
+    }
+
+    /// Gets the body of `https://host/path...?query`.
+    async fn bytes(
+        &self,
+        host: &str,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Vec<u8>, SourceError> {
+        let mut url = Url::parse(&format!("https://{host}/")).map_err(|_| unreadable(host))?;
         // Each part is percent-encoded, so a name cannot add a path or a query.
         url.path_segments_mut()
-            .map_err(|()| unreadable())?
+            .map_err(|()| unreadable(host))?
             .clear()
             .extend(path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let body = self.client.get(self.board, url).await?;
-        // The parser's message could quote the answer, so it is not passed on.
-        serde_json::from_slice(&body).map_err(|_| unreadable())
+        self.client.get(self.board, url).await
     }
 
     /// The employer's name: what the user typed, else what the board says,
@@ -124,6 +133,12 @@ impl Source<'_> {
             postings: Vec::new(),
             unreadable: 0,
         }
+    }
+}
+
+fn unreadable(host: &str) -> SourceError {
+    SourceError::Format {
+        host: host.to_owned(),
     }
 }
 
@@ -167,17 +182,21 @@ impl Collector<'_> {
         for item in items {
             match serde_json::from_value::<T>(item).map(&convert) {
                 Ok(None) => {}
-                Ok(Some(draft)) => match self.posting(draft) {
-                    // Postings move between pages while a board is read.
-                    Some(posting) => {
-                        if self.seen.insert(posting.external_id.clone()) {
-                            self.postings.push(posting);
-                        }
-                    }
-                    None => self.unreadable += 1,
-                },
+                Ok(Some(draft)) => self.push(draft),
                 Err(_) => self.unreadable += 1,
             }
+        }
+    }
+
+    fn push(&mut self, draft: Draft) {
+        match self.posting(draft) {
+            // Postings move between pages while a board is read.
+            Some(posting) => {
+                if self.seen.insert(posting.external_id.clone()) {
+                    self.postings.push(posting);
+                }
+            }
+            None => self.unreadable += 1,
         }
     }
 

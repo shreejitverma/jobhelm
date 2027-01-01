@@ -353,6 +353,83 @@ async fn a_recruitee_board_that_wants_a_token_says_it_is_no_longer_public() {
     assert_eq!(server.asked().len(), 1, "a refusal is not retried");
 }
 
+const TEAMTAILOR: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=0&per_page=100";
+const TEAMTAILOR_END: &str = "/fjordclinic.teamtailor.com/jobs.rss?offset=2&per_page=100";
+
+#[tokio::test]
+async fn teamtailor() {
+    let empty = ok("<rss><channel><title>Fjord Clinic</title></channel></rss>");
+    let first = ok(include_str!("../../tests/fixtures/teamtailor.xml"));
+    let read = read(
+        "teamtailor:fjordclinic",
+        [(TEAMTAILOR, vec![first]), (TEAMTAILOR_END, vec![empty])],
+    )
+    .await;
+    assert!(read.complete);
+    let [physio, night] = &read.postings[..] else {
+        panic!("two postings")
+    };
+    assert_eq!(
+        (physio.company.as_str(), physio.title.as_str()),
+        ("Fjord Clinic & Care", "Physiotherapist, 80%")
+    );
+    assert_eq!(
+        (physio.location.as_str(), physio.workplace),
+        ("Bergen, Norway; Oslo, Norway", Some(Workplace::OnSite))
+    );
+    assert_eq!(physio.posted_on, Some("2026-12-18".parse().unwrap()));
+    assert_eq!(physio.description, "Join us\n\nHelp people & move.");
+    assert_eq!((night.location.as_str(), night.workplace), ("", None));
+}
+
+#[tokio::test]
+async fn teamtailor_without_a_feed_or_with_a_broken_one_fails() {
+    for body in [
+        "<html><body>hi</body></html>",
+        "<rss><channel><item>",
+        "not xml",
+        "",
+    ] {
+        let server = Server::start([(TEAMTAILOR, vec![ok(body)])]).await;
+        let error = server
+            .client()
+            .read(&board("teamtailor:fjordclinic"), None)
+            .await;
+        assert!(
+            matches!(error, Err(SourceError::Format { .. })),
+            "{body}: {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_board_that_is_gone_is_told_apart_from_an_empty_one() {
+    let none = || {
+        vec![ok(
+            r#"{"offset":0,"limit":100,"totalFound":0,"content":[]}"#,
+        )]
+    };
+    let departments = "/api.smartrecruiters.com/v1/companies/northmill/departments";
+    let gone = Server::start([(SMART_1, none())]).await;
+    let error = gone
+        .client()
+        .read(&board("smartrecruiters:northmill"), None)
+        .await;
+    assert_eq!(
+        error,
+        Err(SourceError::NotFound {
+            board: "smartrecruiters:northmill".to_owned()
+        })
+    );
+    let known = ok(r#"{"totalFound":0,"content":[]}"#);
+    let empty = read(
+        "smartrecruiters:northmill",
+        [(SMART_1, none()), (departments, vec![known])],
+    )
+    .await;
+    assert_eq!((empty.postings.len(), empty.complete), (0, true));
+}
+
 #[tokio::test]
 async fn feeds_follow_their_pages_and_never_claim_to_be_complete() {
     let remotive = read("remotive", [(REMOTIVE, vec![fixture!("remotive")])]).await;
