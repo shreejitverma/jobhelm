@@ -3,4 +3,4 @@
 /**
  * The part of the score a finding belongs to.
  */
-export type CvGroup = "contact" | "readable" | "sections" | "dates" | "writing" | "length" | "privacy";
+export type CvGroup = "contact" | "readable" | "sections" | "dates" | "writing" | "privacy";

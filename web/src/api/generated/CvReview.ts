@@ -20,11 +20,11 @@ groups: Array<CvGroupScore>,
  */
 findings: Array<CvFinding>, 
 /**
- * Terms of the job text that the CV has, strongest first; empty without a job text.
+ * Terms of the job text that the CV has, most stressed first; empty without a job text.
  */
 matched: Array<string>, 
 /**
- * Terms of the job text that the CV does not have, strongest first.
+ * Terms of the job text that the CV does not have, most stressed first.
  */
 missing: Array<string>, 
 /**

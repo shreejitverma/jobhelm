@@ -401,6 +401,8 @@ pub(super) struct Document<'a> {
     pub items: Vec<Item>,
     /// Date ranges, with the index of the line each is on.
     pub ranges: Vec<(usize, DateRange)>,
+    /// Jobs that say how long they lasted and not when, in months, with their line.
+    pub durations: Vec<(usize, i32)>,
     pub words: usize,
     /// False when the text is mostly in another language than English.
     pub english: bool,
@@ -419,6 +421,7 @@ impl<'a> Document<'a> {
             odd_headings: Vec::new(),
             items: Vec::new(),
             ranges: Vec::new(),
+            durations: Vec::new(),
             words: count_words(&cv.text),
             english,
         };
@@ -431,6 +434,20 @@ impl<'a> Document<'a> {
                     .map(|range| (index, range)),
             );
         }
+        document.durations = document
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(index, line)| {
+                let is_title = !line.heading
+                    && !line.text.starts_with("- ")
+                    && !line.text.trim_end().ends_with('.')
+                    && count_words(line.text) <= 16;
+                is_title && document.section_of(*index).shows_work()
+            })
+            .filter(|(index, _)| !document.ranges.iter().any(|(line, _)| line == index))
+            .filter_map(|(index, line)| Some((index, dates::duration(line.text)?)))
+            .collect();
         document
     }
 
@@ -530,6 +547,27 @@ impl<'a> Document<'a> {
         }
     }
 
+    /// The line of a job that starts a year or more after everything before it had ended.
+    /// Study, volunteering, and a break that is written down all fill the time between.
+    pub(super) fn gap(&self) -> Option<usize> {
+        let mut spans: Vec<(i32, i32, usize)> = self
+            .ranges
+            .iter()
+            .filter(|(_, range)| range.start <= range.end)
+            .map(|(line, range)| (range.start, range.end, *line))
+            .collect();
+        spans.sort_unstable();
+        let mut until: Option<i32> = None;
+        for (start, end, line) in spans {
+            let is_job = self.section_of(line) == Section::Experience;
+            if is_job && until.is_some_and(|until| start - until > 12) {
+                return Some(line);
+            }
+            until = Some(until.map_or(end, |until| until.max(end)));
+        }
+        None
+    }
+
     /// Months of work, counting overlapping jobs once.
     pub(super) fn months_of_work(&self) -> i32 {
         let mut spans: Vec<(i32, i32)> = self
@@ -547,7 +585,13 @@ impl<'a> Document<'a> {
             total += (end - start.max(until)).max(0);
             until = until.max(end);
         }
-        total
+        let stated: i32 = self
+            .durations
+            .iter()
+            .filter(|(line, _)| self.section_of(*line) == Section::Experience)
+            .map(|(_, months)| months)
+            .sum();
+        total + stated
     }
 }
 
@@ -681,8 +725,8 @@ fn distance(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
-/// Compares how often small words of English and of other languages appear.
-fn is_english(text: &str) -> bool {
+/// Counts small words of English, and small words of other languages.
+pub(super) fn small_words(text: &str) -> (usize, usize) {
     const ENGLISH: &[&str] = &[
         "the", "and", "of", "to", "in", "for", "with", "on", "at", "from", "by", "as", "my", "i",
     ];
@@ -691,6 +735,16 @@ fn is_english(text: &str) -> bool {
         "le", "un", "une", "pour", "avec", "und", "der", "die", "das", "mit", "fur", "von", "im",
         "e", "em", "com", "da", "do", "di", "il", "per", "het", "een", "van", "w", "na",
     ];
+    let (mut english, mut other) = (0, 0);
+    for token in tokens(text) {
+        let word = fold(&text[token.start..token.end]);
+        english += usize::from(ENGLISH.contains(&word.as_str()));
+        other += usize::from(OTHER.contains(&word.as_str()));
+    }
+    (english, other)
+}
+
+fn is_english(text: &str) -> bool {
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
     let latin = text
         .chars()
@@ -699,12 +753,7 @@ fn is_english(text: &str) -> bool {
     if latin * 2 < letters {
         return false;
     }
-    let (mut english, mut other) = (0, 0);
-    for token in tokens(text) {
-        let word = fold(&text[token.start..token.end]);
-        english += usize::from(ENGLISH.contains(&word.as_str()));
-        other += usize::from(OTHER.contains(&word.as_str()));
-    }
+    let (english, other) = small_words(text);
     other < 8 || other <= english * 2
 }
 

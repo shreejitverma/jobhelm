@@ -5,9 +5,10 @@ mod dates;
 mod document;
 mod job;
 mod patterns;
+mod spelling;
 
 use crate::model::{CvFinding, CvGroup, CvGroupScore, CvPlace, CvReview, CvText};
-pub use checks::{Check, checks};
+pub use checks::{Check, Evidence, checks};
 use document::Document;
 
 const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and easy to read your CV is, not how good you are at your job. Employers use different systems and people, so no score can promise an interview.";
@@ -60,7 +61,7 @@ fn score(found: Vec<checks::Found>) -> (Vec<CvGroupScore>, Vec<CvFinding>) {
             fix: found.fix,
             location: location(&found.places),
             places: found.places,
-            points: found.check.points,
+            points: found.points,
         })
         .collect();
     findings.sort_by_key(|finding| (finding.severity, std::cmp::Reverse(finding.points)));
