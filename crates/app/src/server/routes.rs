@@ -12,9 +12,12 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use jiff::{Timestamp, ZonedDateTime};
+use jobhelm_ai::{CvAdvice, SuggestedModel};
 use jobhelm_core::{
-    Application, ApplicationDraft, Decision, Job, JobQuery, Overview, Page, StageChange, Suggestion,
+    Application, ApplicationDraft, Decision, JobQuery, Overview, Page, StageChange, Suggestion,
 };
+use jobhelm_cv::CvReview;
+use jobhelm_sources::CatalogEntry;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -22,8 +25,9 @@ use crate::{
     App, Kind, Problem,
     assistant::{self, AiRequest, AiStatus, AiText, AiUpdate},
     boards::{self, BoardStatus, NewBoard, RefreshStatus},
-    cv::{self, JobChoice, SavedCv},
+    cv::{self, JobChoice, PastedCv, SavedCv},
     export,
+    jobs::{self, ListedJob},
     mail::{self, MailStatus, NewMailAccount},
 };
 
@@ -38,7 +42,8 @@ type Done = Result<StatusCode, Problem>;
 pub(super) fn api(app: App) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/jobs", get(jobs))
+        .route("/jobs", get(list_jobs))
+        .route("/jobs/{id}", get(open_job))
         .route("/jobs/{id}/hidden", post(hide_job))
         .route("/boards", get(list_boards).post(add_board))
         .route("/boards/{key}", delete(remove_board))
@@ -65,6 +70,7 @@ pub(super) fn api(app: App) -> Router {
         )
         .route("/cv/review", post(review_cv))
         .route("/ai", get(ai_status).put(update_ai))
+        .route("/ai/models", get(suggested_models))
         .route("/ai/improve-cv", post(improve_cv))
         .route("/ai/cover-letter", post(cover_letter))
         .route("/ai/answer", post(answer))
@@ -122,12 +128,15 @@ async fn health() -> Json<Value> {
 
 // Jobs
 
-async fn jobs(
+async fn list_jobs(
     State(app): State<App>,
     Query(pairs): Query<Vec<(String, String)>>,
-) -> Answer<Page<Job>> {
-    let query = job_query(pairs)?;
-    Ok(Json(app.with_store(move |store| store.jobs(&query)).await?))
+) -> Answer<Page<ListedJob>> {
+    Ok(Json(jobs::list(&app, job_query(pairs)?).await?))
+}
+
+async fn open_job(State(app): State<App>, Part(id): Part<i64>) -> Answer<ListedJob> {
+    Ok(Json(jobs::open(&app, id).await?))
 }
 
 /// Reads the filters. Lists can be repeated (`levels=mid&levels=senior`) or
@@ -212,8 +221,8 @@ async fn remove_board(State(app): State<App>, Part(key): Part<String>) -> Done {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn catalog(State(app): State<App>) -> Answer<Value> {
-    Ok(Json(app.services().catalog()?))
+async fn catalog(State(app): State<App>) -> Json<&'static [CatalogEntry]> {
+    Json(app.services().catalog())
 }
 
 async fn start_refresh(
@@ -332,7 +341,13 @@ async fn saved_cv(State(app): State<App>) -> Answer<Option<SavedCv>> {
     Ok(Json(cv::saved(&app).await?))
 }
 
+/// Takes a file from a form, or pasted text as JSON.
 async fn save_cv(State(app): State<App>, request: Request) -> Answer<SavedCv> {
+    let kind = request.headers().get(header::CONTENT_TYPE);
+    if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/json")) {
+        let Body(pasted) = Body::<PastedCv>::from_request(request, &()).await?;
+        return Ok(Json(cv::save_text(&app, pasted.text).await?));
+    }
     let unreadable = |status: StatusCode| {
         if status == StatusCode::PAYLOAD_TOO_LARGE {
             Problem::new(
@@ -364,7 +379,7 @@ async fn save_cv(State(app): State<App>, request: Request) -> Answer<SavedCv> {
     Err(Problem::invalid("Choose a file to add."))
 }
 
-async fn review_cv(State(app): State<App>, Body(choice): Body<JobChoice>) -> Answer<Value> {
+async fn review_cv(State(app): State<App>, Body(choice): Body<JobChoice>) -> Answer<CvReview> {
     Ok(Json(cv::review(&app, choice).await?))
 }
 
@@ -376,7 +391,11 @@ async fn update_ai(State(app): State<App>, Body(update): Body<AiUpdate>) -> Answ
     Ok(Json(assistant::update(&app, update).await?))
 }
 
-async fn improve_cv(State(app): State<App>, Body(request): Body<AiRequest>) -> Answer<Value> {
+async fn suggested_models(State(app): State<App>) -> Json<&'static [SuggestedModel]> {
+    Json(assistant::suggested_models(&app))
+}
+
+async fn improve_cv(State(app): State<App>, Body(request): Body<AiRequest>) -> Answer<CvAdvice> {
     Ok(Json(assistant::improve_cv(&app, request).await?))
 }
 

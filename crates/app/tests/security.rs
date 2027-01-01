@@ -169,8 +169,10 @@ async fn requests_that_are_too_large_are_refused() {
     assert!(answer.error().contains("10 MB"));
     assert_eq!(desk.get("/api/cv").await.json(), json!(null));
 
+    // Ten megabytes arrive, and then the reader finds that it is no CV.
     let allowed = vec![b'x'; 10 * 1024 * 1024];
-    assert_eq!(desk.upload("cv.txt", &allowed).await.status, StatusCode::OK);
+    let answer = desk.upload("cv.txt", &allowed).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
