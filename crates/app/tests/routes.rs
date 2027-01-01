@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{sync::atomic::AtomicBool, time::Duration};
 
 use axum::http::{Method, StatusCode, header};
 use common::{
@@ -2624,7 +2624,9 @@ async fn levels_are_worked_out_again_when_the_rule_is_newer() {
         })
         .await
         .unwrap();
-    jobhelm_app::jobs::renew_levels(&desk.app).await.unwrap();
+    jobhelm_app::jobs::renew_levels(&desk.app, &AtomicBool::new(false))
+        .await
+        .unwrap();
     let jobs = desk.get("/api/jobs?levels=entry").await.json();
     assert_eq!(
         (&jobs["total"], &jobs["unstated_level"]),
@@ -2636,7 +2638,9 @@ async fn levels_are_worked_out_again_when_the_rule_is_newer() {
         .with_store(|store| store.set_levels(&[(1, None)]))
         .await
         .unwrap();
-    jobhelm_app::jobs::renew_levels(&desk.app).await.unwrap();
+    jobhelm_app::jobs::renew_levels(&desk.app, &AtomicBool::new(false))
+        .await
+        .unwrap();
     assert_eq!(
         desk.get("/api/jobs?levels=entry").await.json()["total"],
         449

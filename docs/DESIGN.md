@@ -98,8 +98,8 @@ fn job_by_url(&self, url: &str) -> Result<Option<Job>>; // the exact link, or th
 fn open_jobs(&self) -> Result<HashMap<String, u32>>;     // by board key
 fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
 fn at_once<T, E>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E>; // several changes as one transaction
-fn inspect_backup(file: &Path, scratch: &Path) -> Result<BackupSummary>; // changes nothing
-fn restore(&mut self, file: &Path, folder: &Path, leave_out: &[&str], now: Timestamp) -> Result<Restored>; // settings that start with these are not taken over
+fn inspect_backup(file: &Path, scratch: &Path, prepare: Prepare) -> Result<BackupSummary>; // changes nothing
+fn restore(&mut self, file: &Path, folder: &Path, prepare: Prepare, now: Timestamp) -> Result<Restored>; // `prepare` changes a copy of the backup, or refuses it
 fn tidy_up(&mut self) -> Result<()>;                     // one file, before the program ends
 ```
 
@@ -122,7 +122,7 @@ The same rule holds for people, CVs, and notes, and for removing a person, a CV,
 Undo follows it too: it never replaces or removes something that changed in the meantime.
 
 A restore cannot end with neither the old data nor the new.
-The backup is opened read-only and checked first: it must be a JobHelm file, with exactly the tables that some version makes, and no damage.
+The backup is opened read-only and checked first: it must be a JobHelm file, with exactly the tables that some version makes, in UTF-8, with settings this version can read, and no damage.
 Triggers and views are switched off on every database JobHelm opens, and only what SQLite itself makes is left out of that comparison, by kind and not by name.
 Everything in the copy is read once, so that a value JobHelm does not know is found before it replaces good data.
 The backup is copied and brought up to date, the current data is saved as a dated copy next to the database, and the new data goes into the open database as one transaction.
@@ -329,6 +329,7 @@ A quote that is never closed is refused with its line, and a stage that is negat
 Two rows are the same application only with the same company and role, no two different links, and dates at most 30 days apart; the user can add a copy anyway.
 An application that comes in closed may have had an interview that the file does not mention.
 So it is left out of the interview and offer rates, and `left_out` says how many there are, unless its words say plainly that there was one.
+A withdrawn one is left out of the response rate too, since the file does not say whether the employer answered.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
@@ -336,7 +337,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version, data }`; `data` is a short code for the data folder |
 | `GET /jobs` | `JobQuery` fields; lists joined with commas; `unstated` among the `levels` asks for jobs that state none, too; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `unclear`, `unstated_level`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
-| `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new?, replace? }` | `AddedJob`; 422 when JobHelm needs the text; 409 when it would replace the text of a job with an application |
+| `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new?, replace?, keep_both? }` | `AddedJob`; 422 when JobHelm needs the text; 409 when a job with the same title, employer, and link has another text or place |
 | `DELETE /jobs/{id}` | `based_on`, its `described_at` | 204; only for jobs the user added |
 | `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |
 | `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |

@@ -6,7 +6,10 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -204,12 +207,11 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
     show(out, &url, cli.no_open, parts.open_browser)?;
     // Unpacking the list of employers takes a moment. Do it before someone waits.
     tokio::task::spawn_blocking(|| jobhelm_sources::search_directory("a", 1));
-    let renewing = app.clone();
-    tokio::spawn(async move {
-        // When this fails, the next start tries again. Until then the levels are
-        // those of the rule before.
-        let _ = jobs::renew_levels(&renewing).await;
-    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let (renewed, stopped) = (app.clone(), Arc::clone(&stop));
+    // When this fails, the next start tries again. Until then the levels are those
+    // of the rule before.
+    let renewing = tokio::spawn(async move { jobs::renew_levels(&renewed, &stopped).await });
     let router = server::router(app.clone(), parts.assets);
     let serving = server::serve(listener, router, app.clone());
     let give_up = async {
@@ -226,6 +228,9 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
             result.map_err(|error| internal("JobHelm cannot listen for Ctrl+C", &error))?;
         }
     }
+    // Its last step must not come after the file was tidied.
+    stop.store(true, Ordering::Relaxed);
+    let _ = renewing.await;
     // Waits for a change that is being written, and leaves one tidy file.
     app.with_store(Store::tidy_up).await
 }

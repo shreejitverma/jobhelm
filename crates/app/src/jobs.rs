@@ -1,6 +1,10 @@
 //! Jobs: listing them, opening one, and adding one the user found elsewhere.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use jiff::{SignedDuration, Timestamp};
 use jobhelm_core::{Job, JobQuery, Level, Locations, Posting, Store, StoreError};
@@ -466,8 +470,9 @@ async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> 
 const RULE: &str = "level_rule";
 
 /// Works out the levels of stored jobs again when the rule is newer than the one
-/// they were read with. It takes small steps, so that nobody waits for it.
-pub async fn renew_levels(app: &App) -> Result<(), Problem> {
+/// they were read with. It takes small steps, so that nobody waits for it, and
+/// takes no more of them once `stop` is set. The next start goes on then.
+pub async fn renew_levels(app: &App, stop: &AtomicBool) -> Result<(), Problem> {
     const AT_ONCE: u32 = 200;
     const PAUSE: Duration = Duration::from_millis(20);
     let used: Option<u32> = app.with_store(|store| store.get(RULE)).await?;
@@ -476,6 +481,9 @@ pub async fn renew_levels(app: &App) -> Result<(), Problem> {
     }
     let mut last = 0;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let titles = app
             .with_store(move |store| store.levels_after(last, AT_ONCE))
             .await?;
