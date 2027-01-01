@@ -33,6 +33,11 @@ pub struct FoundTerm {
     /// A broad word, such as "leadership" or "audit", which is a skill only in some places. A
     /// narrower form, such as "internal audit", is not broad.
     pub broad: bool,
+    /// Written in short letters that are often something else, such as `AR` or `BA`, with nothing
+    /// around them that settles it. It may be the term, and proves nothing.
+    pub doubtful: bool,
+    /// A language that people speak.
+    pub is_language: bool,
     /// First byte in the text.
     pub start: usize,
     /// One past the last byte.
@@ -58,6 +63,8 @@ struct Spelling {
     broad: bool,
     /// The exact characters needed, when capitals decide the meaning, as in `Go` or `IV`.
     exact: Option<&'static str>,
+    doubtful: bool,
+    is_language: bool,
 }
 
 static TERMS: LazyLock<HashMap<String, Vec<Spelling>>> = LazyLock::new(|| {
@@ -68,14 +75,14 @@ static TERMS: LazyLock<HashMap<String, Vec<Spelling>>> = LazyLock::new(|| {
         let broad = mark.ends_with('~');
         let kind = match mark.trim_end_matches('~') {
             "q" => TermKind::Qualification,
-            "s" => TermKind::Skill,
+            "s" | "l" => TermKind::Skill,
             "t" => TermKind::Tool,
             _ => continue,
         };
         let mut name = None;
         for spellings in fields {
             let spellings: Vec<&'static str> = spellings.split(',').map(str::trim).collect();
-            let form = spellings[0].trim_start_matches('=');
+            let form = spellings[0].trim_start_matches(['=', '?']);
             let name = *name.get_or_insert(form);
             // A form alone matches in any case, unless an exact spelling of it is listed.
             let has_exact = spellings.iter().skip(1).any(|spelling| {
@@ -84,12 +91,12 @@ static TERMS: LazyLock<HashMap<String, Vec<Spelling>>> = LazyLock::new(|| {
                     .is_some_and(|exact| key(exact) == key(form))
             });
             for (index, spelling) in spellings.iter().enumerate() {
-                let exact = spelling.strip_prefix('=');
+                let exact = spelling.strip_prefix(['=', '?']);
                 if index == 0 && exact.is_none() && has_exact {
                     continue;
                 }
                 terms
-                    .entry(key(spelling.trim_start_matches('=')))
+                    .entry(key(spelling.trim_start_matches(['=', '?'])))
                     .or_default()
                     .push(Spelling {
                         name,
@@ -97,6 +104,8 @@ static TERMS: LazyLock<HashMap<String, Vec<Spelling>>> = LazyLock::new(|| {
                         kind,
                         broad: broad && form == name,
                         exact,
+                        doubtful: spelling.starts_with('?'),
+                        is_language: mark.starts_with('l'),
                     });
             }
         }
@@ -175,7 +184,10 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
         for spelling in spellings {
             let fits = spelling.exact.is_none_or(|exact| {
                 same_capitals(written, exact)
-                    && (!matches!(exact, "BS" | "BA" | "MD") || is_degree(text, &tokens, first))
+                    && !(spelling.doubtful
+                        && text[end..]
+                            .trim_start()
+                            .starts_with(|c: char| c.is_ascii_digit()))
                     && (exact != "Spring" || !is_season(text, &tokens, first))
                     && (!EVERYDAY.contains(&exact)
                         || !text[end..].starts_with('-') && !is_everyday(text, start, end))
@@ -187,6 +199,10 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
                     form: spelling.form,
                     kind: spelling.kind,
                     broad: spelling.broad,
+                    doubtful: spelling.doubtful
+                        && !written.contains('.')
+                        && !is_degree(text, &tokens, first),
+                    is_language: spelling.is_language,
                     start,
                     end,
                 });
@@ -259,6 +275,13 @@ fn is_everyday(text: &str, start: usize, end: usize) -> bool {
         "speaking",
         "translator",
         "interpreter",
+        "native",
+        "fluent",
+        "conversational",
+        "basic",
+        "beginner",
+        "intermediate",
+        "advanced",
     ];
     let before = text[..start]
         .trim_end_matches([' ', '\t'])
@@ -301,76 +324,32 @@ fn is_season(text: &str, tokens: &[Token], index: usize) -> bool {
         )
 }
 
-/// Short names of degrees, which stand together: "BA or BS", "MD/PhD".
-const DEGREES: &[&str] = &[
-    "AB", "BA", "BEng", "BFA", "BS", "BSc", "DO", "MA", "MBA", "MD", "MS", "MSc", "PhD",
-];
-
-/// True when the words around `BS`, `BA`, or `MD` make it a degree. A British Standard, a
-/// business analyst, and the state of Maryland are written the same way.
+/// True when `BS`, `BA`, `MA`, or `MS` is a degree without a doubt: its subject follows, as in
+/// "BA History". A British Standard, a business analyst, and a state are written the same way.
 fn is_degree(text: &str, tokens: &[Token], index: usize) -> bool {
-    /// Words before a job or a standard: "Senior BA", "fitted to BS".
-    const BEFORE_OTHERS: &[&str] = &[
-        "agile",
-        "as",
-        "business",
-        "digital",
-        "experienced",
-        "it",
-        "junior",
-        "lead",
-        "principal",
-        "senior",
-        "technical",
-        "the",
-        "to",
-    ];
     let near = Nearby::new(text, tokens, index);
     let word = |steps: isize| near.word(steps).unwrap_or_default();
-    let (previous, next) = (fold(word(-1)), fold(word(1)));
-    let joins = |between: &str| matches!(between, "or" | "and");
-    let beside_a_degree = near.gap(0).trim() == "/" && DEGREES.contains(&word(1))
-        || near.gap(-1).trim() == "/" && DEGREES.contains(&word(-1))
-        || joins(&next) && DEGREES.contains(&word(2))
-        || joins(&previous) && DEGREES.contains(&word(-2));
-    if beside_a_degree || matches!(next.as_str(), "degree" | "degrees") {
-        return true;
-    }
-    if BEFORE_OTHERS.contains(&previous.as_str()) || next.starts_with(|c: char| c.is_ascii_digit())
-    {
+    if !matches!(word(0), "BS" | "BA" | "MA" | "MS") {
         return false;
     }
-    let opens = previous.is_empty() || matches!(previous.as_str(), "a" | "an");
-    // "Baltimore, MD" and "Ana Ruiz, MD" look the same.
-    if word(0) == "MD" && !opens {
-        return false;
-    }
+    // "Senior BA Finance" is a job.
+    let previous = word(-1);
+    let opens = previous.is_empty()
+        || near.gap(-1) != " "
+        || matches!(fold(previous).as_str(), "a" | "an")
+        || previous.bytes().all(|byte| byte.is_ascii_digit());
     let is_field = |from: isize| {
         (1..=3).any(|count| {
             let words: Vec<&str> = (from..from + count).map(word).collect();
             FIELDS.contains(&fold(&words.join(" ")).as_str())
         })
     };
-    let names_a_school = || {
-        let places = [
-            "college",
-            "institute",
-            "polytechnic",
-            "school",
-            "university",
-        ];
-        near.line()
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| places.contains(&fold(word).as_str()))
-    };
-    match next.as_str() {
-        "hons" | "honours" | "honors" | "from" | "required" | "preferred" => true,
-        "in" => word(2).starts_with(char::is_uppercase) || is_field(2),
-        _ => {
-            is_field(1)
-                || near.gap(0).contains([',', '-', '\u{2013}', '(', '|']) && names_a_school()
-        }
-    }
+    let next = fold(word(1));
+    let is_named = matches!(
+        next.as_str(),
+        "degree" | "degrees" | "hons" | "honours" | "honors"
+    );
+    opens && (is_named || is_field(1) || next == "in" && is_field(2))
 }
 
 /// True when a single letter, `C` or `R`, can be the language: not a grade or a class, not
@@ -481,11 +460,6 @@ impl<'a> Nearby<'a> {
         let token = self.tokens.get(self.index.checked_add_signed(steps)?)?;
         (token.start >= self.line.0 && token.end <= self.line.1)
             .then(|| &self.text[token.start..token.end])
-    }
-
-    /// The part of its line that is near enough to matter.
-    fn line(&self) -> &'a str {
-        &self.text[self.line.0..self.line.1]
     }
 
     /// What stands between that word and the next.
@@ -620,7 +594,9 @@ mod tests {
     use super::*;
 
     fn names(text: &str) -> Vec<&'static str> {
-        find(text).iter().map(|term| term.name).collect()
+        let found = find(text);
+        let clear = found.iter().filter(|term| !term.doubtful);
+        clear.map(|term| term.name).collect()
     }
 
     /// True when a text with `has` shows `asked`.
@@ -820,6 +796,15 @@ mod tests {
     #[test]
     fn short_degrees_need_words_that_make_them_one() {
         for text in [
+            "BA, University of Leeds",
+            "BA/BS required",
+            "Contract BA in Payments",
+            "BA in London, Acme Bank",
+            "Senior BA Finance",
+            "MD in Acme Foods",
+            "MD from 2015 to 2019",
+            "MD required",
+            "Little Rock, AR 72201",
             "Installed fire alarms to BS 5839",
             "Fitted cables to BS EN 1090",
             "Senior BA",
@@ -843,17 +828,35 @@ mod tests {
             ("BS in nursing", "bachelor's degree"),
             ("BA History, First Class, 2011", "bachelor's degree"),
             ("BA (Hons) Fine Art", "bachelor's degree"),
-            ("BA, University of Leeds", "bachelor's degree"),
-            ("BA/BS required", "bachelor's degree"),
-            ("a BA or BS", "bachelor's degree"),
+            ("2012 BA English", "bachelor's degree"),
+            (
+                "MS Computer Science, Ohio State University",
+                "master's degree",
+            ),
+            ("MA History, University of Leeds", "master's degree"),
             ("B.A. 2011", "bachelor's degree"),
-            ("MD required", "medical degree"),
-            ("MD or DO", "medical degree"),
-            ("MD, Johns Hopkins University", "medical degree"),
             ("M.D.", "medical degree"),
         ] {
             assert!(names(text).contains(&name), "{text}: {:?}", names(text));
         }
+    }
+
+    #[test]
+    fn short_letters_with_many_meanings_are_doubtful() {
+        for (text, name) in [
+            ("Stage IV pressure ulcers", "intravenous"),
+            ("AP Biology teacher", "accounts payable"),
+            ("AR and AP", "accounts receivable"),
+            ("Deployed to AWS ECS", "ECS card"),
+            ("BA, University of Leeds", "bachelor's degree"),
+            ("Ana Ruiz, MD", "medical degree"),
+            ("lives in MA", "master's degree"),
+        ] {
+            let found = find(text);
+            let term = found.iter().find(|term| term.name == name);
+            assert!(term.is_some_and(|term| term.doubtful), "{text}: {found:?}");
+        }
+        assert!(names("Gave IV fluids").contains(&"intravenous"));
     }
 
     #[test]
@@ -884,7 +887,14 @@ mod tests {
         assert_eq!(names("Java, Spring, SQL"), ["Java", "Spring", "SQL"]);
         assert_eq!(names("Fluent in Polish"), ["Polish"]);
         assert_eq!(names("- Polish and German"), ["Polish", "German"]);
-        assert_eq!(names("- Polish speaker"), ["Polish"]);
+        for line in [
+            "- Polish speaker",
+            "Polish native",
+            "Polish fluent",
+            "Polish basic",
+        ] {
+            assert_eq!(names(line), ["Polish"], "{line}");
+        }
     }
 
     #[test]
@@ -906,7 +916,7 @@ mod tests {
             }
             let (kind, forms) = line.split_once('|').unwrap();
             assert!(
-                ["q", "s", "t"].contains(&kind.trim_end_matches('~')),
+                ["q", "s", "t", "l"].contains(&kind.trim_end_matches('~')),
                 "{line}"
             );
             let name = forms.split(['|', ',']).next().unwrap();

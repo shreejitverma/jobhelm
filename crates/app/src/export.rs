@@ -81,9 +81,10 @@ fn is_formula(text: &str) -> bool {
     ])
 }
 
-/// Changes each part of a cell that a spreadsheet could take for a cell.
+/// Changes each part of a cell that a spreadsheet could take for a cell. A comma is none of
+/// these marks: the file itself is divided at commas, so a cell that has one is quoted.
 fn map_parts(cell: &str, change: impl Fn(&str) -> String) -> String {
-    cell.split_inclusive([';', ',', '\t', '|', '\n', '\r'])
+    cell.split_inclusive([';', '\t', '|', '\n', '\r'])
         .map(change)
         .collect()
 }
@@ -174,7 +175,8 @@ mod tests {
             ("x;\"=1+1;y", "x;'\"=1+1;y"),
             ("x; '\" =1", "x;' '\" =1"),
             ("say \"yes\"; \"no\"", "say \"yes\"; \"no\""),
-            ("a\t@b,-c\n+d", "a\t'@b,'-c\n'+d"),
+            ("a\t@b,-c\n+d", "a\t'@b,-c\n'+d"),
+            ("https://x.example/?p=1,-2", "https://x.example/?p=1,-2"),
             ("It's fine; really - yes", "It's fine; really - yes"),
             ("", ""),
         ] {

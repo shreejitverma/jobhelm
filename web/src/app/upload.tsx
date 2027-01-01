@@ -2,8 +2,8 @@ import { type DragEvent, useId, useRef, useState } from "react";
 import { api, type CvContent, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { CvInfo } from "../api/types.ts";
-import { forget, useKept } from "../lib/kept.ts";
-import { navigate } from "../lib/router.ts";
+import { forgetSaved, useKept } from "../lib/kept.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
 import { TextArea } from "../ui/form.tsx";
@@ -13,8 +13,9 @@ import { useNotify } from "../ui/toast.tsx";
 const ACCEPTED = [".pdf", ".docx", ".md", ".txt"];
 
 /** Gives a CV to JobHelm on this computer. Nothing leaves the machine. */
-function useUpload(replaces: CvInfo | null) {
+function useUpload(replaces: CvInfo | null, onAdded?: (cv: CvInfo) => void) {
   const notify = useNotify();
+  const isShown = useShown();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const keep = async (content: CvContent) => {
@@ -23,11 +24,12 @@ function useUpload(replaces: CvInfo | null) {
     try {
       const cv = replaces ? await api.replaceCv(replaces, content) : await api.addCv(content);
       await invalidate("cvs", "cv", "review");
-      if (!replaces) navigate("cv", { cv: cv.id }, true);
+      if (isShown.current) onAdded?.(cv);
       notify.say(m.cv.uploaded(cv.name));
       return true;
     } catch (failure) {
-      setError(messageOf(failure));
+      if (isShown.current) setError(messageOf(failure));
+      else notify.problem(messageOf(failure));
       // Another window changed it. The page then shows that version, and its date.
       if (isConflict(failure)) void invalidate("cvs", "cv");
       return false;
@@ -134,16 +136,18 @@ export function UploadArea() {
           onSubmit={(event) => {
             event.preventDefault();
             void paste(text).then((isKept) => {
-              if (isKept) forget("new cv");
+              if (isKept) forgetSaved("new cv", text);
             });
           }}
         >
-          <TextArea
-            label={m.cv.pasteCvLabel}
-            rows={8}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-          />
+          <fieldset disabled={busy} className="min-w-0">
+            <TextArea
+              label={m.cv.pasteCvLabel}
+              rows={8}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </fieldset>
           <Button type="submit" className="mt-3" busy={busy} disabled={!text.trim()}>
             {m.cv.pasteCvButton}
           </Button>
@@ -159,8 +163,17 @@ export function UploadArea() {
 }
 
 /** Adds another CV, or puts a new file in the place of one. */
-export function CvFileButton({ label, replaces }: { label: string; replaces: CvInfo | null }) {
-  const { busy, error, upload } = useUpload(replaces);
+export function CvFileButton({
+  label,
+  replaces,
+  onAdded,
+}: {
+  label: string;
+  replaces: CvInfo | null;
+  /** Runs when a new CV is stored and this is still on the page. */
+  onAdded?: (cv: CvInfo) => void;
+}) {
+  const { busy, error, upload } = useUpload(replaces, onAdded);
   return (
     <div>
       <FileButton label={label} look="secondary" busy={busy} onFile={(file) => void upload(file)} />

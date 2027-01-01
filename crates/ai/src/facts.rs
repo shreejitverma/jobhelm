@@ -191,7 +191,7 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
 fn check_terms(text: &str, source: &str, found: &mut Vec<(usize, FactKind, String)>) -> Spans {
     let mut known = terms::find(source);
     let mut forms = HashSet::new();
-    known.retain(|term| forms.insert((term.name, term.form)));
+    known.retain(|term| !term.doubtful && forms.insert((term.name, term.form)));
     let source_lower = source.to_lowercase();
     let mut quoted: HashMap<&str, bool> = HashMap::new();
     let mut covered: Vec<(usize, usize)> = Vec::new();

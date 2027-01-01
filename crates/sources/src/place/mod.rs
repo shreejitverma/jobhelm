@@ -3,7 +3,8 @@
 //! Employers write places in every possible way: "Vienna, VA", "Bengaluru",
 //! "US-CA-San Jose", "Remote - EMEA". [`place_of`] reads them with a table of
 //! countries, regions, and cities from GeoNames (see `docs/THIRD_PARTY.md`).
-//! A name that could mean several places keeps them all, marked as uncertain.
+//! A name that several places share keeps them all, and a job is left out only
+//! when none of them can be the place someone wants.
 
 mod gazetteer;
 mod parse;
@@ -11,10 +12,10 @@ mod tables;
 
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use ts_rs::TS;
+use serde::{Serialize, Serializer};
 
 pub use parse::place_of;
+pub(crate) use parse::says_remote;
 
 /// A country's two-letter code (ISO 3166-1), such as `GB`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,69 +70,85 @@ impl Serialize for CountryCode {
     }
 }
 
-impl<'de> Deserialize<'de> for CountryCode {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let code = String::deserialize(deserializer)?;
-        Self::new(&code).ok_or_else(|| serde::de::Error::custom("not a country code"))
+/// How far around a city a place can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// The city itself.
+    City,
+    /// Its region has the same name, and may be what is meant, as in "New York".
+    Region,
+    /// The towns around it, some in another region, as in "Greater Boston".
+    Country,
+}
+
+/// One meaning of a name: a city, a region, or a whole country.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spot {
+    country: CountryCode,
+    /// The state, province, or other first division of the country.
+    region: Option<&'static str>,
+    /// The county or other part of the region, when the location names it.
+    area: Option<&'static str>,
+    /// The city's usual English name.
+    city: Option<&'static str>,
+    /// The part of the city, when the location names it.
+    district: Option<&'static str>,
+    reach: Reach,
+    /// Someone who types only the name can have this one in mind.
+    likely: bool,
+}
+
+impl Spot {
+    fn is_same(&self, other: &Self) -> bool {
+        let place = |spot: &Self| {
+            (
+                spot.country,
+                spot.region,
+                spot.area,
+                spot.city,
+                spot.district,
+            )
+        };
+        place(self) == place(other)
     }
 }
 
-/// A country to choose from a list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../../../web/src/api/generated/")]
-pub struct Country {
-    /// Its code.
-    #[ts(type = "string")]
-    pub code: CountryCode,
-    /// Its English name.
-    pub name: &'static str,
-}
-
-/// Every country, in order of its name.
-#[must_use]
-pub fn countries() -> Vec<Country> {
-    let mut all: Vec<Country> = gazetteer::countries()
-        .map(|country| Country {
-            code: country.code,
-            name: country.name,
-        })
-        .collect();
-    all.sort_by_key(|country| country.name);
-    all
-}
-
-/// A city, a region, or a whole country.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-pub struct Spot {
-    /// The city's usual English name.
-    pub city: Option<&'static str>,
-    /// The county or other part of the region, when the location names it.
-    pub area: Option<&'static str>,
-    /// The state, province, or other first division of the country.
-    pub region: Option<&'static str>,
-    /// The country.
-    pub country: CountryCode,
-    /// False when the name could also mean one of the other spots.
-    pub certain: bool,
-}
-
 /// What a location says.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Place {
-    /// Every country the work could be in, each once. Empty when the location
-    /// names none, as in "Remote" or "Various".
-    pub countries: Vec<CountryCode>,
-    /// The places named. Areas such as "EMEA" give only `countries`.
-    pub spots: Vec<Spot>,
+    /// The places named, each with everything that its name can mean. An area such
+    /// as "EMEA" is one place for each of its countries.
+    named: Vec<Vec<Spot>>,
     /// The work can be done from anywhere in the places named, or from
     /// anywhere at all when none is.
     pub remote: bool,
 }
 
+impl Place {
+    /// False when the text names no place and does not say that the work is remote.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        self.remote || !self.named.is_empty()
+    }
+
+    /// The countries of the places whose names leave no doubt about it, each once.
+    #[must_use]
+    pub fn countries(&self) -> Vec<CountryCode> {
+        let mut found: Vec<CountryCode> = Vec::new();
+        for spots in &self.named {
+            if let [first, others @ ..] = spots.as_slice()
+                && others.iter().all(|spot| spot.country == first.country)
+                && !found.contains(&first.country)
+            {
+                found.push(first.country);
+            }
+        }
+        found
+    }
+}
+
 /// Whether a job is where someone wants to work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../web/src/api/generated/")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Match {
     /// It is somewhere else.
     No,
@@ -148,79 +165,96 @@ pub enum Match {
 /// work that could fit: "London" wanted and "United Kingdom" given is a maybe.
 /// Remote work in a country is a yes for every city in it.
 ///
-/// A wanted place without countries matches everything. When someone typed a
-/// name and `wanted` has no countries and is not remote, the name is unknown:
-/// say so instead of filtering.
+/// A name that several places share, such as "Dublin", is a maybe for each of
+/// them, unless someone asks for it by the same name.
+///
+/// A wanted place that names nothing matches everything. When someone typed a
+/// name and `wanted` is not [`Place::is_known`], say so instead of filtering.
 #[must_use]
 pub fn matches(place: &Place, wanted: &Place) -> Match {
     if wanted.remote && !place.remote {
         return Match::No;
     }
-    if wanted.countries.is_empty() {
+    if wanted.named.is_empty() {
         return Match::Yes;
     }
-    if place.countries.is_empty() {
+    if place.named.is_empty() {
         return Match::Maybe;
     }
-    let whole_countries = wanted
-        .countries
+    let pairs = wanted
+        .named
         .iter()
-        .filter(|code| wanted.spots.iter().all(|spot| spot.country != **code));
-    let wanted_spots = wanted
-        .spots
-        .iter()
-        .map(|spot| (spot.country, [spot.region, spot.area, spot.city]));
-    wanted_spots
-        .chain(whole_countries.map(|code| (*code, [None; 3])))
-        .map(|(country, wanted)| covers(place, country, wanted))
+        .flat_map(|wanted| place.named.iter().map(move |given| (given, wanted)));
+    pairs
+        .map(|(given, wanted)| compare(given, wanted, place.remote))
         .max()
         .unwrap_or(Match::No)
 }
 
-fn covers(place: &Place, country: CountryCode, [region, area, city]: [Option<&str>; 3]) -> Match {
+/// Compares two names by everything that they can mean.
+fn compare(given: &[Spot], wanted: &[Spot], remote: bool) -> Match {
+    let is_same_name = given.len() == wanted.len()
+        && given
+            .iter()
+            .zip(wanted)
+            .all(|(given, wanted)| given.is_same(wanted));
+    if is_same_name {
+        return Match::Yes;
+    }
+    let fits = wanted.iter().map(|wanted| {
+        let all = || given.iter().map(|given| covers(given, wanted, remote));
+        let fit = match (all().min(), all().max()) {
+            (Some(Match::Yes), _) => Match::Yes,
+            (_, Some(Match::No)) | (None, _) => Match::No,
+            _ => Match::Maybe,
+        };
+        if wanted.likely {
+            fit
+        } else {
+            fit.min(Match::Maybe)
+        }
+    });
+    fits.max().unwrap_or(Match::No)
+}
+
+fn covers(given: &Spot, wanted: &Spot, remote: bool) -> Match {
+    if given.country != wanted.country {
+        return Match::No;
+    }
     // Remote work in a country or region reaches every city in it. Otherwise
     // what the job does not say is unknown.
-    let unsaid = if place.remote {
-        Match::Yes
-    } else {
-        Match::Maybe
-    };
+    let unsaid = if remote { Match::Yes } else { Match::Maybe };
     let agree = |given: Option<&str>, wanted: Option<&str>| match (given, wanted) {
         (_, None) => Match::Yes,
         (None, Some(_)) => unsaid,
         (Some(given), Some(wanted)) if given == wanted => Match::Yes,
         // "New York / Remote" does not say how far remote reaches.
-        _ if place.remote => Match::Maybe,
+        _ if remote => Match::Maybe,
         _ => Match::No,
     };
-    let here = place.spots.iter().filter(|spot| spot.country == country);
-    let named = here
-        .map(|spot| {
-            let in_area = match (spot.area, area) {
-                // In the same city, the county adds nothing.
-                _ if city.is_some() && spot.city == city => Match::Yes,
-                // "Silicon Valley" and "Bay Area" can be the same place.
-                (Some(given), Some(wanted)) if given != wanted => Match::Maybe,
-                (given, wanted) => agree(given, wanted),
-            };
-            let fit = agree(spot.region, region)
-                .min(agree(spot.city, city))
-                .min(in_area);
-            if spot.certain {
-                fit
-            } else {
-                fit.min(Match::Maybe)
-            }
-        })
-        .max();
-    // An area such as "EMEA" gives the country without a spot.
-    named.unwrap_or_else(|| {
-        if place.countries.contains(&country) {
-            agree(None, region.or(area).or(city))
-        } else {
-            Match::No
-        }
-    })
+    let region = agree(given.region, wanted.region);
+    let in_city = agree(given.city, wanted.city);
+    let in_area = match (given.area, wanted.area) {
+        // In the same city, the county adds nothing.
+        _ if wanted.city.is_some() && given.city == wanted.city => Match::Yes,
+        // "Silicon Valley" and "Bay Area" can be the same place.
+        (Some(given), Some(wanted)) if given != wanted => Match::Maybe,
+        (given, wanted) => agree(given, wanted),
+    };
+    let fit = region
+        .min(in_city)
+        .min(in_area)
+        .min(agree(given.district, wanted.district));
+    let may_reach = match given.reach.max(wanted.reach) {
+        Reach::City => false,
+        Reach::Region => region != Match::No,
+        Reach::Country => true,
+    };
+    if may_reach {
+        fit.max(Match::Maybe)
+    } else {
+        fit
+    }
 }
 
 #[cfg(test)]

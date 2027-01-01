@@ -10,6 +10,10 @@ use html5ever::tokenizer::{
 /// Longest description kept. Real ones are far shorter.
 const MAX_DESCRIPTION_CHARS: usize = 60_000;
 
+/// Most HTML read for one posting, in characters. Some of it takes time that grows
+/// with the square of its length.
+const MAX_HTML_CHARS: usize = 200_000;
+
 /// Characters that hide, reorder, or control text instead of being read.
 fn is_hidden(c: char) -> bool {
     c.is_control()
@@ -76,6 +80,7 @@ pub(crate) fn unescape(escaped: &str) -> String {
 }
 
 fn tokenize(html: &str, format: bool) -> String {
+    let html = start(html, MAX_HTML_CHARS);
     let sink = Sink {
         out: RefCell::new(String::with_capacity(html.len())),
         item_starts: Cell::new(false),
@@ -192,9 +197,13 @@ mod tests {
 
     #[test]
     fn many_spaces_and_tags_are_read_quickly() {
-        let html = format!("{}{}end", " ".repeat(500_000), "<b>".repeat(500_000));
+        let html = format!("{}{}end", " ".repeat(80_000), "<b>".repeat(30_000));
         let start = std::time::Instant::now();
         assert_eq!(from_html(&html), "end");
+        // One tag with more attributes than the longest text that is read can hold.
+        let names: Vec<String> = (0..1_000_000).map(|at| format!("a{at}")).collect();
+        let attributes = names.join(" ");
+        assert_eq!(from_html(&format!("Nurse<b {attributes}>")), "Nurse");
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 

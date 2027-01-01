@@ -437,6 +437,58 @@ describe("adding a job", () => {
     expect(screen.getByLabelText(new RegExp(m.addJob.url))).toHaveValue("");
   });
 
+  it("leaves a new draft alone when an earlier job is added late", async () => {
+    const server = useServer();
+    const { user } = open("#/jobs");
+    const openForm = async () => {
+      await user.click(await screen.findByRole("button", { name: m.addJob.open }));
+    };
+    await openForm();
+    await user.click(screen.getByRole("button", { name: m.addJob.noLink }));
+    await user.type(screen.getByLabelText(m.addJob.text), "First");
+    await user.type(screen.getByLabelText(m.addJob.company), "Bakery");
+    const release = holdBack((path, method) => method === "POST" && path === "/api/jobs");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    window.location.hash = "#/today";
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    window.location.hash = "#/jobs";
+    await openForm();
+    await user.clear(screen.getByLabelText(m.addJob.text));
+    await user.type(screen.getByLabelText(m.addJob.text), "Second");
+    release();
+    expect(await screen.findByText(new RegExp(m.addJob.added("First")))).toBeVisible();
+    expect(server.state.jobs.at(-1)?.description).toBe("First");
+    expect(screen.getByLabelText(m.addJob.text)).toHaveValue("Second");
+    expect(window.location.hash).toBe("#/jobs");
+  });
+
+  it("says how old the list is, and that a board failed, above jobs that are shown", async () => {
+    const server = useServer();
+    const [failed, ...others] = server.state.boards;
+    if (!failed) throw new Error("no board");
+    const old = `${addDays(today(), -14)}T12:00:00Z`;
+    for (const board of others) Object.assign(board, { last_read: old, error: null });
+    Object.assign(failed, { last_read: old, error: "It did not answer." });
+    open("#/jobs");
+    expect(await screen.findByText(/Your job boards were last checked/)).toBeVisible();
+    expect(screen.getByText(/1 job board could not be read in full/)).toBeVisible();
+    expect(screen.getByRole("link", { name: m.boards.seeBoards })).toHaveAttribute(
+      "href",
+      "#/settings?section=boards",
+    );
+  });
+
+  it("shows an old description with the reason why there is no newer one", async () => {
+    const server = useServer();
+    const job = server.state.jobs.find((each) => each.description && !each.closed_at);
+    if (!job) throw new Error("no such job");
+    job.description_error = "The board did not answer.";
+    open(`#/jobs?job=${job.id}`);
+    const detail = within(await screen.findByRole("article", { name: m.jobs.detailLabel }));
+    expect(await detail.findByText("The board did not answer.")).toBeVisible();
+    expect(detail.getByText(m.jobs.descriptionOld)).toBeVisible();
+  });
+
   it("asks when a job like it is there, and can keep both", async () => {
     const server = useServer();
     const { user } = open("#/jobs");

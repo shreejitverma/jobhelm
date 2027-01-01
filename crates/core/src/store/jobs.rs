@@ -64,13 +64,16 @@ pub struct JobQuery {
     pub offset: u32,
 }
 
-/// Locations that fit the place the user wants, as the postings write them.
+/// A location as postings write it, and where they say the work is done.
+pub type Whereabouts = (String, Option<Workplace>);
+
+/// Those that fit the place the user wants.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Locations {
     /// There for sure.
-    pub sure: Vec<String>,
+    pub sure: Vec<Whereabouts>,
     /// Perhaps there, such as "Remote". Their jobs come last.
-    pub unclear: Vec<String>,
+    pub unclear: Vec<Whereabouts>,
 }
 
 impl JobQuery {
@@ -340,12 +343,15 @@ impl Store {
         Ok(claimed > 0)
     }
 
-    /// Every location that a listed posting has, each once.
-    pub fn locations(&self) -> Result<Vec<String>> {
+    /// Every location that a posting has, with each workplace that goes with it.
+    pub fn locations(&self) -> Result<Vec<Whereabouts>> {
         Ok(self
             .connection
-            .prepare("SELECT DISTINCT location FROM jobs")?
-            .query_map([], |row| row.get(0))?
+            .prepare("SELECT DISTINCT location, workplace FROM jobs")?
+            .query_map([], |row| {
+                let workplace: Option<Code<Workplace>> = row.get(1)?;
+                Ok((row.get(0)?, workplace.map(|code| code.0)))
+            })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -395,7 +401,7 @@ impl Store {
     /// level come after those that do, and those whose location is unclear after
     /// all others.
     pub fn jobs(&self, query: &JobQuery) -> Result<Page<Job>> {
-        let places: Vec<(Option<&[String]>, bool)> = match &query.locations {
+        let places: Vec<(Option<&[Whereabouts]>, bool)> = match &query.locations {
             None => vec![(None, false)],
             Some(places) => vec![
                 (Some(places.sure.as_slice()), false),
@@ -441,12 +447,12 @@ impl Store {
     fn part(
         &self,
         query: &JobQuery,
-        locations: Option<&[String]>,
+        locations: Option<&[Whereabouts]>,
         level: LevelPart,
         limit: usize,
         offset: u32,
     ) -> Result<(Vec<Job>, u32)> {
-        if locations.is_some_and(<[String]>::is_empty) {
+        if locations.is_some_and(<[Whereabouts]>::is_empty) {
             return Ok((Vec::new(), 0));
         }
         let (filter, mut values) = filter(query, locations, level)?;
@@ -595,7 +601,7 @@ enum LevelPart {
 /// The `WHERE` part for a part of a query, and its values in order.
 fn filter(
     query: &JobQuery,
-    locations: Option<&[String]>,
+    locations: Option<&[Whereabouts]>,
     level: LevelPart,
 ) -> Result<(String, Vec<Value>)> {
     let mut clauses = vec!["1".to_owned()];
@@ -621,7 +627,21 @@ fn filter(
     }
     if let Some(locations) = locations {
         // One JSON value, because SQLite limits how many values a query can have.
-        clauses.push("j.location IN (SELECT value FROM json_each(?))".into());
+        clauses.push(
+            "coalesce(j.workplace, '') || ' ' || j.location IN (SELECT value FROM json_each(?))"
+                .into(),
+        );
+        let locations: Vec<String> = locations
+            .iter()
+            .map(|(location, workplace)| {
+                let workplace = serde_json::to_value(workplace)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()));
+                Ok(format!(
+                    "{} {location}",
+                    workplace?.as_str().unwrap_or_default()
+                ))
+            })
+            .collect::<rusqlite::Result<_>>()?;
         values.push(serde_json::json!(locations).to_string().into());
     }
     if !query.include_closed {

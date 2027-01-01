@@ -213,8 +213,11 @@ export const api = {
   deletePerson: (id: number, seen: string) => empty("DELETE", `/people/${id}${basedOn(seen)}`),
   linkPerson: (application: number, person: number) =>
     json<Person>("PUT", `/applications/${application}/people/${person}`, { body: {} }),
-  unlinkPerson: (application: number, person: number) =>
-    empty("DELETE", `/applications/${application}/people/${person}`),
+  unlinkPerson: (application: number, person: Person) =>
+    empty(
+      "DELETE",
+      `/applications/${application}/people/${person.id}${basedOn(person.updated_at)}`,
+    ),
   setAsked: (application: number, person: number, asked: Asked) =>
     json<Person>("PUT", `/applications/${application}/people/${person}/asked`, { body: asked }),
   finishFollowUp: (application: number, person: number) =>

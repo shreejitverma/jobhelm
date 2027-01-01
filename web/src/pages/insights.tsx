@@ -28,7 +28,7 @@ export function InsightsPage() {
               )}
               <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
                 <Funnel funnel={data.funnel} />
-                <Weekly weeks={data.weeks} />
+                <Weekly weeks={data.weeks} undated={data.undated} />
               </div>
               {data.sources.counts.length > 0 && <Sources sources={data.sources} />}
               <Now stages={data.stages} />
@@ -181,7 +181,7 @@ function Funnel({ funnel }: { funnel: StageCount[] }) {
   );
 }
 
-function Weekly({ weeks }: { weeks: WeekCount[] }) {
+function Weekly({ weeks, undated }: { weeks: WeekCount[]; undated: number }) {
   const [table, setTable] = useState(false);
   const counts = weeks.map((week) => week.applied);
   const sent = counts.reduce((sum, count) => sum + count, 0);
@@ -198,6 +198,7 @@ function Weekly({ weeks }: { weeks: WeekCount[] }) {
       </div>
       <p className="mt-4 mb-6 text-sm">
         {m.insights.weeklySummary(sent, weeks.length, Math.max(0, ...counts))}
+        {undated > 0 && ` ${m.insights.undated(undated)}`}
       </p>
       {table ? <WeeklyTable weeks={weeks} /> : <WeeklyChart weeks={weeks} />}
     </Card>

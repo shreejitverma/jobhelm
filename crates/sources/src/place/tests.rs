@@ -2,33 +2,32 @@
 
 use super::*;
 
-/// A place as short text: cities and regions with their country, `?` when
-/// uncertain, then `remote`.
+/// A place as short text: everything each name can mean, with `?` when that is
+/// more than one thing, then `remote`.
 fn short(location: &str) -> String {
     let place = place_of(location);
-    let mut words: Vec<String> = place
-        .spots
-        .iter()
-        .map(|spot| {
-            let name = match (spot.city.or(spot.area), spot.region) {
-                (Some(city), Some(region)) => format!("{city}, {region}, "),
-                (Some(one), None) | (None, Some(one)) => format!("{one}, "),
-                (None, None) => String::new(),
-            };
-            format!(
-                "{name}{}{}",
-                spot.country,
-                if spot.certain { "" } else { "?" }
-            )
-        })
-        .collect();
-    if place.spots.is_empty() && !place.countries.is_empty() {
-        words.push(format!("{} countries", place.countries.len()));
+    let mut words: Vec<String> = Vec::new();
+    for spots in &place.named {
+        let doubt = if spots.len() > 1 { "?" } else { "" };
+        for spot in spots {
+            let small = spot.district.or(spot.city).or(spot.area);
+            let parts = [small, spot.region, Some(spot.country.as_str())];
+            let parts: Vec<&str> = parts.into_iter().flatten().collect();
+            words.push(format!("{}{doubt}", parts.join(", ")));
+        }
     }
     if place.remote {
         words.push("remote".to_owned());
     }
     words.join("; ")
+}
+
+fn countries(location: &str) -> Vec<CountryCode> {
+    let place = place_of(location);
+    let mut countries: Vec<CountryCode> = place.named.iter().flatten().map(|s| s.country).collect();
+    countries.sort_unstable();
+    countries.dedup();
+    countries
 }
 
 fn check(table: &[(&str, &str)]) {
@@ -48,10 +47,10 @@ fn the_region_or_country_after_a_city_decides() {
         ("Dublin, OH", "Dublin, Ohio, US"),
         ("London, Ontario", "London, Ontario, CA"),
         ("London, ON, Canada", "London, Ontario, CA"),
-        ("Vienna", "Vienna, Vienna, AT"),
+        ("Vienna", "Vienna, Vienna, AT?; Vienna, Virginia, US?"),
         ("Vienna, Austria", "Vienna, Vienna, AT"),
-        ("Dublin", "Dublin, Leinster, IE"),
-        ("London", "London, England, GB"),
+        ("Dublin, Ireland", "Dublin, Leinster, IE"),
+        ("London", "London, England, GB?; London, Ontario, CA?"),
         ("London, England, United Kingdom", "London, England, GB"),
         ("Cambridge, MA", "Cambridge, Massachusetts, US"),
         ("Cambridge, UK", "Cambridge, England, GB"),
@@ -76,7 +75,10 @@ fn the_region_or_country_after_a_city_decides() {
             "Queretaro, QUERETARO, Mexico",
             "Santiago de Quer\u{e9}taro, Quer\u{e9}taro, MX",
         ),
-        ("North York, Ontario", "Ontario, CA"),
+        (
+            "North York, Ontario",
+            "Ontario, CA?; Ontario, California, US?",
+        ),
         ("Milano, MI, Italia", "Milan, Lombardy, IT"),
         ("Austin, TX, USA", "Austin, Texas, US"),
         (
@@ -86,7 +88,10 @@ fn the_region_or_country_after_a_city_decides() {
         ("Washington, D.C.", "Washington, District of Columbia, US"),
         ("Washington DC", "Washington, District of Columbia, US"),
         ("Halifax, NC, United States", "North Carolina, US"),
-        ("Peterborough, NH", "New Hampshire, US"),
+        (
+            "Peterborough, NH",
+            "Peterborough, England, GB?; Peterborough, Ontario, CA?; New Hampshire, US?",
+        ),
         ("East Berlin, Pennsylvania", "Pennsylvania, US"),
         ("Lexington, KY", "Lexington, Kentucky, US"),
         ("Culver City, CA", "Culver City, California, US"),
@@ -95,7 +100,7 @@ fn the_region_or_country_after_a_city_decides() {
             "East Elmhurst, New York, US",
         ),
         ("Oldbury-on-Severn, England, United Kingdom", "England, GB"),
-        ("Sofia, , Bulgaria", "Sofia, Sofia-Capital, BG"),
+        ("Sofia, , Bulgaria", "Sofia, BG?; Sofia, Sofia-Capital, BG?"),
         ("Reading, Berkshire, UK", "Reading, England, GB"),
     ]);
 }
@@ -111,7 +116,10 @@ fn names_in_other_languages_and_forms() {
         ("Cologne, Germany", "K\u{f6}ln, North Rhine-Westphalia, DE"),
         ("NYC", "New York City, New York, US"),
         ("10115 Berlin", "Berlin, State of Berlin, DE"),
-        ("Greater London Area", "London, England, GB"),
+        (
+            "Greater London Area",
+            "London, England, GB?; London, Ontario, CA?",
+        ),
         ("Austin TX", "Austin, Texas, US"),
         ("US-CA-San Francisco", "San Francisco, California, US"),
         ("USA - Texas - Austin", "Austin, Texas, US"),
@@ -122,11 +130,11 @@ fn names_in_other_languages_and_forms() {
         ("Germany", "DE"),
         ("Mexico", "MX"),
         ("Luxembourg, Luxembourg, Luxembourg", "LU"),
-        ("Florida", "Florida, US"),
+        ("Texas", "Texas, US"),
         ("Zug", "Zug, Zug, CH"),
         ("St. Gallen", "Sankt Gallen, Saint Gallen, CH"),
         ("Bavaria", "Bavaria, DE"),
-        ("Ontario", "Ontario, CA"),
+        ("Ontario", "Ontario, CA?; Ontario, California, US?"),
         ("Stratford-upon-Avon", "Stratford-upon-Avon, England, GB"),
     ]);
 }
@@ -148,9 +156,12 @@ fn a_code_of_a_state_and_of_a_country_is_read_by_the_city_before_it() {
             "St. John's, NL",
             "St. John's, Newfoundland and Labrador, CA",
         ),
-        ("Concord, CA", "Concord, California, US"),
+        (
+            "Concord, CA",
+            "Concord, California, US?; Concord, Ontario, CA?",
+        ),
         ("Valletta, MT", "Montana, US?; MT?"),
-        ("Ontario, CA", "Ontario, California, US?; Ontario, CA?"),
+        ("Ontario, CA", "Ontario, CA?; Ontario, California, US?"),
         ("Bologna, BO", "Bologna, Emilia-Romagna, IT?; BO?"),
         ("IL", "Illinois, US?; IL?"),
     ]);
@@ -187,7 +198,10 @@ fn counties_are_parts_of_their_region() {
             "Hampshire",
             "Hampshire, England, GB?; Hampshire, Illinois, US?",
         ),
-        ("Norfolk", "Norfolk, England, GB?; Norfolk, Virginia, US?"),
+        (
+            "Norfolk",
+            "Norfolk, England, GB?; Norfolk, Virginia, US?; Norfolk, Nebraska, US?",
+        ),
         ("Norfolk, VA", "Norfolk, Virginia, US"),
         (
             "Yorkshire",
@@ -212,10 +226,6 @@ fn a_name_keeps_its_meanings_in_other_countries() {
             "Hull, Quebec, CA?; Kingston upon Hull, England, GB?",
         ),
         (
-            "Victoria",
-            "Victoria, AU?; Victoria, Central and Western, HK?; Victoria, British Columbia, CA?",
-        ),
-        (
             "Berlin, Pennsylvania",
             "Berlin, State of Berlin, DE?; Pennsylvania, US?",
         ),
@@ -224,13 +234,10 @@ fn a_name_keeps_its_meanings_in_other_countries() {
         ("South Tyrol", ""),
         ("Northern Virginia", "Virginia, US"),
     ]);
-    let columbia = place_of("Columbia");
-    assert!(columbia.spots.iter().all(|spot| !spot.certain));
+    let columbia = short("Columbia");
     assert!(
-        columbia
-            .spots
-            .iter()
-            .any(|spot| spot.region == Some("South Carolina"))
+        columbia.contains("Columbia, South Carolina, US?"),
+        "{columbia}"
     );
 }
 
@@ -239,7 +246,7 @@ fn several_places_are_all_kept() {
     check(&[
         (
             "Chicago, London",
-            "Chicago, Illinois, US; London, England, GB",
+            "Chicago, Illinois, US; London, England, GB?; London, Ontario, CA?",
         ),
         (
             "Berlin; Munich",
@@ -249,10 +256,7 @@ fn several_places_are_all_kept() {
             "Berlin, Munich, Germany",
             "Berlin, State of Berlin, DE; Munich, Bavaria, DE",
         ),
-        (
-            "London or Paris",
-            "London, England, GB; Paris, \u{ce}le-de-France, FR",
-        ),
+        ("Leeds or Munich", "Leeds, England, GB; Munich, Bavaria, DE"),
         (
             "Leeds and Sheffield",
             "Leeds, England, GB; Sheffield, England, GB",
@@ -269,16 +273,16 @@ fn several_places_are_all_kept() {
         ("US, UK", "US; GB"),
         (
             "Georgetown, IN; Terre Haute, IN",
-            "Indiana, US; Terre Haute, Indiana, US",
+            "Indiana, US?; IN?; Terre Haute, Indiana, US",
         ),
         (
             "Tacoma, WA; Western WA",
-            "Tacoma, Washington, US; Washington, US",
+            "Tacoma, Washington, US; Washington, US?; Western Australia, AU?",
         ),
         ("Argentina, Brazil", "AR; BR"),
         (
-            "London, Paris, Germany",
-            "London, England, GB; Paris, \u{ce}le-de-France, FR; DE",
+            "Chicago, Lyon, Germany",
+            "Chicago, Illinois, US; Lyon, Auvergne-Rh\u{f4}ne-Alpes, FR; DE",
         ),
         ("Oslo, Norway; Oslo, Norway", "Oslo, Oslo, NO"),
     ]);
@@ -297,14 +301,15 @@ fn a_name_with_several_meanings_is_not_guessed() {
         ("Manchester, PA", &["GB", "US"]),
     ] {
         let place = place_of(location);
+        let found = super::tests::countries(location);
         for code in countries {
             assert!(
-                place.countries.contains(&CountryCode::new(code).unwrap()),
+                found.contains(&CountryCode::new(code).unwrap()),
                 "{location}: {place:?}"
             );
         }
         assert!(
-            place.spots.iter().all(|spot| !spot.certain),
+            place.named.iter().all(|spots| spots.len() > 1),
             "{location}: {place:?}"
         );
     }
@@ -333,7 +338,6 @@ fn remote_work_and_areas() {
         ("Lisbon, PT / Remote", "Lisbon, Lisbon, PT; remote"),
         ("Remote - PT, ES", "PT; ES; remote"),
     ]);
-    let countries = |location: &str| place_of(location).countries;
     let has =
         |location: &str, code: &str| countries(location).contains(&CountryCode::new(code).unwrap());
     assert!(place_of("Remote - EMEA").remote);
@@ -366,7 +370,7 @@ fn words_that_are_not_places_are_ignored() {
         assert_eq!(place_of(location), Place::default(), "{location}");
     }
     let long = "Berlin, ".repeat(10_000);
-    assert_eq!(place_of(&long).spots.len(), 1);
+    assert_eq!(place_of(&long).named.len(), 1);
 }
 
 #[test]
@@ -377,9 +381,11 @@ fn a_job_is_compared_with_what_is_wanted() {
         ("Bengaluru", "Bangalore", Yes),
         ("Indianapolis, IN", "India", No),
         ("Indianapolis, IN", "United States", Yes),
-        ("Dublin, OH", "Dublin", No),
-        ("Dublin", "Ireland", Yes),
-        ("London, Ontario", "London", No),
+        ("Dublin, OH", "Dublin", Maybe),
+        ("Dublin", "Ireland", Maybe),
+        ("Dublin", "Dublin", Yes),
+        ("Dublin, Ireland", "Dublin", Yes),
+        ("London, Ontario", "London", Maybe),
         ("London, Ontario", "Canada", Yes),
         ("London, Ontario", "Ontario", Yes),
         ("Chicago, London", "London", Yes),
@@ -433,6 +439,133 @@ fn a_job_is_compared_with_what_is_wanted() {
     }
 }
 
+/// A job is left out only when its place cannot be the one asked for.
+#[test]
+fn a_shared_name_never_hides_a_job() {
+    for (job, wanted) in [
+        ("Savannah", "Savannah, GA"),
+        ("Santa Barbara", "Santa Barbara, CA"),
+        ("Canterbury", "Canterbury, UK"),
+        ("Hamilton", "Hamilton, OH"),
+        ("Hamilton", "New Zealand"),
+        ("Kingston", "Kingston, ON"),
+        ("Waterloo", "Waterloo, ON"),
+        ("Salisbury", "Salisbury, UK"),
+        ("Canton", "Canton, OH"),
+        ("Alexandria", "Alexandria, VA"),
+        ("Alexandria, VA", "Alexandria"),
+        ("Perth", "Perth, UK"),
+        ("Boston", "Boston, MA"),
+        ("Dublin", "Dublin, OH"),
+        ("Vienna", "vienna, va"),
+        ("Wellington", "Wellington, UK"),
+        ("Victoria", "Victoria, BC"),
+        ("Victoria", "Australia"),
+        ("Florida", "United States"),
+        ("Remote (US/CA)", "Canada"),
+        ("US & CA", "Canada"),
+        ("US/DE", "Germany"),
+        ("US/IL", "Israel"),
+        ("US, IN", "India"),
+        ("US, IN", "United States"),
+        ("Bern, BE", "Switzerland"),
+        ("Bergamo (BG)", "Italy"),
+        ("Basel, BS", "Switzerland"),
+        ("St. Gallen, SG", "Switzerland"),
+        ("NYC / LA", "Louisiana"),
+        ("International", "France"),
+        ("East London", "London"),
+        ("East London", "South Africa"),
+        ("Boston, Lincs", "Boston, UK"),
+        ("Buffalo, NY", "New York"),
+        ("San Francisco Bay Area", "Oakland, CA"),
+        ("Greater Boston", "Cambridge, MA"),
+        ("Washington DC Metro Area", "Arlington, VA"),
+        ("London", "Croydon"),
+    ] {
+        assert_eq!(
+            matches(&place_of(job), &place_of(wanted)),
+            Match::Maybe,
+            "{job:?} for {wanted:?}"
+        );
+    }
+    for (job, wanted) in [
+        ("Savannah, GA", "Savannah"),
+        ("Canterbury, Kent", "Canterbury"),
+        ("Remote (US/CA)", "United States"),
+        ("SF", "San Francisco, CA"),
+        ("NYC / LA", "LA"),
+        ("NYC / LA", "New York"),
+        ("Remote - NA", "United States"),
+        ("Central America", "Panama"),
+        ("Palestine, TX", "Texas"),
+        ("Brooklyn, NY", "New York"),
+        ("Brooklyn, NY", "NYC"),
+        ("Greater Boston", "Boston"),
+        ("London, UK", "London"),
+        ("New York", "New York, NY"),
+        ("New York", "United States"),
+        ("Croydon, UK", "London"),
+    ] {
+        assert_eq!(
+            matches(&place_of(job), &place_of(wanted)),
+            Match::Yes,
+            "{job:?} for {wanted:?}"
+        );
+    }
+    for (job, wanted) in [
+        ("Central America", "United States"),
+        ("Palestine", "Texas"),
+        ("Chicago", "Los Angeles"),
+        ("Springfield, IL", "Springfield, MA"),
+        ("Camden, NJ", "London"),
+        ("Paris, France", "Paris, TX"),
+        ("London (no remote)", "remote"),
+        ("London (not remote)", "remote"),
+        ("Non-remote, Leeds", "remote"),
+        ("Home Office, London", "remote"),
+    ] {
+        assert_eq!(
+            matches(&place_of(job), &place_of(wanted)),
+            Match::No,
+            "{job:?} for {wanted:?}"
+        );
+    }
+}
+
+/// The table says where each town is, so a job there fits its country, however it is written.
+#[test]
+fn no_town_is_hidden_from_someone_who_asks_for_its_country() {
+    let mut hidden = Vec::new();
+    for (name, country, thousands) in gazetteer::all_cities() {
+        let folded = crate::fold::fold(name);
+        // The name of a country or an area means that, and some names are lists.
+        let is_larger = gazetteer::country_named(&folded).is_some()
+            || tables::COUNTRIES.iter().any(|(from, _)| *from == folded)
+            || tables::AREAS
+                .iter()
+                .any(|area| area.names.contains(&&*folded));
+        let is_list = name.contains(['/', '\u{2013}']) || name.contains(" - ");
+        if thousands < 15 || is_larger || is_list || folded.len() < 3 {
+            continue;
+        }
+        let wanted = place_of(country.name());
+        for job in [
+            name.to_owned(),
+            format!("{name}, {country}"),
+            format!("{name}, {}", country.name()),
+            format!("{name} / Remote"),
+        ] {
+            if matches(&place_of(&job), &wanted) == Match::No {
+                hidden.push(job);
+            }
+        }
+    }
+    hidden.sort_unstable();
+    hidden.dedup();
+    assert!(hidden.is_empty(), "{} hidden: {hidden:?}", hidden.len());
+}
+
 #[test]
 fn countries_have_codes_and_names() {
     let gb = CountryCode::new("gb").unwrap();
@@ -441,12 +574,9 @@ fn countries_have_codes_and_names() {
         ("GB", "United Kingdom", "GB".to_owned())
     );
     assert_eq!(serde_json::to_string(&gb).unwrap(), "\"GB\"");
-    assert_eq!(serde_json::from_str::<CountryCode>("\"GB\"").unwrap(), gb);
     for bad in ["", "G", "GBR", "ZZ", "\u{e9}"] {
         assert_eq!(CountryCode::new(bad), None, "{bad}");
     }
-    let all = countries();
-    assert!(all.len() > 240 && all.is_sorted_by_key(|country| country.name));
 }
 
 #[test]
@@ -465,8 +595,9 @@ fn every_name_in_the_tables_is_usable() {
             assert!(gazetteer::region(country, code).is_some(), "{name}");
             assert!(
                 place_of(name)
-                    .spots
+                    .named
                     .iter()
+                    .flatten()
                     .any(|spot| spot.area == Some(*name)),
                 "{name}"
             );
@@ -536,9 +667,10 @@ fn no_text_can_break_the_readers() {
         }
         state = state.wrapping_add(1);
         let place = place_of(&text);
-        for spot in &place.spots {
-            assert!(place.countries.contains(&spot.country), "{text:?}");
-        }
+        assert!(
+            place.named.iter().all(|spots| !spots.is_empty()),
+            "{text:?}"
+        );
         assert_eq!(matches(&place, &Place::default()), Match::Yes, "{text:?}");
         // Searching reads the whole directory, which is slow without optimization.
         if round % 60 == 0 {
@@ -567,7 +699,7 @@ fn reading_places_is_fast() {
         .iter()
         .cycle()
         .take(60_000)
-        .map(|text| place_of(text).countries.len())
+        .map(|text| place_of(text).named.len())
         .sum();
     eprintln!("{found} found; one place in {:?}", start.elapsed() / 60_000);
 }

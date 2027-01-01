@@ -214,7 +214,9 @@ fn part_heading(line: &str) -> Option<Part> {
     // "MBA required" asks for something too.
     let holds_terms = found != Part::Ignored
         && after.is_none()
-        && terms::find(label).iter().any(|term| !term.broad);
+        && terms::find(label)
+            .iter()
+            .any(|term| !term.broad && !term.doubtful);
     (starts_big && !asks && !holds_terms).then_some(found)
 }
 
@@ -373,12 +375,18 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
                 && folded[..term.start].contains("with ");
             asked || !named_team
         })
+        // "Baltimore, MD" is a place.
+        .filter(|term| {
+            let is_state = matches!(&sentence[term.start..term.end], "AR" | "MA" | "MD" | "MS")
+                && sentence[..term.start].ends_with(", ");
+            !term.doubtful || asked && !is_state
+        })
         .filter(|term| !term.broad || asked && is_asked_for(&folded, term, listed))
         .map(|term| Term {
             text: sentence[term.start..term.end].to_owned(),
             known: Some(term),
             is_field: false,
-            confidence: if term.broad {
+            confidence: if term.broad || term.doubtful {
                 CvConfidence::Possible
             } else {
                 CvConfidence::Clear

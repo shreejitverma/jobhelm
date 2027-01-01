@@ -21,7 +21,14 @@ use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::Value;
 use url::Url;
 
+use crate::place::says_remote;
 use crate::{Board, BoardRead, Client, SourceError, level_of, text};
+
+/// Longest id, name, and place kept, in characters. Anyone can publish a posting,
+/// and what reads these looks at every word more than once.
+const MAX_ID: usize = 300;
+const MAX_NAME: usize = 300;
+const MAX_LOCATION: usize = 2_000;
 
 /// More pages than any real board has; a guard against a server that never ends.
 const MAX_PAGES: usize = 200;
@@ -216,16 +223,21 @@ impl Collector<'_> {
     }
 
     fn posting(&self, draft: Draft) -> Option<Posting> {
-        let title = text::one_line(&draft.title);
+        let line = |text: &str, longest: usize| {
+            let text = text::one_line(text);
+            text::start(&text, longest).trim_end().to_owned()
+        };
+        let title = line(&draft.title, MAX_NAME);
         let external_id = text::one_line(&draft.external_id);
-        if title.is_empty() || external_id.is_empty() {
+        let is_id = !external_id.is_empty() && external_id.chars().count() <= MAX_ID;
+        if title.is_empty() || !is_id {
             return None;
         }
-        let location = text::one_line(&draft.location);
+        let location = line(&draft.location, MAX_LOCATION);
         Some(Posting {
             source: self.board.key(),
             external_id,
-            company: text::one_line(&draft.company),
+            company: line(&draft.company, MAX_NAME),
             url: https_link(&draft.url)?,
             workplace: draft.workplace.or_else(|| workplace_in(&location)),
             level: level_of(&title),
@@ -301,6 +313,7 @@ fn https_link(link: &str) -> Option<String> {
 
 /// Where the work is done, when a location says so in words.
 fn workplace_in(location: &str) -> Option<Workplace> {
+    let is_remote = says_remote(location);
     let location = location.to_lowercase();
     let says = |word: &str| {
         location
@@ -309,7 +322,7 @@ fn workplace_in(location: &str) -> Option<Workplace> {
     };
     if says("hybrid") {
         Some(Workplace::Hybrid)
-    } else if says("remote") {
+    } else if is_remote {
         Some(Workplace::Remote)
     } else if says("onsite") || location.contains("on-site") || location.contains("in-office") {
         Some(Workplace::OnSite)

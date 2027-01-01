@@ -695,6 +695,14 @@ impl<'a> Document<'a> {
             .filter(|(_, range)| range.start <= range.end)
             .map(|(line, range)| (range.start, range.end, *line))
             .collect();
+        // "Temp chef, 2013" says that the person did something that year.
+        let has_range = |line: usize| self.ranges.iter().any(|(ranged, _)| *ranged == line);
+        for (index, line) in self.lines.iter().enumerate() {
+            if !has_range(index) {
+                let dates = dates::find(line.text).into_iter();
+                spans.extend(dates.map(|date| (date.first_month, date.last_month, index)));
+            }
+        }
         spans.sort_unstable();
         let mut until: Option<i32> = None;
         let mut had_job = false;
@@ -1095,6 +1103,9 @@ mod tests {
             gap(&format!("{job}\nCook, 2008 - 2010\n\n{study}")),
             Some(3)
         );
+        let chef = "Experience\nCook, 2010 - 2012\nTemp chef, 2013\nBaker, 2014 - 2020";
+        assert_eq!(gap(chef), None);
+        assert!(gap(&chef.replace("Temp chef, 2013\n", "")).is_some());
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! `pace` waits that many seconds between boards. This makes real requests, so
 //! run it by hand and seldom.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -76,14 +76,9 @@ fn report(board: &Board, read: &Result<BoardRead, SourceError>) -> bool {
     let good = !jobs.is_empty() && (read.complete || board.is_feed());
     let mut countries: HashMap<CountryCode, usize> = HashMap::new();
     for job in jobs {
-        // Places named for certain, not the many countries of an area.
-        let spots = place_of(&job.location).spots;
-        let named: HashSet<CountryCode> = spots
-            .iter()
-            .filter(|spot| spot.certain)
-            .map(|spot| spot.country)
-            .collect();
-        for country in named {
+        let named = place_of(&job.location).countries();
+        // More than these are the countries of an area such as "EMEA".
+        for country in named.into_iter().take(10) {
             *countries.entry(country).or_default() += 1;
         }
     }

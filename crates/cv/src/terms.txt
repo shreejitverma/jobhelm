@@ -3,19 +3,21 @@
 # kind | general name, same thing, same thing | narrower thing, its other spelling | ...
 #
 #   kind   q qualification or licence, s skill, t tool
+#          l is a language, which is also a skill
 #          ~ after the kind: the general name is a broad word, which names a skill only in some places
 #   ,      two ways to write the same thing: each stands for the other
 #   |      a narrower thing: it shows the general one, and nothing but itself shows it.
 #          MIG welding shows welding. Welding does not show MIG, and neither does TIG.
 #   =      only with exactly these capitals
+#   ?      like =, and often something else: it never counts as clear on its own
 #
 # When in doubt, use a bar or a line of its own. A comma claims that someone who has one has the other.
-# BS, BA, and MD count only where the words around make them degrees: see `is_degree` in terms.rs.
+# BS, BA, MA, and MS are clear where the words around make them degrees: see `is_degree` in terms.rs.
 # Plurals, hyphens, spaces, and accents are handled by the code, so they are not listed.
 
 # Education
-q|bachelor's degree, bachelors, bachelor degree, undergraduate degree|=BSc, =BS, =B.S, bachelor of science|=BA, =B.A, bachelor of arts|=BEng, =BASc, bachelor of engineering|=BSN, bachelor of nursing, bachelor of science in nursing|=BCom, bachelor of commerce|=BBA, bachelor of business administration|=LLB|=BEd, bachelor of education|honours degree
-q|master's degree, masters degree, master degree|=MSc, =M.S, master of science|=MA degree, =M.A, master of arts|=MEng, master of engineering|=MBA, =M.B.A, master of business administration|=MPhil|=MSN|=MEd, =M.Ed, master of education|=MPH, master of public health|=MSW, master of social work
+q|bachelor's degree, bachelors, bachelor degree, undergraduate degree|=BSc, ?BS, =B.S, bachelor of science|?BA, =B.A, bachelor of arts|=BEng, =BASc, bachelor of engineering|=BSN, bachelor of nursing, bachelor of science in nursing|=BCom, bachelor of commerce|=BBA, bachelor of business administration|=LLB|=BEd, bachelor of education|honours degree
+q|master's degree, masters degree, master degree|=MSc, ?MS, =M.S, master of science|=MA degree, ?MA, =M.A, master of arts|=MEng, master of engineering|=MBA, =M.B.A, master of business administration|=MPhil|=MSN|=MEd, =M.Ed, master of education|=MPH, master of public health|=MSW, master of social work
 q|doctorate, doctoral degree|=PhD, =DPhil, doctor of philosophy
 q|high school diploma, high school certificate
 q|GED, =GED, general educational development
@@ -54,7 +56,7 @@ q|first aid, first aider|first aid at work|paediatric first aid, pediatric first
 s|wound care, wound management|wound dressing
 s|cannulation|iv cannulation
 s|phlebotomy, blood draw, taking blood|venepuncture, venipuncture
-s|intravenous, =IV|intravenous therapy, iv therapy, iv fluids, intravenous fluids, intravenous medication, iv medication
+s|intravenous, ?IV|intravenous therapy, iv therapy, iv fluids, intravenous fluids, intravenous medication, iv medication
 s|medication administration, administering medication, administer medication, giving medication, administering medicines
 s|medicines management
 s~|triage
@@ -65,7 +67,7 @@ s|care planning, care plan
 s~|personal care
 s|palliative care, end of life care
 s|intensive care, critical care, =ICU, =ITU
-s|emergency department, emergency care, =ED, =ER, accident and emergency, =A&E
+s|emergency department, emergency care, ?ED, ?ER, accident and emergency, =A&E
 s|acute care|acute medicine, acute medical
 s|infection control, infection prevention
 s|moving and handling, manual handling|patient handling
@@ -120,7 +122,7 @@ t|Moodle, moodle
 q|18th Edition, 18th edition wiring regulations, =BS 7671, =BS7671
 q|inspection and testing qualification, =2391, =C&G 2391
 q|CSCS card, =CSCS
-q|ECS card, =ECS|ecs gold card
+q|ECS card, ?ECS|ecs gold card
 q|IPAF, =IPAF
 q|PASMA, =PASMA
 q|Gas Safe, gas safe registered, gas safe registration
@@ -242,8 +244,8 @@ s|diary management, calendar management
 s|minute taking, taking minutes
 s~|reception, front desk
 s|bookkeeping
-s|accounts payable, purchase ledger, =AP
-s|accounts receivable, sales ledger, =AR
+s|accounts payable, purchase ledger, ?AP
+s|accounts receivable, sales ledger, ?AR
 s|reconciliations, account reconciliation|bank reconciliation
 s|payroll
 s~|budgeting|budget management, managing budgets
@@ -290,7 +292,7 @@ s|email marketing
 s|search engine optimisation, search engine optimization, =SEO
 s|paid search, =PPC, pay per click|=SEM
 s~|branding|brand management
-s~|public relations, =PR
+s~|public relations, ?PR
 s|graphic design
 s~|illustration
 s|video editing
@@ -428,25 +430,25 @@ s|technical support, it support|help desk, service desk
 s|=ETL, etl
 
 # Languages
-s~|English, =English
-s|Spanish, =Spanish
-s|French, =French
-s|German, =German
-s|Italian, =Italian
-s|Portuguese, =Portuguese
-s|Polish, =Polish
-s|Dutch, =Dutch
-s|Arabic, =Arabic
-s|Hindi, =Hindi
-s|Urdu, =Urdu
-s|Bengali, =Bengali
-s|Mandarin, =Mandarin, mandarin chinese
-s|Cantonese, =Cantonese
-s|Japanese, =Japanese
-s|Korean, =Korean
-s|Russian, =Russian
-s|Ukrainian, =Ukrainian
-s|Welsh, =Welsh
+l~|English, =English
+l|Spanish, =Spanish
+l|French, =French
+l|German, =German
+l|Italian, =Italian
+l|Portuguese, =Portuguese
+l|Polish, =Polish
+l|Dutch, =Dutch
+l|Arabic, =Arabic
+l|Hindi, =Hindi
+l|Urdu, =Urdu
+l|Bengali, =Bengali
+l|Mandarin, =Mandarin, mandarin chinese
+l|Cantonese, =Cantonese
+l|Japanese, =Japanese
+l|Korean, =Korean
+l|Russian, =Russian
+l|Ukrainian, =Ukrainian
+l|Welsh, =Welsh
 s|sign language|=BSL, british sign language|=ASL, american sign language
 
 # Working with people
@@ -1051,7 +1053,7 @@ t|Jupyter, jupyter
 t|spreadsheets, spreadsheet
 t|point of sale systems, point of sale system
 q|associate's degree, associate degree, associates degree
-q|medical degree|=MD, =M.D|=DO degree, =D.O, doctor of osteopathic medicine
+q|medical degree|?MD, =M.D|=DO degree, =D.O, doctor of osteopathic medicine
 q|physician assistant licence, =PA-C, physician assistant license
 q|doctor of pharmacy, =PharmD
 q|trade school certificate, trade school, vocational training, technical school

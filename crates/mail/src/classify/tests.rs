@@ -77,6 +77,49 @@ fn offers() {
     ]);
 }
 
+/// Words of comfort after a refusal once looked like the job itself.
+#[test]
+fn something_else_that_is_offered_is_no_job() {
+    let refused = "Unfortunately, you have not been successful for this role. However, ";
+    for offered in [
+        "we would like to offer you a place in our talent pool for future opportunities.",
+        "we would like to offer you a place in our talent community.",
+        "we are pleased to offer you a place on our waiting list for this role.",
+        "we would be happy to offer you advice on your application for your next role.",
+    ] {
+        let both = format!("{refused}{offered}");
+        assert_eq!(classify("Your application", &both), Rejection, "{offered}");
+        assert_eq!(classify("News", offered), Other, "{offered}");
+    }
+    check(&[
+        (
+            Other,
+            "Your application",
+            "You have not been successful for the Chef role. However, we are delighted to offer you the post of Cook.",
+        ),
+        (
+            Rejection,
+            "Your offer",
+            "We are sorry, but we have to withdraw the offer we made you.",
+        ),
+        (
+            Rejection,
+            "Your offer",
+            "The offer we made you has been withdrawn.",
+        ),
+        (
+            Other,
+            "Courses",
+            "We are happy to offer you 20% off your next job ad.",
+        ),
+        (
+            Other,
+            "Next step",
+            "We would like to offer you a role play with a member of staff.",
+        ),
+    ]);
+}
+
 #[test]
 fn rejections() {
     check(&[

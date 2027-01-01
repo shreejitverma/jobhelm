@@ -212,14 +212,17 @@ impl Store {
         Ok(person)
     }
 
-    /// Takes a person off an application. Fine when they were not on it.
+    /// Takes a person off an application, with the day they were asked. Fine when they
+    /// were not on it. `based_on` is the version of the person that the user saw.
     pub fn unlink_person(
         &mut self,
         person_id: i64,
         application_id: i64,
+        based_on: Timestamp,
         now: Timestamp,
     ) -> Result<()> {
         let transaction = self.write()?;
+        check_based_on(find(&transaction, person_id)?.updated_at, based_on)?;
         let removed = transaction.execute(
             "DELETE FROM application_people WHERE application_id = ?1 AND person_id = ?2",
             params![application_id, person_id],

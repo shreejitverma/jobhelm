@@ -301,6 +301,7 @@ export const m = {
     credit: (service: string) => `This job comes from ${service}. See it there`,
     loadingDescription: "Getting the description...",
     descriptionFailed: "Could not get the description",
+    descriptionOld: "This text may be out of date",
     noDescription: "This board does not share the description. Open the posting to read it.",
     descriptionTitle: "About the job",
     noneTitle: "No jobs match",
@@ -760,7 +761,8 @@ export const m = {
     noMatched: "None of the main words yet.",
     noMissing: "Nothing that JobHelm is sure about.",
     possible: "Does this apply to you?",
-    possibleHint: "The job may ask for these. JobHelm is not sure.",
+    possibleHint:
+      "The job may ask for these, or your CV may already show them in other words. JobHelm is not sure.",
     general: (said: string, asked: string) =>
       `Your CV says "${said}". If "${asked}" is true for you, say so.`,
     aStart: "This is a start, not the whole list. Read the posting too.",
@@ -835,6 +837,8 @@ export const m = {
     showChart: "Show as a chart",
     weeklySummary: (sent: number, weeks: number, busiest: number) =>
       `In the last ${count(weeks, "week", "weeks")} you sent ${count(sent, "application", "applications")}. Your busiest week had ${figure.format(busiest)}.`,
+    undated: (n: number) =>
+      `${count(n, "application", "applications")} from your file ${n === 1 ? "has" : "have"} no date, and ${n === 1 ? "is" : "are"} not counted here.`,
     sourcesTitle: "Ways that lead to interviews",
     sourcesWay: "How you found it",
     sourcesApplications: "With an outcome",
@@ -889,6 +893,8 @@ export const m = {
     failing: (company: string, error: string, since: string | null) =>
       `${company}: ${error} ${since ? `Last read ${since}.` : "Not read yet."}`,
     seeBoards: "See job boards",
+    someFailing: (n: number) =>
+      `${count(n, "job board", "job boards")} could not be read in full, so jobs can be missing here.`,
     nextRead: (time: string) => `Can be read again at ${time}`,
     failed: "This board could not be read in full",
     recruiteeClosed:

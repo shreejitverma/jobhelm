@@ -57,7 +57,7 @@ macro_rules! checks {
 checks! {
     TOO_LITTLE_TEXT = "too_little_text" Writing High 35 Judgment "Fewer than 50 words, so there is almost nothing to read.";
     SPELLING = "spelling" Writing High 14 Strong "A word is certainly misspelled: 5 points for the first, and 3 for each more.";
-    GRAMMAR = "grammar" Writing Medium 8 Strong "A small grammar slip, such as 'could of' or 'a apprentice': 3 points for the first, and 2 for each more.";
+    GRAMMAR = "grammar" Writing Medium 8 Strong "A small grammar slip, such as 'could of' or 'more then 80': 3 points for the first, and 2 for each more.";
     CHECK_WORDS = "check_words" Writing Medium 6 Strong "A word is one slip away from an everyday word, and could also be a name or a term: 2 points each.";
     CAPITALS = "capitals" Writing Low 2 Weak "Most points start with a capital letter, and a few do not.";
     REPEATED_WORD = "repeated_word" Writing Low 2 Strong "The same small word appears twice in a row.";

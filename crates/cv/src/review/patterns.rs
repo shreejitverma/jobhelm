@@ -46,7 +46,6 @@ patterns! {
           |(?:(?:up\s+to|to|until|till?)\s+)?(?:present|now|current|ongoing|today|date)\b)";
     DURATION = r"(?i)\b(?P<count>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)(?:\.\d)?\s*\+?\s*(?:-\s*)?(?P<unit>years?|yrs?|months?|mos?)\b";
     LOWER_I = r"(?:^|[\s(])(i (?:am|was|have|had|can|could|will|would|did|do|also|work|worked|want|wanted|love|loved|like|liked|enjoy|enjoyed|managed|led|helped|learned|learnt|made|ran|took|trained|speak)|i['\u{2019}](?:m|ve|ll|d))\b";
-    ARTICLE = r"(?:^|\s)([Aa]n?) ([a-z]{3,})\b";
 }
 
 /// Phrases that are never right, and what to write instead.
@@ -58,7 +57,7 @@ pub(super) static PHRASES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(
 });
 
 const PHRASE_LIST: &[(&str, &str)] = &[
-    (r"(?i)\b(could|should|would|must|might) of\b", "$1 have"),
+    (r"(?i)\b(could|should|would) of\b", "$1 have"),
     (
         r"(?i)\b(more|less|better|rather|fewer|greater|higher|faster|larger|other) then (\d+|a|an|the|expected|average|one|two|three)\b",
         "$1 than $2",
@@ -89,7 +88,6 @@ const PHRASE_LIST: &[(&str, &str)] = &[
     (r"(?i)\b(have|has|had) drove\b", "$1 driven"),
     (r"(?i)\b(have|has|had) spoke\b", "$1 spoken"),
     (r"(?i)\b(have|has|had) grew\b", "$1 grown"),
-    (r"\bI (?:is|has|were|does)\b", "I am, have, was, or do"),
     (
         r"(?i)\b(graduated|ranging|ranged|benefited|originally) form\b",
         "$1 from",

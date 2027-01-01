@@ -39,6 +39,9 @@ pub struct Overview {
     pub stale: Vec<StaleApplication>,
     /// Applications sent in each of the last 12 weeks, oldest first.
     pub weeks: Vec<WeekCount>,
+    /// Applications that came from a file in those weeks, already sent, without the
+    /// day. They are in none of the weeks.
+    pub undated: u32,
     /// Referrals the user asked for about a week ago.
     pub follow_ups: Vec<FollowUp>,
     /// Which ways of finding a job lead to interviews, as far as that is known.
@@ -148,6 +151,9 @@ struct Track {
     furthest: Stage,
     /// The day it was sent, if it was.
     sent_on: Option<Date>,
+    /// It came from a file that does not say when it was sent, so `sent_on` is the
+    /// day of the import.
+    is_undated: bool,
     /// The day of its last sign of life.
     last_news: Date,
     /// It may have got further than `furthest`, but nothing says so.
@@ -232,7 +238,11 @@ impl Store {
             },
             due: due.into_iter().cloned().collect(),
             stale,
-            weeks: weeks(&tracks, today),
+            undated: weeks(&tracks, today, true)
+                .iter()
+                .map(|week| week.applied)
+                .sum(),
+            weeks: weeks(&tracks, today, false),
             follow_ups: self.follow_ups(today)?,
             sources: sources(&tracks, today),
         })
@@ -252,18 +262,31 @@ impl Store {
                 by_email: row.get(3)?,
             });
         }
-        let unknown: HashSet<i64> = self
-            .connection
-            .prepare("SELECT id FROM applications WHERE path_unknown = 1")?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let ids = |which: &str| -> Result<HashSet<i64>> {
+            Ok(self
+                .connection
+                .prepare(&format!("SELECT id FROM applications WHERE {which}"))?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let unknown = ids("path_unknown = 1")?;
+        let imported = ids("import_id IS NOT NULL")?;
         Ok(applications::all(&self.connection)?
             .into_iter()
             .map(|application| {
                 let changes = changes.remove(&application.id).unwrap_or_default();
                 let is_unknown = unknown.contains(&application.id);
                 let heard = heard.get(&application.id).copied();
-                track(application, &changes, heard, is_unknown)
+                // One that was sent later, in JobHelm, has the day in its history.
+                let is_undated = imported.contains(&application.id)
+                    && application.draft.applied_on.is_none()
+                    && changes
+                        .first()
+                        .is_some_and(|first| least_reached(first.to) != Stage::Saved);
+                Track {
+                    is_undated,
+                    ..track(application, &changes, heard, is_unknown)
+                }
             })
             .collect())
     }
@@ -310,6 +333,7 @@ fn track(
         application,
         furthest,
         sent_on,
+        is_undated: false,
         last_news,
         // Once it reached an interview here, or was never sent, nothing is open.
         path_unknown: is_unknown
@@ -416,7 +440,8 @@ fn likely_share(part: u32, whole: u32) -> (f64, f64) {
     (middle - reach, middle + reach)
 }
 
-fn weeks(tracks: &[Track], today: Date) -> Vec<WeekCount> {
+/// Applications by the week they were sent in, or else came from a file without a day.
+fn weeks(tracks: &[Track], today: Date, undated: bool) -> Vec<WeekCount> {
     let since_monday = i64::from(today.weekday().to_monday_zero_offset());
     (0..WEEKS)
         .rev()
@@ -425,6 +450,7 @@ fn weeks(tracks: &[Track], today: Date) -> Vec<WeekCount> {
             let ends_on = starts_on.checked_add(6.days()).ok()?;
             let applied = tracks
                 .iter()
+                .filter(|track| track.is_undated == undated)
                 .filter_map(|track| track.sent_on)
                 .map(|on| u32::from((starts_on..=ends_on).contains(&on)))
                 .sum();

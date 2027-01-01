@@ -2,7 +2,7 @@
 //! questioned when it is one slip away from an everyday word and nothing explains it.
 
 use super::document::{Document, Item, Section, small_words};
-use super::patterns::{ARTICLE, EMAIL, LOWER_I, PHONE_LABEL, PHRASES};
+use super::patterns::{EMAIL, LOWER_I, PHONE_LABEL, PHRASES};
 use crate::dictionary::{is_known, near};
 use crate::terms;
 use crate::words::{Token, fold, tokens};
@@ -538,39 +538,6 @@ fn grammar(item: &Item, slips: &mut Slips) {
     {
         add(written.as_str(), written.as_str().replacen('i', "I", 1));
     }
-    for found in ARTICLE.captures_iter(text) {
-        let (article, word) = (&found[1], &found[2]);
-        // "Grade A and B", "vitamin a or b".
-        if ["and", "are", "for", "the", "was"].contains(&word) {
-            continue;
-        }
-        let meant = match article_for(word) {
-            Some(right) if !right.eq_ignore_ascii_case(article) && is_known(word) => right,
-            _ => continue,
-        };
-        add(&format!("{article} {word}"), format!("{meant} {word}"));
-    }
-}
-
-/// "a" or "an", where the spelling makes the sound certain.
-fn article_for(word: &str) -> Option<&'static str> {
-    const SOUNDS_LIKE_YOU_OR_ONE: &[&str] = &[
-        "eu", "ew", "uni", "unan", "use", "usu", "usa", "ute", "uti", "uto", "ura", "ure", "uri",
-        "uro", "ub", "uk", "one", "once",
-    ];
-    const SOUNDS_LIKE_UN: &[&str] = &[
-        "unima", "unimpa", "unimpe", "unimpo", "unimpr", "unin", "unide", "unidio", "unign",
-        "unill", "oner",
-    ];
-    let starts = |list: &[&str]| list.iter().any(|start| word.starts_with(start));
-    match word.chars().next()? {
-        // "An hour" and "a house", and in Britain "an hotel".
-        'h' | 'y' => None,
-        'a' | 'e' | 'i' | 'o' | 'u' => {
-            (!starts(SOUNDS_LIKE_YOU_OR_ONE) || starts(SOUNDS_LIKE_UN)).then_some("an")
-        }
-        _ => Some("a"),
-    }
 }
 
 #[cfg(test)]
@@ -708,12 +675,6 @@ mod tests {
             ("- Had to asses each patient", "to asses", "to assess"),
             ("- In this role i was the only cook", "i was", "I was"),
             (
-                "- Trained a apprentice each year",
-                "a apprentice",
-                "an apprentice",
-            ),
-            ("- Ran an busy kitchen", "an busy", "a busy"),
-            (
                 "- Was responsible of stock",
                 "responsible of",
                 "responsible for",
@@ -728,6 +689,13 @@ mod tests {
     fn right_grammar_is_left_alone() {
         for line in [
             "- It could of course be done in an hour",
+            "- Gave Hepatitis A immunisations, Influenza A infections and Vitamin A intake",
+            "- Raised Series A investment, and let Grade A office space",
+            "- Worked with Category A offenders",
+            "- Booked an mri, led an mba and an nvq, fitted an led lamp and wrote an sql query",
+            "- Ran the site as if I were the owner",
+            "- Phase I is done, Part I is open, and World War I has ended",
+            "- Served under the might of the navy, a must of the trade",
             "- Wrote a user guide, a European survey, a one-page plan and a useful tool",
             "- Inserted a urinary catheter, took a urine sample and booked a uterine scan",
             "- Won a unanimous vote, fitted a unidirectional valve and drew a unimodal curve",

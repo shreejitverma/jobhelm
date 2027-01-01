@@ -2,8 +2,9 @@ import { type FormEvent, useId, useState } from "react";
 import { ApiError, api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { NewJob } from "../api/types.ts";
-import { forget, useKept } from "../lib/kept.ts";
+import { forget, forgetSaved, useKept } from "../lib/kept.ts";
 import { href, navigate } from "../lib/router.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog, useUnsaved } from "../ui/dialog.tsx";
@@ -52,6 +53,7 @@ function titleIn(text: string): string {
  */
 export function AddJob({ onClose }: { onClose: () => void }) {
   const notify = useNotify();
+  const isShown = useShown();
   const formId = useId();
   // A pasted posting stays when the page behind this is left with Back.
   const [form, setForm] = useKept(KEPT_AS, NOTHING, isTyped);
@@ -110,9 +112,16 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       } else {
         notify.say(message);
       }
-      close();
+      forgetSaved(KEPT_AS, form);
+      if (!isShown.current) return;
+      onClose();
       navigate("jobs", { job: job.id });
     } catch (error) {
+      if (!isShown.current) {
+        // The form was left with Back. What was typed in it is still there.
+        notify.problem(messageOf(error));
+        return;
+      }
       if (error instanceof ApiError && error.status === NEEDS_TEXT) {
         setReason(error.message);
         set({ withText: true });

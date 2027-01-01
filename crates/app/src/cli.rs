@@ -17,7 +17,7 @@ use clap::{Parser, Subcommand};
 use jiff::{Timestamp, tz::TimeZone};
 use jobhelm_core::Store;
 use jobhelm_cv::{CvReview, CvText};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, task::JoinHandle};
 
 use crate::{
     App, Kind, Problem, boards,
@@ -156,6 +156,8 @@ pub struct Parts {
     pub assets: AssetSource,
     /// Opens an address in the browser.
     pub open_browser: fn(&str) -> io::Result<()>,
+    /// Shows a problem in a window, and returns when it was read.
+    pub show_problem: fn(&str),
 }
 
 /// Does what the command line asks for. Results go to `out`.
@@ -199,17 +201,21 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
         Err(error) => {
             let url = running_copy(address, folder, &error).await?;
             print(out, &format!("JobHelm is already running at {url}\n"))?;
-            return show(out, &url, cli.no_open, parts.open_browser);
+            if let Some(shown) = show(out, &url, &cli, &parts)? {
+                let _ = shown.await;
+            }
+            return Ok(());
         }
     };
-    let app = open_app(folder, parts.services, &parts.secrets)?;
+    let app = open_app(folder, Arc::clone(&parts.services), &parts.secrets)?;
     let url = address_of(&listener)?;
     print(out, &format!("JobHelm is running at {url}\n"))?;
     print(
         out,
         "Keep this window open. Press Ctrl+C to stop, or choose Quit in Settings.\n",
     )?;
-    show(out, &url, cli.no_open, parts.open_browser)?;
+    // JobHelm goes on while the window with a problem is open.
+    drop(show(out, &url, &cli, &parts)?);
     // Unpacking the list of employers takes a moment. Do it before someone waits.
     tokio::task::spawn_blocking(|| jobhelm_sources::search_directory("a", 1));
     let stop = Arc::new(AtomicBool::new(false));
@@ -364,19 +370,27 @@ fn address_of(listener: &TcpListener) -> Result<String, Problem> {
     Ok(format!("http://{address}"))
 }
 
+/// Opens the browser. When that fails after a start without a terminal, a window says so.
 fn show(
     out: &mut dyn Write,
     url: &str,
-    no_open: bool,
-    open_browser: fn(&str) -> io::Result<()>,
-) -> Result<(), Problem> {
-    if !no_open && open_browser(url).is_err() {
-        print(
-            out,
-            "JobHelm could not open your browser. Open the address above yourself.\n",
-        )?;
+    cli: &Cli,
+    parts: &Parts,
+) -> Result<Option<JoinHandle<()>>, Problem> {
+    if cli.no_open || (parts.open_browser)(url).is_ok() {
+        return Ok(None);
     }
-    Ok(())
+    print(
+        out,
+        "JobHelm could not open your browser. Open the address above yourself.\n",
+    )?;
+    let show_problem = parts.show_problem;
+    let text = format!(
+        "JobHelm is running, but could not open your browser. Open this address yourself: {url}"
+    );
+    Ok(cli
+        .in_background
+        .then(|| tokio::task::spawn_blocking(move || show_problem(&text))))
 }
 
 /// The address of the JobHelm that already has this port. Any other reason for

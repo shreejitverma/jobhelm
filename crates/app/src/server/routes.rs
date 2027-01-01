@@ -512,9 +512,15 @@ async fn link_person(
     Ok(Json(linked.await?))
 }
 
-async fn unlink_person(State(app): State<App>, Part((application, person)): Part<Pair>) -> Done {
-    app.with_store(move |store| store.unlink_person(person, application, Timestamp::now()))
-        .await?;
+async fn unlink_person(
+    State(app): State<App>,
+    Part((application, person)): Part<Pair>,
+    Based(based_on): Based,
+) -> Done {
+    app.with_store(move |store| {
+        store.unlink_person(person, application, based_on, Timestamp::now())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

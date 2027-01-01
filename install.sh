@@ -49,7 +49,7 @@ chmod 755 "$bin/jobhelm"
 
 echo "JobHelm is installed."
 # This is a help and not needed: there may be no desktop here.
-"$bin/jobhelm" shortcut 2>/dev/null || true
+"$bin/jobhelm" shortcut || echo "JobHelm could not be added to your apps, so start it from a terminal."
 case ":$PATH:" in
   *":$bin:"*) echo "Start it by typing: jobhelm" ;;
   *) echo "Start it by typing: $bin/jobhelm" ;;

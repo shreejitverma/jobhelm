@@ -114,6 +114,8 @@ type Problems = { address?: string; password?: string; port?: string; request?: 
 
 type NewAccount = {
   provider: Provider;
+  /** What the user picked, for when the address does not tell. */
+  chosen: Provider;
   address: string;
   password: string;
   host: string;
@@ -121,6 +123,7 @@ type NewAccount = {
 };
 const NEW_ACCOUNT: NewAccount = {
   provider: "gmail",
+  chosen: "gmail",
   address: "",
   password: "",
   host: "",
@@ -139,10 +142,14 @@ export function ConnectMail() {
   const [warning, setWarning] = useState<string>();
 
   /** A server typed for one provider must not get the password of another. */
-  const choose = (next: Provider) => {
+  const show = (next: Provider) => {
     if (next === provider) return;
     set({ provider: next, host: "", port: "" });
     setProblems({});
+  };
+  const choose = (next: Provider) => {
+    set({ chosen: next });
+    show(next);
   };
 
   const canConnect = provider !== "outlook";
@@ -190,7 +197,8 @@ export function ConnectMail() {
     set({ address: value });
     const domain = value.split("@")[1]?.trim().toLowerCase();
     const known = domain ? DOMAINS[domain] : undefined;
-    if (known) choose(known);
+    // "sam@live.co" can go on, so a guess lasts only as long as the address fits it.
+    show(known ?? form.chosen);
   };
 
   return (

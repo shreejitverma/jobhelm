@@ -17,7 +17,7 @@ import { Conflict } from "../app/conflict.tsx";
 import { useApplications, useCv, useCvs } from "../app/data.ts";
 import { CvFileButton, UploadArea } from "../app/upload.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
-import { forget, forgetAllOf, keep, keptValue, useKept } from "../lib/kept.ts";
+import { forget, forgetAllOf, forgetSaved, keep, keptValue, useKept } from "../lib/kept.ts";
 import { navigate, useRoute } from "../lib/router.ts";
 import { isClosed } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -42,7 +42,15 @@ export function CvPage() {
             <PageHeader
               title={m.pages.cv}
               intro={m.cv.intro}
-              actions={chosen && <CvFileButton label={m.cv.addAnother} replaces={null} />}
+              actions={
+                chosen && (
+                  <CvFileButton
+                    label={m.cv.addAnother}
+                    replaces={null}
+                    onAdded={(cv) => navigate("cv", { cv: cv.id }, true)}
+                  />
+                )
+              }
             />
             {chosen ? (
               <Workspace key={chosen.id} info={chosen} all={all} />
@@ -256,6 +264,7 @@ function CvCard({ info }: { info: CvInfo }) {
   const [name, setName] = useKept<string | null>(keptName, null, (now) => now !== info.name);
   const renaming = name !== null;
   const [nameError, setNameError] = useState<string>();
+  const [naming, setNaming] = useState(false);
   const [changingText, setChangingText] = useKept(
     typedFor(info.id, "text is open"),
     false,
@@ -279,13 +288,16 @@ function CvCard({ info }: { info: CvInfo }) {
   const rename = async (event: FormEvent) => {
     event.preventDefault();
     if (name === null) return;
+    setNaming(true);
     setNameError(undefined);
     try {
       await api.renameCv(info.id, name);
       await invalidate("cvs", "cv", "applications");
-      forget(keptName);
+      forgetSaved(keptName, name);
     } catch (error) {
       setNameError(messageOf(error));
+    } finally {
+      setNaming(false);
     }
   };
 
@@ -299,15 +311,18 @@ function CvCard({ info }: { info: CvInfo }) {
       <p className="label-mono mt-1">{m.cv.updated(formatDate(info.updated_at))}</p>
       {renaming && (
         <form onSubmit={rename} className="mt-4 flex items-end gap-3">
-          <TextField
-            label={m.cv.name}
-            className="min-w-0 flex-1"
-            value={name}
-            error={nameError}
-            autoComplete="off"
-            onChange={(event) => setName(event.target.value)}
-          />
-          <Button type="submit">{m.common.save}</Button>
+          <fieldset disabled={naming} className="min-w-0 flex-1">
+            <TextField
+              label={m.cv.name}
+              value={name}
+              error={nameError}
+              autoComplete="off"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </fieldset>
+          <Button type="submit" busy={naming}>
+            {m.common.save}
+          </Button>
         </form>
       )}
       <div className="mt-4 flex flex-wrap gap-2">
@@ -375,11 +390,12 @@ function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
   const notify = useNotify();
   const key = typedFor(saved.id, "text");
   // Typed text stays with the version it was made from, so it cannot replace a newer one unseen.
-  const [{ text, from }, setDraft] = useKept(
+  const [draft, setDraft] = useKept(
     key,
     { text: saved.text, from: saved },
     (now) => now.text !== now.from.text,
   );
+  const { text, from } = draft;
   const [newer, setNewer] = useState<SavedCv>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -397,7 +413,8 @@ function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
       const changed = await api.replaceCv(from, text);
       await invalidate("cvs", "cv", "review");
       notify.say(m.cv.uploaded(changed.name));
-      close();
+      forgetSaved(key, draft);
+      onClose();
     } catch (failure) {
       const now = isConflict(failure) ? await api.cv(saved.id).catch(() => undefined) : undefined;
       if (now) setNewer(now);
@@ -422,14 +439,16 @@ function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
           onUseNewer={() => continueFrom(newer, newer.text)}
         />
       )}
-      <TextArea
-        label={m.cv.pasteCvLabel}
-        rows={14}
-        value={text}
-        hint={saved.file_name ? m.cv.textInstead : undefined}
-        error={error}
-        onChange={(event) => setDraft((now) => ({ ...now, text: event.target.value }))}
-      />
+      <fieldset disabled={busy} className="min-w-0">
+        <TextArea
+          label={m.cv.pasteCvLabel}
+          rows={14}
+          value={text}
+          hint={saved.file_name ? m.cv.textInstead : undefined}
+          error={error}
+          onChange={(event) => setDraft((now) => ({ ...now, text: event.target.value }))}
+        />
+      </fieldset>
       <div className="flex flex-wrap gap-2">
         <Button
           type="submit"

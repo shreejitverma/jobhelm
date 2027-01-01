@@ -54,6 +54,28 @@ describe("the CV page", () => {
     expect(screen.getByLabelText(m.cv.pasteCvLabel)).toBeVisible();
   });
 
+  it("takes no more words while a text is being saved", async () => {
+    useServer();
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.changeText }));
+    const field = await screen.findByLabelText(m.cv.pasteCvLabel);
+    await user.type(field, " more");
+    const release = holdBack((_, method) => method === "PUT");
+    await user.click(screen.getByRole("button", { name: m.cv.saveText }));
+    expect(field).toBeDisabled();
+    release();
+    await waitFor(() => expect(screen.queryByLabelText(m.cv.pasteCvLabel)).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: m.cv.rename }));
+    const name = screen.getByLabelText(m.cv.name);
+    await user.type(name, " 2");
+    const named = holdBack((_, method) => method === "PUT");
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    expect(name).toBeDisabled();
+    named();
+    await waitFor(() => expect(screen.queryByLabelText(m.cv.name)).toBeNull());
+  });
+
   it("removes a CV once, however often the button is pressed", async () => {
     const server = useServer();
     const { user } = open("#/cv");

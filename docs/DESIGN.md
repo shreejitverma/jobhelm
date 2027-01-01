@@ -56,7 +56,7 @@ fn record_unwatched(&mut self, source: &str, postings: &ReadPostings, complete: 
 fn delete_job(&mut self, job_id: i64, source: &str, based_on: Option<Timestamp>) -> Result<()>; // refused while it has an application
 fn levels_after(&self, id: i64, limit: u32) -> Result<Vec<(i64, String, Option<Level>)>>; // with set_levels, works levels out again when the rule changed
 fn set_levels(&mut self, levels: &[(i64, Option<Level>)]) -> Result<()>;
-fn locations(&self) -> Result<Vec<String>>;              // every location as published, to compare with the place the user typed
+fn locations(&self) -> Result<Vec<Whereabouts>>;         // every location as published, with its workplace, to compare with the place the user typed
 // Applications. Every stage change is recorded in history. An undone one is removed from it.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
 fn update_application(&mut self, id: i64, update: &ApplicationUpdate, now: Timestamp) -> Result<Application>; // a draft, the updated_at it was made from, and for an Undo the updated_at of the change it reverses
@@ -76,7 +76,7 @@ fn add_person(&mut self, draft: &PersonDraft, now: Timestamp) -> Result<Person>;
 fn update_person(&mut self, id: i64, draft: &PersonDraft, based_on: Timestamp, now: Timestamp) -> Result<Person>;
 fn delete_person(&mut self, id: i64, based_on: Timestamp) -> Result<()>;
 fn link_person(&mut self, person_id: i64, application_id: i64, now: Timestamp) -> Result<Person>; // this and the next two change both
-fn unlink_person(&mut self, person_id: i64, application_id: i64, now: Timestamp) -> Result<()>;
+fn unlink_person(&mut self, person_id: i64, application_id: i64, based_on: Timestamp, now: Timestamp) -> Result<()>;
 fn set_asked(&mut self, person_id: i64, application_id: i64, asked_on: Option<Date>, now: Timestamp) -> Result<Person>; // asked for a referral; PersonLink.reminder_on says whether a reminder comes
 fn finish_follow_up(&mut self, person_id: i64, application_id: i64) -> Result<()>; // the reminder does not come back
 // CVs. One is the main one. What a CV holds is the app's business; the store keeps it as JSON.
@@ -109,6 +109,7 @@ fn tidy_up(&mut self) -> Result<()>;                     // one file, before the
 
 Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
 Shared mail domains (applicant-tracking systems, free mail) never identify a company.
+A message that both offers and refuses, as when a place in a talent pool softens a no, proposes no stage.
 When two applications match equally, leave `application_id` empty and let the user choose.
 Never propose moving an application backwards, or out of a closed stage.
 The match and the proposed stage are worked out when suggestions are read, so they always fit the applications as they are now.
@@ -148,6 +149,8 @@ Pay is worked out before the store is locked, from at most 300 bytes around each
 
 Pay is what the source publishes in its own field, or else what the description says, word for word.
 JobHelm never converts or estimates it.
+From a description, an amount counts only when the same clause ties it to pay, and a range only when both ends clearly belong together.
+Otherwise nothing is shown: no pay is better than a wrong one.
 
 `CompanyName` is the one way to compare a company's name: whole words, without case, punctuation, or an ending such as "Ltd".
 The mail filter and the matching both use it, so they recognise the same employers.
@@ -176,12 +179,10 @@ pub fn level_of(title: &str) -> Option<Level>;
 pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields, countries } starter list; no field above 15% of it
 pub fn search_directory(query: &str, limit: usize) -> Vec<CatalogEntry>; // about 25,000 employers by name; forgives case, accents, and small typos
 // Places. Read both the job's location and what the user typed, then compare.
-pub struct Place { pub countries: Vec<CountryCode>, pub spots: Vec<Spot>, pub remote: bool }
-pub struct Spot { pub city: Option<&'static str>, pub area: Option<&'static str>, pub region: Option<&'static str>, pub country: CountryCode, pub certain: bool }
+pub struct Place { pub remote: bool, .. }         // each place named, with everything its name can mean; `is_known` is false when it names none
 pub enum Match { No, Maybe, Yes }
-pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Cambridge" keeps every likely one, uncertain; `area` is a part of a region, such as Surrey
-pub fn matches(place: &Place, wanted: &Place) -> Match;
-pub fn countries() -> Vec<Country>;               // { code, name }, for a list to choose from
+pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Vienna" is every town of that name
+pub fn matches(place: &Place, wanted: &Place) -> Match; // set `remote` first when the board says so in a field of its own
 pub const THIRD_PARTY_NOTICES: &str;              // docs/THIRD_PARTY.md; the licenses require the app to show it
 ```
 
@@ -193,7 +194,12 @@ Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the p
 Recruitee boards stop being public on 10 February 2027.
 A board that has closed or moved fails with `SourceError::NotFound`, which the app shows with a way to remove it.
 Show a `Match::Maybe` as "location unclear" instead of hiding it.
+A job is left out only when nothing its location can mean fits the place asked for.
+A name that several towns or regions of 15,000 people or more share, such as "Dublin" or "London", is a maybe for each of them, unless the text says which one.
+Someone who types the same bare name gets a yes.
+The name of a country means the country.
 A code that is both a state's and a country's, such as `IL`, is read by the city before it, and both ways when that does not settle it.
+A test checks for every town in the table that a job there is never hidden from someone who asks for its country.
 
 ### mail
 
@@ -240,7 +246,8 @@ Save the whole `CvText` as JSON, not only its text: its `layout` is part of the 
 Every finding says what to do in plain words, and is right for any profession.
 Say clearly that the score is JobHelm's own guide, since employers' systems differ; `CvReview.note` has the words.
 In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `words`, `points`), `matched`, `missing`, and `possible` (terms as text), `job`, and `note`.
-`missing` holds only clear terms. `possible` holds terms the job text may ask for: show them as a question, and never as something missing.
+`matched` holds only what the CV shows clearly, and `missing` only clear terms that nothing in the CV could be.
+Everything between is `possible`, and so are terms the job text may ask for: show them as a question, and never as something missing.
 The finder leaves terms out by design, so never say that nothing is missing or that the list is complete.
 `job` is `null` without a job text, and has `keywords` (each with `importance`, `confidence`, `in_cv`, `mentions`, `alternatives`, and `general`, what the CV says when that is a more general form), `coverage` (percent of the clear terms, or `null` when none is clear), and `advice`.
 Terms are ordered by how much the job text stresses them.
@@ -336,11 +343,13 @@ A CSV import is worked out on the server and shown first; `crates/app/src/import
 One rule holds for every cell of a row that is added: it is stored in full in its field, or it is kept word for word in the notes.
 Only a column that the user leaves out is left out, and a test checks that on thousands of random files.
 A file with more than 200 columns, a column name of more than 200 letters, or more than 16 MB of notes is refused with the reason, and never cut.
-A quote that is never closed is refused with its line, and a stage that is negated ("no offer") is left for the user.
+A quote that is never closed is refused with its line.
+A stage is filled in only when the whole cell is a phrase that leaves no doubt, perhaps with a date after it; anything else ("awaiting offer") is left for the user.
 Two rows are the same application only with the same company and role, no two different links, and dates at most 30 days apart; the user can add a copy anyway.
 An application that comes in closed may have had an interview that the file does not mention.
 So it is left out of the interview and offer rates, and `left_out` says how many there are, unless its words say plainly that there was one.
 A withdrawn one is left out of the response rate too, since the file does not say whether the employer answered.
+One that was sent, without the day, is in no week of Insights, and `undated` says how many there are.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
@@ -369,7 +378,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `POST /people` | `PersonDraft` | `Person` |
 | `PUT /people/{id}` | `PersonDraft` with `based_on` | `Person`; 409 when it has changed since |
 | `DELETE /people/{id}` | `based_on` | 204 |
-| `PUT`, `DELETE /applications/{id}/people/{person}` | | `Person`, 204 |
+| `PUT`, `DELETE /applications/{id}/people/{person}` | `DELETE` needs `based_on`, the person's `updated_at` | `Person`, 204; 409 when it has changed since |
 | `PUT /applications/{id}/people/{person}/asked` | `{ asked_on }`, `null` for not asked | `Person` |
 | `POST /applications/{id}/people/{person}/followed-up` | | 204 |
 | `GET /mail` | | `MailStatus` (accounts without passwords, last sync, failures) |

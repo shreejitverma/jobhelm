@@ -37,6 +37,11 @@ stale: Array<StaleApplication>,
  */
 weeks: Array<WeekCount>, 
 /**
+ * Applications that came from a file in those weeks, already sent, without the
+ * day. They are in none of the weeks.
+ */
+undated: number, 
+/**
  * Referrals the user asked for about a week ago.
  */
 follow_ups: Array<FollowUp>, 

@@ -41,14 +41,6 @@ static OFFER: Pattern = Pattern::new(
     | \byou\ (have\ been | were | are)\ (selected | chosen | successful)\ (for | as | in\ your\ application\ for)\ (the | our | a | this)\ .{0,50}\b(role | position | post | job | vacancy | place)\b
     | \byou\ (have\ |'ve\ )?got\ the\ (job | role | position | post)\b | \byou've\ been\ (selected | chosen)\ (for | as)\ (the | our)\ .{0,50}\b(role | position | post | job)\b",
 );
-/// Things that are offered without being a job.
-static OFFERED_OTHER: Pattern = Pattern::new(
-    r"\b(offer\ you | offering\ you | selected | chosen | successful)\b.{0,70}\b(interview\w* | call | chat | slot | discount | free | trial | assessment | feedback
-        | voucher | coupon | coaching | opportunity\ to\ (meet | speak | talk | discuss | interview | attend | visit | take\ part) | next\ (stage | round | step) | shortlist\w*
-        | (following | available | these | some | several)\ (times | dates | slots) | (technical | skills? | aptitude | online | written | practical | typing | coding)\ (test | exercise | task)
-        | open\ (day | evening | house) | (insight | taster)\ day | (careers? | recruitment)\ (event | fair | day) | webinar | workshop)\b
-    | \b(offer | offering)\ you\ (\w+\ ){0,3}(dates | times | slots)\b",
-);
 /// Where a sentence says what someone is offered or chosen for. What follows is
 /// the thing itself.
 static OFFERED: Pattern = Pattern::new(
@@ -87,6 +79,7 @@ static REJECTION: Pattern = Pattern::new(
         | (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\ has\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?closed)\ ?[.!]?$
     | \bregret\ to\ (inform | advise | tell | say | let | notify)\b | \bregret\ that\ (we | your | you)\b
     | \b(unable | not\ able | not\ in\ a\ position | not\ going)\ to\ (offer | extend)\b.{0,30}\b(position | role | job | post | place | offer | interview | employment | internship | placement | apprenticeship)\b
+    | \b(withdraw(ing | n)? | rescind\w*)\ (the | our | your | this)\ (\w+\ )?offer\b | \boffer\ (\w+\ ){0,6}been\ (withdrawn | rescinded)\b
     | \bnot\ (be\ )?(offering | extending | making)\ (you\ )?(an?\ |the\ )?(offer | position | role | job | place | interview)\b
     | \b(decided | chosen | elected)\ not\ to\ (move | proceed | progress | pursue | continue | take | advance | offer | interview | invite | extend)\b
     | \b(don't | do\ not)\ (think | feel | believe)\b.{0,40}\b(right | good | strong | best)\ (fit | match)\b
@@ -164,12 +157,11 @@ static RECEIVED_SUBJECT: Pattern = Pattern::new(
 );
 
 #[cfg(test)]
-static ALL: [&Pattern; 22] = [
+static ALL: [&Pattern; 21] = [
     &HYPOTHETICAL,
     &POLITE,
     &NEGATED,
     &OFFER,
-    &OFFERED_OTHER,
     &OFFERED,
     &BEFORE,
     &OFFER_SUBJECT,
@@ -192,7 +184,8 @@ static ALL: [&Pattern; 22] = [
 /// Judges what a job message says, from its subject and the start of its text.
 ///
 /// The most important reading wins: an offer, then a rejection, a test, an
-/// interview, and a receipt. A subject that says "offer" gives way to a body
+/// interview, and a receipt. A text that offers and refuses, as when a place in a
+/// talent pool softens a no, is left to the user. A subject that says "offer" gives way to a body
 /// that says no. English phrasing is understood; anything else is
 /// [`Signal::Other`], which changes nothing until the user decides.
 #[must_use]
@@ -203,9 +196,14 @@ pub fn classify(subject: &str, body: &str) -> Signal {
     let titled =
         |pattern: &Pattern, trap: &Pattern| pattern.is_match(&subject) && !trap.is_match(&subject);
 
+    let refuses = any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject);
     if any(&is_offer) {
-        Signal::Offer
-    } else if any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject) {
+        if refuses {
+            Signal::Other
+        } else {
+            Signal::Offer
+        }
+    } else if refuses {
         Signal::Rejection
     } else if titled(&OFFER_SUBJECT, &OFFER_SUBJECT_TRAP) {
         Signal::Offer
@@ -235,7 +233,7 @@ fn is_offer(sentence: &str) -> bool {
         let clause = before.rsplit([',', ':']).next().unwrap_or_default();
         !NEGATED.is_match(clause)
             && !is_one_step_further(sentence)
-            && (offers_a_job(sentence) || !OFFERED_OTHER.is_match(sentence))
+            && (offers_a_job(sentence) || !OFFERED.is_match(sentence))
             && !is_hypothetical(sentence)
             && !REJECTION.is_match(sentence)
     })
@@ -276,6 +274,19 @@ const OF_A_JOB: &[&str] = &[
     "call",
     "chat",
     "discussion",
+    "play",
+    "ad",
+    "advert",
+];
+/// What a place is on when it is a job or a way into one.
+const SCHEMES: &[&str] = &[
+    "programme",
+    "program",
+    "scheme",
+    "apprenticeship",
+    "internship",
+    "placement",
+    "traineeship",
 ];
 /// What else can be offered, and words that lead away from what is offered.
 const OTHERS: &[&str] = &[
@@ -308,7 +319,7 @@ const OTHERS: &[&str] = &[
     "visit",
     "help",
     "advice",
-    "place",
+    "off",
     "about",
     "for",
     "to",
@@ -359,6 +370,9 @@ fn offers_a_job(sentence: &str) -> bool {
                 || !words
                     .peek()
                     .is_some_and(|next| OF_A_JOB.contains(&plain(next).as_str()));
+        }
+        if name == "place" {
+            return words.any(|word| SCHEMES.contains(&plain(word).as_str()));
         }
         if !is_title && OTHERS.contains(&name.as_str()) {
             return false;

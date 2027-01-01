@@ -11,14 +11,16 @@ import type {
 } from "../api/types.ts";
 import { importChanged, useUndoImport } from "../app/imports.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
-import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
+import { forget, forgetSaved, keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
+import { useShown } from "../lib/shown.ts";
 import { ALL_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { RadioChips, SelectField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { Card, Facts, Note, PageHeader } from "../ui/layout.tsx";
+import { useNotify } from "../ui/toast.tsx";
 
 const FIELDS = Object.keys(m.importing.fields) as ImportField[];
 const ROWS_SHOWN = 8;
@@ -45,6 +47,8 @@ type Draft = {
   preview: ImportPreview | null;
   /** `preview` is about `request` as it is now, so what is added is what was seen. */
   isChecked: boolean;
+  /** It is being added, and must not be added twice, also by who leaves and comes back. */
+  isAdding?: boolean;
 };
 
 const hasAnswers = ({ file_name: _, text: __, ...answers }: ImportRequest) =>
@@ -53,10 +57,13 @@ const hasAnswers = ({ file_name: _, text: __, ...answers }: ImportRequest) =>
 /** Brings in applications from a spreadsheet. Nothing is added before the user has seen it all. */
 export function ImportPage() {
   const [draft] = useKept<Draft | null>(KEPT_AS, null);
-  const { request, preview = null, isChecked = false } = draft ?? {};
+  const { request, preview = null, isChecked = false, isAdding = false } = draft ?? {};
+  const notify = useNotify();
+  const isShown = useShown();
   const [done, setDone] = useState<ImportDone>();
   const [failure, setFailure] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [looking, setBusy] = useState(false);
+  const busy = looking || isAdding;
 
   /** Shows what a file and the answers so far would bring. Only the newest request counts. */
   const look = async (next: ImportRequest, before: ImportPreview | null = preview) => {
@@ -79,6 +86,7 @@ export function ImportPage() {
   const choose = async (file: File | undefined) => {
     if (!file) return;
     forget(KEPT_AS);
+    setBusy(false);
     setDone(undefined);
     setFailure(undefined);
     if (/\.(xlsx?|ods|numbers)$/i.test(file.name)) {
@@ -97,17 +105,20 @@ export function ImportPage() {
   };
 
   const run = async () => {
-    if (!request || !isChecked) return;
-    setBusy(true);
+    if (!draft || !isChecked || isAdding) return;
+    const sent: Draft = { ...draft, isAdding: true };
+    keep(KEPT_AS, sent, hasAnswers(draft.request));
     setFailure(undefined);
     try {
-      setDone(await api.runImport(request));
-      forget(KEPT_AS);
+      const added = await api.runImport(draft.request);
+      forgetSaved(KEPT_AS, sent);
+      if (isShown.current) setDone(added);
+      else notify.say(m.importing.done(added.added));
       void importChanged();
     } catch (error) {
-      setFailure(messageOf(error));
-    } finally {
-      setBusy(false);
+      if (keptValue(KEPT_AS) === sent) keep(KEPT_AS, draft, hasAnswers(draft.request));
+      if (isShown.current) setFailure(messageOf(error));
+      else notify.problem(messageOf(error));
     }
   };
 
@@ -125,7 +136,7 @@ export function ImportPage() {
             <p className="mb-5 text-sm text-muted-foreground">{m.importing.how}</p>
             <ChooseFile
               label={request ? m.importing.chooseOther : m.importing.choose}
-              busy={busy && !preview}
+              busy={isAdding || (busy && !preview)}
               onFile={(file) => void choose(file)}
             />
             {request && <p className="mt-3 text-sm break-all">{request.file_name}</p>}
@@ -137,7 +148,7 @@ export function ImportPage() {
           </Note>
         )}
         {preview && request && (
-          <>
+          <fieldset disabled={isAdding} className="min-w-0 space-y-6">
             <Card className={hasNames === undefined ? WAITING : ""}>
               <RadioChips
                 label={m.importing.hasNames}
@@ -223,7 +234,7 @@ export function ImportPage() {
                 </Button>
               )}
             </div>
-          </>
+          </fieldset>
         )}
       </div>
     </>

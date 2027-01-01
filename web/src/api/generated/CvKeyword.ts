@@ -31,7 +31,7 @@ mentions: number,
  */
 alternatives: Array<string>, 
 /**
- * What the CV says instead, when that is a more general form of a term it does not have:
- * "driving licence" for a full one. The person may have the exact thing and not say so.
+ * What the CV says instead, when that may be the same: "driving licence" for a full one. The
+ * person may have the exact thing and not say so.
  */
 general: string | null, };

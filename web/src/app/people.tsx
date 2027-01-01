@@ -3,7 +3,7 @@ import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, Job, Person, PersonDraft } from "../api/types.ts";
 import { daysFromToday, formatDate, today } from "../lib/format.ts";
-import { forget, useKept } from "../lib/kept.ts";
+import { forget, forgetSaved, useKept } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
@@ -185,17 +185,18 @@ function PersonHere({
   const changing = day !== null;
   const [dayError, setDayError] = useState<string>();
 
-  const setAsked = async (day: string | null) => {
+  const setAsked = async (next: string | null) => {
+    const sent = day;
     setBusy(true);
     try {
       // Asking is about one job, so that job has to be in the pipeline.
       const id = application?.id ?? (job ? await tracker.track(job, "saved") : undefined);
       if (id === undefined) return;
-      const { links } = await api.setAsked(id, person.id, { asked_on: day });
+      const { links } = await api.setAsked(id, person.id, { asked_on: next });
       const reminder = links.find((each) => each.application_id === id)?.reminder_on;
       await peopleChanged();
-      forget(keptAs);
-      if (!day) notify.say(m.common.saved);
+      forgetSaved(keptAs, sent);
+      if (!next) notify.say(m.common.saved);
       else if (reminder) notify.say(m.people.askedToast(person.name, formatDate(reminder)));
       else notify.say(m.people.askedNoReminder(person.name));
     } catch (error) {
@@ -209,15 +210,20 @@ function PersonHere({
     if (!application) return;
     setBusy(true);
     try {
-      await api.unlinkPerson(application.id, person.id);
+      await api.unlinkPerson(application.id, person);
       forget(keptAs);
       await peopleChanged();
       notify.say(m.people.unlinked(person.name), {
         label: m.common.undo,
         run: async () => {
           try {
-            if (asked) await api.setAsked(application.id, person.id, { asked_on: asked });
-            else await api.linkPerson(application.id, person.id);
+            if (asked) {
+              await api.setAsked(application.id, person.id, { asked_on: asked });
+              // A reminder that was done with stays so.
+              if (!link?.reminder_on) await api.finishFollowUp(application.id, person.id);
+            } else {
+              await api.linkPerson(application.id, person.id);
+            }
             await peopleChanged();
           } catch (error) {
             notify.problem(messageOf(error));
@@ -226,6 +232,7 @@ function PersonHere({
       });
     } catch (error) {
       notify.problem(messageOf(error));
+      if (isConflict(error)) void peopleChanged();
     } finally {
       setBusy(false);
     }
@@ -268,14 +275,16 @@ function PersonHere({
               else if (day) void setAsked(day);
             }}
           >
-            <DateField
-              label={m.people.askedDate}
-              name="asked_on"
-              max={today()}
-              value={day}
-              error={dayError}
-              onChange={(next) => setDay(next ?? "")}
-            />
+            <fieldset disabled={busy} className="min-w-0">
+              <DateField
+                label={m.people.askedDate}
+                name="asked_on"
+                max={today()}
+                value={day}
+                error={dayError}
+                onChange={(next) => setDay(next ?? "")}
+              />
+            </fieldset>
             <Button size="small" type="submit" busy={busy}>
               {m.common.save}
             </Button>
@@ -333,11 +342,12 @@ export function PersonDialog({
   // made from, so that it still cannot replace a newer one unseen.
   const keptAs = `person ${person?.id ?? `new at ${start.company ?? ""}`}`;
   const empty = { ...EMPTY, ...start };
-  const [{ base, draft }, setForm] = useKept<{ base: Person | null; draft: PersonDraft }>(
+  const [form, setForm] = useKept<{ base: Person | null; draft: PersonDraft }>(
     keptAs,
     { base: person, draft: person ? draftOf(person) : empty },
     (form) => !isSame(form.draft, form.base ? draftOf(form.base) : empty),
   );
+  const { base, draft } = form;
   const first = base ? draftOf(base) : empty;
   const [newer, setNewer] = useState<Person>();
   const [nameError, setNameError] = useState<string>();
@@ -381,7 +391,8 @@ export function PersonDialog({
         : await api.addPerson(draft);
       notify.say(m.people.saved(stored.name));
       if (!base) await onAdded?.(stored);
-      close();
+      forgetSaved(keptAs, form);
+      onClose();
       void peopleChanged();
     } catch (error) {
       const shown = base && isConflict(error) && (await showNewer(base.id));

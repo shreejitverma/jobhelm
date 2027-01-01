@@ -1283,16 +1283,44 @@ fn jobs_can_be_limited_to_locations() {
     let mut store = Store::in_memory().unwrap();
     let at = |id: &str, location: &str| Posting {
         location: location.into(),
+        workplace: None,
         ..posting(id, id)
     };
-    let postings = [at("a", "Leeds"), at("b", "York, \"Centre\""), at("c", "")];
+    let remote = Posting {
+        workplace: Some(Workplace::Remote),
+        ..at("d", "Leeds")
+    };
+    let postings = [
+        at("a", "Leeds"),
+        at("b", "York, \"Centre\""),
+        at("c", ""),
+        remote,
+    ];
     store
         .record_board(BOARD, &postings, true, days_ago(1))
         .unwrap();
     let mut locations = store.locations().unwrap();
-    locations.sort();
-    assert_eq!(locations, ["", "Leeds", "York, \"Centre\""]);
-    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    locations.sort_by_key(|(location, workplace)| (location.clone(), workplace.is_some()));
+    let found: Vec<_> = locations
+        .iter()
+        .map(|(location, workplace)| (location.as_str(), *workplace))
+        .collect();
+    let leeds_from_afar = ("Leeds", Some(Workplace::Remote));
+    assert_eq!(
+        found,
+        [
+            ("", None),
+            ("Leeds", None),
+            leeds_from_afar,
+            ("York, \"Centre\"", None)
+        ]
+    );
+    let list = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), None))
+            .collect()
+    };
     let places = |sure: &[&str], unclear: &[&str]| JobQuery {
         locations: Some(Locations {
             sure: list(sure),
@@ -1312,6 +1340,14 @@ fn jobs_can_be_limited_to_locations() {
         ["c", "b"]
     );
     assert_eq!(titles(&store, &within(&[])), [""; 0]);
+    let only_remote = JobQuery {
+        locations: Some(Locations {
+            sure: vec![("Leeds".into(), Some(Workplace::Remote))],
+            unclear: Vec::new(),
+        }),
+        ..JobQuery::default()
+    };
+    assert_eq!(titles(&store, &only_remote), ["d"]);
 }
 
 #[test]
@@ -1514,7 +1550,12 @@ fn a_referral_is_mentioned_once_after_a_week() {
     change(&mut store, id, &edited, days_ago(0)).unwrap();
     assert_eq!(waiting(&store), 0, "there is nothing left to ask for");
 
-    store.unlink_person(ana, id, days_ago(0)).unwrap();
+    let seen = store.people().unwrap()[0].updated_at;
+    assert!(matches!(
+        store.unlink_person(ana, id, days_ago(30), days_ago(0)),
+        Err(StoreError::Conflict(_))
+    ));
+    store.unlink_person(ana, id, seen, days_ago(0)).unwrap();
     assert_eq!(store.people().unwrap()[0].links, []);
     assert!(matches!(
         store.finish_follow_up(ana, id),
@@ -1759,6 +1800,35 @@ fn an_import_leaves_out_what_is_there_and_is_undone_at_once() {
         store.undo_import(last.id),
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[test]
+fn imported_applications_without_a_day_are_in_no_week() {
+    let mut store = Store::in_memory().unwrap();
+    let today = day(0);
+    let mut dated = draft("Dated", "Nurse", Stage::Applied);
+    dated.applied_on = Some(today);
+    let rows = items(&[
+        draft("Undated", "Nurse", Stage::Applied),
+        draft("Refused", "Nurse", Stage::Rejected),
+        draft("Later", "Nurse", Stage::Saved),
+        dated,
+    ]);
+    store.import("old.csv", &rows, days_ago(0)).unwrap();
+    let counts = |store: &Store| {
+        let overview = store.overview(today).unwrap();
+        let sent: u32 = overview.weeks.iter().map(|week| week.applied).sum();
+        (sent, overview.undated)
+    };
+    assert_eq!(counts(&store), (1, 2));
+
+    // One that is sent from here on counts.
+    let later = store.applications().unwrap();
+    let later = later.iter().find(|a| a.draft.company == "Later").unwrap();
+    let mut sent = later.draft.clone();
+    sent.stage = Stage::Applied;
+    change(&mut store, later.id, &sent, days_ago(0)).unwrap();
+    assert_eq!(counts(&store), (2, 2));
 }
 
 #[test]
@@ -2242,6 +2312,7 @@ fn jobs_without_a_stated_level_are_counted_and_come_after_the_others() {
     let mut store = Store::in_memory().unwrap();
     let at = |id: &str, location: &str, level: Option<Level>| Posting {
         location: location.into(),
+        workplace: None,
         level,
         ..posting(id, id)
     };
@@ -2258,8 +2329,8 @@ fn jobs_without_a_stated_level_are_counted_and_come_after_the_others() {
         levels: levels.to_vec(),
         unstated_level,
         locations: place.then(|| Locations {
-            sure: vec!["Leeds".into()],
-            unclear: vec![String::new()],
+            sure: vec![("Leeds".into(), None)],
+            unclear: vec![(String::new(), None)],
         }),
         ..JobQuery::default()
     };

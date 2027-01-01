@@ -31,4 +31,6 @@ With `dev:mock`, add one of these before the `#` in the address: `?mock=empty` (
 - After a conflict, show `src/app/conflict.tsx` and wait for the choice. Never take over the newer version's `updated_at` before the user has seen what changed.
 - "Nothing new" may only be said after a check that counts: see `mailCheck` and `boardsCheck` in `src/app/data.ts`. Data that failed to load is shown as failed, never as empty.
 - Dates use `DateField`. A half-filled date reads as empty, and only the field itself knows.
+- Messages are drawn inside the dialog in front (`useTopDialog` in `src/ui/dialog.tsx`), because the browser lets nobody reach what is behind it.
+- After a slow answer, use `forgetSaved` and `useShown`: the user may have typed something new, or left the page.
 - A busy button stays focusable, and a list keeps the focus when a row goes (`src/ui/rows.ts`), so that keyboard users keep their place.

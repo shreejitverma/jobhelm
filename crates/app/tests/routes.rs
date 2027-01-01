@@ -1655,6 +1655,96 @@ async fn jobs_are_found_by_place_and_unclear_ones_stay_visible() {
     assert_eq!(find("").await["place_unknown"], false);
 }
 
+/// Remotive and others say in a field of its own that the work is remote.
+#[tokio::test]
+async fn remote_jobs_are_found_by_the_workplace_too() {
+    let desk = Desk::new();
+    let at = |id: &str, location: &str, workplace: Option<Workplace>| Posting {
+        location: location.into(),
+        workplace,
+        ..posting(id, id)
+    };
+    let remote = Some(Workplace::Remote);
+    let postings = [
+        at("usa", "USA", remote),
+        at("europe", "Europe", remote),
+        at("berlin", "Berlin", remote),
+        at("office", "Berlin", None),
+        at("leeds", "Leeds", Some(Workplace::OnSite)),
+    ];
+    desk.app
+        .with_store(move |store| {
+            store.record_board("greenhouse:acme", &postings, true, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    for (place, found) in [
+        ("remote", vec!["berlin", "europe", "usa"]),
+        ("Remote, US", vec!["usa"]),
+        ("Remote, Germany", vec!["berlin", "europe"]),
+        ("Germany", vec!["berlin", "europe", "office"]),
+    ] {
+        let path = format!("/api/jobs?place={}", place.replace(' ', "+"));
+        let page = desk.get(&path).await.json();
+        let mut titles = names(&page["items"], "title");
+        titles.sort_unstable();
+        assert_eq!(titles, found, "{place}");
+        assert_eq!(page["unclear"], 0, "{place}");
+    }
+}
+
+/// What the user pasted is never dropped for a job that only has the same link.
+#[tokio::test]
+async fn a_pasted_text_is_kept_next_to_the_job_of_a_board() {
+    let desk = Desk::new();
+    let postings = [posting("1", "Nurse"), posting("2", "Cook")];
+    desk.board("greenhouse:acme", Ok(board_read(&postings, true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let mine = |text: &str| {
+        json!({
+            "url": "https://boards.example/acme/1", "title": "Nurse", "company": "Acme",
+            "text": text,
+        })
+    };
+    let same = desk
+        .post("/api/jobs", mine("Work as a Nurse."))
+        .await
+        .json();
+    assert_eq!(
+        (&same["is_new"], &same["job"]["added_by_user"]),
+        (&json!(false), &json!(false))
+    );
+
+    let added = desk.post("/api/jobs", mine("My own notes.")).await.json();
+    assert_eq!(added["is_new"], true);
+    let job = &added["job"];
+    assert_eq!(job["description"], "My own notes.");
+    let mut placed = mine("Work as a Nurse.");
+    placed["location"] = "York".into();
+    let placed = desk.post("/api/jobs", placed).await;
+    assert_eq!(
+        placed.status,
+        StatusCode::CONFLICT,
+        "another text and place"
+    );
+
+    // Removing it and pressing Undo brings the text back.
+    let path = format!(
+        "/api/jobs/{}?based_on={}",
+        job["id"],
+        job["described_at"].as_str().unwrap()
+    );
+    assert_eq!(desk.delete(&path).await.status, StatusCode::NO_CONTENT);
+    for text in ["My own notes.", "Work as a Nurse."] {
+        let mut undo = mine(text);
+        undo["must_be_new"] = true.into();
+        let back = desk.post("/api/jobs", undo).await.json();
+        assert_eq!(back["is_new"], true, "{text}");
+        assert_eq!(back["job"]["description"], text);
+    }
+}
+
 #[tokio::test]
 async fn an_old_description_is_fetched_again_and_kept_when_that_fails() {
     let desk = Desk::new();
@@ -1773,6 +1863,13 @@ async fn asking_for_a_referral_is_remembered_and_mentioned_once() {
     let done = desk.post(&format!("{path}/followed-up"), json!({})).await;
     assert_eq!(done.status, StatusCode::NO_CONTENT);
     assert_eq!(follow_ups().await, json!([]));
+    assert_eq!(
+        desk.delete(&path).await.status,
+        StatusCode::BAD_REQUEST,
+        "it needs the version the user saw"
+    );
+    let seen = desk.get("/api/people").await.json()[0]["updated_at"].clone();
+    let path = format!("{path}?based_on={}", seen.as_str().unwrap());
     assert_eq!(desk.delete(&path).await.status, StatusCode::NO_CONTENT);
     let missing = desk.put("/api/applications/99/people/1", json!({})).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -1974,6 +2071,54 @@ async fn jobhelms_own_export_can_be_imported() {
     ] {
         assert_eq!(after[field], before[field], "{field}");
     }
+}
+
+#[tokio::test]
+async fn an_export_is_known_after_a_column_was_added_and_moved() {
+    let desk = Desk::new();
+    desk.post("/api/applications", application("=Acme", "interview"))
+        .await;
+    let text = desk.get("/api/export").await.text();
+    let mut rows = csv::Reader::from_reader(text.as_bytes());
+    let mut changed = csv::Writer::from_writer(Vec::new());
+    let moved = |row: &csv::StringRecord, mine: &str| -> Vec<String> {
+        let mut cells: Vec<String> = row.iter().map(str::to_owned).collect();
+        cells.swap(0, 1);
+        cells.push(mine.to_owned());
+        cells
+    };
+    let names = rows.headers().unwrap().clone();
+    changed.write_record(moved(&names, "Mine")).unwrap();
+    for row in rows.records() {
+        changed
+            .write_record(moved(&row.unwrap(), "'=mine"))
+            .unwrap();
+    }
+    let text = String::from_utf8(changed.into_inner().unwrap()).unwrap();
+    let request = json!({ "file_name": "export.csv", "text": text });
+    let seen = desk.post("/api/import/preview", request).await.json();
+    assert_eq!(seen["rows"][0]["company"], "=Acme");
+    assert!(
+        seen["rows"][0]["notes"]
+            .as_str()
+            .unwrap()
+            .contains("'=mine")
+    );
+}
+
+#[tokio::test]
+async fn a_short_year_from_long_ago_is_questioned_and_kept() {
+    let desk = Desk::new();
+    let text = "Company,Role,Applied\nAcme,Nurse,26-03-04\nBeta,Cook,4 Mar 26\n";
+    let request = json!({ "file_name": "a.csv", "text": text });
+    let seen = desk.post("/api/import/preview", request).await.json();
+    let (old, new) = (&seen["rows"][0], &seen["rows"][1]);
+    assert!(old["remarks"][0].as_str().unwrap().contains("2004-03-26"));
+    assert!(old["notes"].as_str().unwrap().contains("26-03-04"));
+    assert_eq!(
+        (&new["applied_on"], &new["remarks"]),
+        (&json!("2026-03-04"), &json!([]))
+    );
 }
 
 // Backups

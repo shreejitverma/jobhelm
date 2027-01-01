@@ -366,6 +366,12 @@ mod windows {
         )
     }
 
+    /// Why PowerShell failed, in its own words.
+    fn reason(said: &[u8]) -> io::Error {
+        let said = String::from_utf8_lossy(said);
+        io::Error::other(said.lines().next().unwrap_or("no reason given").to_owned())
+    }
+
     /// Refuses a shortcut of that name that something else made.
     fn check_ours(link: &Path) -> Result<(), Problem> {
         if !link.exists() {
@@ -376,6 +382,9 @@ mod windows {
             .env("JOBHELM_LINK", link)
             .output()
             .map_err(|error| failed(&error))?;
+        if !read.status.success() {
+            return Err(failed(&reason(&read.stderr)));
+        }
         if String::from_utf8_lossy(&read.stdout).trim() == ABOUT {
             Ok(())
         } else {
@@ -402,10 +411,7 @@ mod windows {
             if done.status.success() && link.exists() {
                 return Ok(());
             }
-            let said = String::from_utf8_lossy(&done.stderr);
-            Err(io::Error::other(
-                said.lines().next().unwrap_or("no reason given").to_owned(),
-            ))
+            Err(reason(&done.stderr))
         };
         make().map_err(|error| failed(&error))
     }

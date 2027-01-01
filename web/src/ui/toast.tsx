@@ -8,8 +8,10 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "./button.tsx";
+import { useTopDialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 
 type Action = { label: string; run: () => void };
@@ -50,19 +52,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const dialog = useTopDialog();
+  const area = (
+    // Always in the page, so screen readers hear each message as it arrives.
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col items-center gap-2 nav:bottom-6"
+    >
+      {toasts.map((toast) => (
+        <ToastCard key={toast.id} toast={toast} onDone={() => remove(toast.id)} />
+      ))}
+    </div>
+  );
   return (
     <Context value={notify}>
       {children}
-      {/* Always in the page, so screen readers hear each message as it arrives. */}
-      <div
-        role="status"
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col items-center gap-2 nav:bottom-6"
-      >
-        {toasts.map((toast) => (
-          <ToastCard key={toast.id} toast={toast} onDone={() => remove(toast.id)} />
-        ))}
-      </div>
+      {dialog ? createPortal(area, dialog) : area}
     </Context>
   );
 }

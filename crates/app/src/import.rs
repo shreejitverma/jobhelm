@@ -509,12 +509,7 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
     if has_names && !rows.is_empty() {
         rows.remove(0);
     }
-    let is_own_export = has_names && first == HEADER;
-    if is_own_export {
-        for cell in rows.iter_mut().flat_map(|(_, cells)| cells) {
-            *cell = as_written(cell);
-        }
-    }
+    let is_own_export = has_names && read_own_export(&first, &mut rows);
     if rows.is_empty() {
         return Err(Problem::invalid(
             "This file has no applications in it. It needs one row for each application, and a \
@@ -538,6 +533,24 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
         names_needed,
         is_own_export,
     })
+}
+
+/// Takes the marks that protect a spreadsheet out of JobHelm's own export, and says
+/// whether it is one. Columns may have been moved or added since.
+fn read_own_export(names: &[String], rows: &mut [Row]) -> bool {
+    let is_own = HEADER
+        .iter()
+        .all(|own| names.iter().any(|name| name == own));
+    if is_own {
+        for (_, cells) in rows {
+            for (cell, name) in cells.iter_mut().zip(names) {
+                if HEADER.contains(&name.as_str()) {
+                    *cell = as_written(cell);
+                }
+            }
+        }
+    }
+    is_own
 }
 
 /// Counts lines as an editor shows them. The reader of the file passes over empty
@@ -891,58 +904,9 @@ fn stage_words(
     words
 }
 
-/// What people write for a stage. The first that fits is taken.
-const STAGE_SIGNS: &[(Stage, &[&str])] = &[
-    (
-        Stage::Withdrawn,
-        &[
-            "withdr",
-            "offer declined",
-            "declined offer",
-            "turned down offer",
-            "i declined",
-            "not interested",
-        ],
-    ),
-    (
-        Stage::Rejected,
-        &[
-            "reject",
-            "unsuccessful",
-            "not selected",
-            "not moving forward",
-            "turned down",
-            "no longer considered",
-        ],
-    ),
-    (Stage::Accepted, &["accepted", "hired", "signed"]),
-    (Stage::Offer, &["offer"]),
-    (
-        Stage::Interview,
-        &[
-            "interview",
-            "phone screen",
-            "screening",
-            "recruiter screen",
-            "onsite",
-            "on site",
-            "final round",
-            "second round",
-            "first round",
-        ],
-    ),
-    (
-        Stage::Assessment,
-        &[
-            "assessment",
-            "test",
-            "take home",
-            "coding challenge",
-            "challenge",
-            "assignment",
-            "task",
-        ],
-    ),
+/// What people write for a stage and nothing else. Anything longer can turn it into its
+/// opposite, as "awaiting offer" and "hired someone else" do, so the user is asked.
+const STAGE_PHRASES: &[(Stage, &[&str])] = &[
     (
         Stage::Saved,
         &[
@@ -952,12 +916,14 @@ const STAGE_SIGNS: &[(Stage, &[&str])] = &[
             "bookmarked",
             "interested",
             "to apply",
+            "want to apply",
             "not applied",
             "not yet applied",
-            "planning",
+            "not applied yet",
+            "planning to apply",
             "draft",
-            "want to apply",
             "shortlist",
+            "shortlisted",
         ],
     ),
     (
@@ -966,50 +932,138 @@ const STAGE_SIGNS: &[(Stage, &[&str])] = &[
             "applied",
             "submitted",
             "sent",
-            "awaiting",
+            "application submitted",
+            "application sent",
+            "application received",
+            "application complete",
+            "applied online",
+            "i applied",
+            "awaiting response",
+            "awaiting reply",
             "waiting",
             "pending",
             "in review",
             "under review",
             "no response",
             "no reply",
-            "received",
-            "application complete",
+            "no response yet",
+            "no reply yet",
+        ],
+    ),
+    (
+        Stage::Assessment,
+        &[
+            "assessment",
+            "online assessment",
+            "test",
+            "online test",
+            "skills test",
+            "technical test",
+            "take home",
+            "take home test",
+            "coding challenge",
+            "coding test",
+        ],
+    ),
+    (
+        Stage::Interview,
+        &[
+            "interview",
+            "interviews",
+            "interviewing",
+            "interviewed",
+            "interview scheduled",
+            "phone interview",
+            "video interview",
+            "first interview",
+            "second interview",
+            "final interview",
+            "technical interview",
+            "panel interview",
+            "phone screen",
+            "recruiter screen",
+            "screening",
+            "screening call",
+            "onsite",
+            "on site",
+            "first round",
+            "second round",
+            "final round",
+        ],
+    ),
+    (
+        Stage::Offer,
+        &[
+            "offer",
+            "offered",
+            "offer received",
+            "received offer",
+            "got offer",
+            "got an offer",
+            "job offer",
+        ],
+    ),
+    (
+        Stage::Accepted,
+        &[
+            "accepted",
+            "offer accepted",
+            "accepted offer",
+            "i accepted",
+            "hired",
+            "signed",
+        ],
+    ),
+    (
+        Stage::Rejected,
+        &[
+            "rejected",
+            "rejection",
+            "unsuccessful",
+            "not selected",
+            "not moving forward",
+            "rejected by employer",
+            "rejected after interview",
+            "rejected after phone screen",
+            "not selected after interview",
+        ],
+    ),
+    (
+        Stage::Withdrawn,
+        &[
+            "withdrawn",
+            "withdrew",
+            "i withdrew",
+            "i declined",
+            "offer declined",
+            "declined offer",
+            "i declined the offer",
+            "turned down offer",
+            "not interested",
         ],
     ),
 ];
 
-/// What a word for a stage means. Words that could mean two things, such as
-/// "declined" or "closed", are left for the user.
-fn guess_stage(word: &str) -> Option<Stage> {
-    if word.is_empty() {
-        return None;
-    }
-    let padded = format!(" {word}");
-    let negated = is_negated(word);
-    let mut fitting = STAGE_SIGNS.iter().filter(|(_, signs)| {
-        signs.iter().any(|sign| {
-            // "No offer" is not an offer. "No reply" is a sign of its own.
-            padded.contains(&format!(" {sign}")) && (!negated || is_negated(sign))
-        })
-    });
-    let stage = fitting.next().map(|(stage, _)| *stage)?;
-    let says = |sign: &str| padded.contains(&format!(" {sign}"));
-    let unsure = match stage {
-        // "Offer withdrawn" can be the employer's doing or the person's.
-        Stage::Withdrawn => says("offer") && says("withdr"),
-        // "Accepted for interview" is no job yet.
-        Stage::Accepted => {
-            !says("offer")
-                && ["interview", "assessment", "test", "next", "screen"]
-                    .iter()
-                    .any(|step| says(step))
-        }
-        Stage::Rejected => false,
-        // "Failed interview" is the end for some, and one of several for others.
-        _ => says("fail"),
+/// What a cell for a stage means, when all of it is a phrase that leaves no doubt. A
+/// date may follow.
+fn guess_stage(words: &str) -> Option<Stage> {
+    let is_date = |word: &str| {
+        let number = word.trim_end_matches(|c: char| c.is_ascii_lowercase());
+        let ending = &word[number.len()..];
+        let is_number = !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && matches!(ending, "" | "st" | "nd" | "rd" | "th");
+        is_number || word == "on" || (word.len() > 2 && month_of(word).is_some())
     };
-    (!unsure).then_some(stage)
+    let phrases = STAGE_PHRASES
+        .iter()
+        .flat_map(|(stage, phrases)| phrases.iter().map(move |phrase| (*stage, *phrase)));
+    phrases
+        .filter_map(|(stage, phrase)| Some((stage, words.strip_prefix(phrase)?)))
+        .find(|(_, rest)| {
+            rest.is_empty() || rest.starts_with(' ') && rest.split_whitespace().all(is_date)
+        })
+        .map(|(stage, _)| stage)
 }
 
 /// How a job was found, when the words leave no doubt. Comparing ways of finding
@@ -1222,7 +1276,12 @@ impl Reading<'_> {
                 } else {
                     entry.draft.next_action_on = date;
                 }
+                let long_ago = self.today.saturating_sub(10.years());
                 let remark = match found {
+                    Some(found) if found.is_short && found.date < long_ago => format!(
+                        "\"{cell}\" was read as {}. Is that right? It goes into the notes, too.",
+                        found.date
+                    ),
                     Some(found) if found.is_all => return,
                     Some(_) => format!(
                         "\"{cell}\" says more than a date. All of it goes into the notes, too."
@@ -1341,6 +1400,8 @@ struct FoundDate {
     date: Date,
     /// The date says everything that the cell does.
     is_all: bool,
+    /// The year has two numbers, which can also be a day: 26-03-04.
+    is_short: bool,
 }
 
 /// A date such as 03/04/2026 or 3.4.26, its first two numbers, and its length.
@@ -1363,7 +1424,18 @@ fn whole(cell: &str, found: &Captures<'_>) -> Option<usize> {
         .strip_prefix(['T', 't'])
         .is_some_and(|time| time.starts_with(|c: char| c.is_ascii_digit()));
     let joined = rest.starts_with(char::is_alphanumeric) && !time_follows;
-    (!goes_on && !joined).then_some(end)
+    // The "10" of "4 Mar 10 am" is no year either.
+    let next = rest
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let is_hour = found.name("year").is_some_and(|year| year.len() == 2)
+        && matches!(
+            next.as_str(),
+            "am" | "a.m." | "pm" | "p.m." | "h" | "hrs" | "uhr" | "o'clock"
+        );
+    (!goes_on && !joined && !is_hour).then_some(end)
 }
 
 /// The date with the year that was found. A year of two numbers is the last one
@@ -1389,7 +1461,11 @@ fn parse_date(cell: &str, order: Option<DateOrder>, latest: Date) -> Option<Foun
         let date = (30_000..80_000)
             .contains(&days)
             .then(|| start.checked_add(days.days()).ok());
-        return date.flatten().map(|date| FoundDate { date, is_all: true });
+        return date.flatten().map(|date| FoundDate {
+            date,
+            is_all: true,
+            is_short: false,
+        });
     }
     let forms = FORMS.as_ref()?;
     let weekday = forms.weekday.captures(cell);
@@ -1407,6 +1483,7 @@ fn parse_date(cell: &str, order: Option<DateOrder>, latest: Date) -> Option<Foun
     Some(FoundDate {
         date,
         is_all: fits && (rest.is_empty() || forms.time.is_match(rest)),
+        is_short: !text[..end].contains(&date.year().to_string()),
     })
 }
 
@@ -1563,6 +1640,9 @@ mod tests {
             "12",
             "Mar 4 10:30",
             "4 Mar 10:30",
+            "4 Mar 10 am",
+            "Mar 4, 10 a.m.",
+            "4 Mar 10 pm",
             "4 Mar 20261",
             "4 Marching 2026",
             "before 4 March 2026",
@@ -1620,10 +1700,21 @@ mod tests {
             ("offer withdrawn", None),
             ("i withdrew", Some(Stage::Withdrawn)),
             ("accepted for interview", None),
-            ("accepted offer after interview", Some(Stage::Accepted)),
+            ("accepted offer after interview", None),
             ("failed interview", None),
             ("failed the online test", None),
-            ("rejected, failed interview", Some(Stage::Rejected)),
+            ("rejected, failed interview", None),
+            ("Applied 3/4/2026", Some(Stage::Applied)),
+            ("Interview - 12 May", Some(Stage::Interview)),
+            ("Rejected on 4th March 2026", Some(Stage::Rejected)),
+            ("Awaiting offer", None),
+            ("Hired someone else", None),
+            ("They hired internally", None),
+            ("Accepted another offer", None),
+            ("To be submitted", None),
+            ("Declined interview", None),
+            ("Offer rejected", None),
+            ("Offer 50k", None),
         ] {
             assert_eq!(guess_stage(&fold(word)), stage, "{word}");
         }

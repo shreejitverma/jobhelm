@@ -205,22 +205,27 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     personId: number,
     what: string,
     body: unknown,
+    seen: string | null,
   ): Response => {
     application(applicationId);
     const person = personOf(personId);
     const others = person.links.filter((each) => each.application_id !== applicationId);
     const link = person.links.find((each) => each.application_id === applicationId);
     if (method === "DELETE") {
+      if (person.updated_at !== seen) throw new Refusal(CHANGED, 409);
       person.links = others;
       return done();
     }
     if (method === "POST") {
       state.reminded.add(`${applicationId}-${personId}`);
+      if (link) link.reminder_on = null;
       return done();
     }
     const asked_on = what === "asked" ? (body as Asked).asked_on : (link?.asked_on ?? null);
     const isOpen = ["saved", "applied"].includes(application(applicationId).stage);
-    const reminds = asked_on !== null && isOpen && daysFromToday(asked_on) >= -21;
+    if (link?.asked_on !== asked_on) state.reminded.delete(`${applicationId}-${personId}`);
+    const isDone = state.reminded.has(`${applicationId}-${personId}`);
+    const reminds = asked_on !== null && isOpen && !isDone && daysFromToday(asked_on) >= -21;
     const reminder_on = reminds ? addDays(asked_on, 7) : null;
     person.links = [...others, { application_id: applicationId, asked_on, reminder_on }];
     return reply(person);
@@ -534,7 +539,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       case "PUT /applications/*/people":
       case "DELETE /applications/*/people":
       case "POST /applications/*/people":
-        return relate(method, id, Number(third), fourth, body);
+        return relate(method, id, Number(third), fourth, body, query.get("based_on"));
 
       case "GET /people": {
         const company = query.get("company")?.toLowerCase();
@@ -1018,6 +1023,7 @@ function overviewOf(state: State): Overview {
         applied: applications.filter((each) => inWeek(each.applied_on)).length,
       };
     }),
+    undated: 0,
     follow_ups: state.people.flatMap((person) =>
       person.links.flatMap(({ application_id, asked_on }) => {
         const about = applications.find((each) => each.id === application_id);

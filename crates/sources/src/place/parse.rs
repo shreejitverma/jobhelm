@@ -1,23 +1,21 @@
 //! Reads a location as it was written.
 
-use std::collections::HashSet;
-
 use super::gazetteer::{self, City, Region};
-use super::{CountryCode, Place, Spot, tables};
+use super::{CountryCode, Place, Reach, Spot, tables};
 use crate::fold::fold;
 use crate::text;
 
-/// A city this many times larger than its namesakes is the one meant.
+/// Cities with at least this many people, in thousands, each count as a meaning of
+/// their name. Smaller ones count only when there is no such city.
+const TOWN: u32 = 15;
+/// A city this many times larger than its namesakes is the one that someone who
+/// types its name has in mind.
 const DOMINANT: u32 = 8;
 /// "Northern Virginia" is a part of Virginia, but "South Tyrol" is not a part of
 /// Tyrol. Only regions of countries with more people than this, in thousands, are
 /// found by the name that is left after a word such as "northern".
 const LARGE_COUNTRY: u32 = 30_000;
-/// A large city hides regions of its name in countries with fewer people than
-/// this, in thousands.
-const SMALL_COUNTRY: u32 = 10_000;
-/// A region hides cities elsewhere that share its name below this size, in
-/// thousands. A larger city stays when the next part means another country.
+/// A city this large, in thousands, is meant too when a region abroad follows it.
 const KNOWN_CITY: u32 = 200;
 /// A city this large, in thousands, is meant even when the next part disagrees.
 const LARGE_CITY: u32 = 500;
@@ -109,90 +107,92 @@ struct Named {
 
 /// Reads a location in the words of the employer.
 ///
-/// Several places, as in "Chicago, London" or "Berlin; Munich", give several
-/// spots. A name with more than one likely meaning, such as "Cambridge", gives
-/// each of them with `certain: false`. Words that are not places are ignored.
+/// Several places, as in "Chicago, London" or "Berlin; Munich", are each kept.
+/// A name that several places share, such as "Cambridge", keeps all of them.
+/// Words that are not places are ignored.
 #[must_use]
 pub fn place_of(location: &str) -> Place {
     // Some jobs list dozens of cities.
     let location = text::start(location, 2_000);
-    let mut place = Place {
-        remote: is_remote(location),
-        ..Place::default()
-    };
+    let remote = says_remote(location);
     let divided = location.replace(" or ", ";").replace(" oder ", ";");
     let groups = divided.split([';', '/', '|', '\n', '\u{2022}', '\u{b7}', '+']);
-    let mut named: Vec<Vec<Reading>> = groups
-        .flat_map(|group| read_group(group, place.remote, &mut place.countries))
-        .collect();
-    settle(&mut named);
-    let mut seen = HashSet::new();
-    for readings in named {
-        // Two towns of one name in one state are one answer.
-        let meanings: HashSet<Spot> = readings.iter().map(|one| spot(*one, true)).collect();
-        for reading in readings {
-            if seen.insert(spot(reading, true)) {
-                place.spots.push(spot(reading, meanings.len() == 1));
-            }
+    let mut named: Vec<Vec<Spot>> = Vec::new();
+    for spots in groups.flat_map(|group| read_group(group, remote)) {
+        if !named.contains(&spots) {
+            named.push(spots);
         }
     }
-    place
-        .countries
-        .extend(place.spots.iter().map(|spot| spot.country));
-    let mut listed = HashSet::new();
-    place.countries.retain(|code| listed.insert(*code));
-    place
+    Place { named, remote }
 }
 
-fn is_remote(location: &str) -> bool {
-    let words = format!(" {} ", fold(location));
-    tables::REMOTE
-        .iter()
-        .any(|remote| words.contains(&format!(" {remote} ")))
-        && !words.contains(" not remote ")
+/// True when a text says that the work is remote, and not that it is "not remote".
+pub(crate) fn says_remote(text: &str) -> bool {
+    let words = format!(" {} ", fold(text));
+    tables::REMOTE.iter().any(|remote| {
+        words.match_indices(&format!(" {remote} ")).any(|(at, _)| {
+            let before = words[..at].trim_end_matches(" fully");
+            !matches!(before.rsplit(' ').next(), Some("no" | "not" | "non"))
+        })
+    })
 }
 
-fn spot(reading: Reading, certain: bool) -> Spot {
-    let (city, area, region) = match reading {
-        Reading::City(city) => (
-            Some(city.name),
-            city.area,
-            gazetteer::region(city.country, city.region),
-        ),
-        Reading::Region(region) => (None, None, Some(region)),
-        Reading::Part(region, name) => (None, Some(name), Some(region)),
-        Reading::Country(_) => (None, None, None),
-    };
-    Spot {
-        city,
-        area,
-        region: region.map(|region| region.name),
-        country: reading.country(),
-        certain,
+/// What a place can be, without repeating a town whose name is twice in one region.
+fn spots(readings: Vec<Reading>) -> Vec<Spot> {
+    let largest = largest(&readings);
+    let mut spots: Vec<Spot> = Vec::new();
+    for reading in readings {
+        let (city, region) = match reading {
+            Reading::City(city) => (Some(city), gazetteer::region(city.country, city.region)),
+            Reading::Region(region) | Reading::Part(region, _) => (None, Some(region)),
+            Reading::Country(_) => (None, None),
+        };
+        let spot = Spot {
+            country: reading.country(),
+            region: region.map(|region| region.name),
+            area: match reading {
+                Reading::Part(_, name) => Some(name),
+                _ => city.and_then(|city| city.area),
+            },
+            city: city.map(|city| city.name),
+            district: city.and_then(|city| city.district),
+            reach: city.map_or(Reach::City, |city| city.reach),
+            likely: city.is_none_or(|city| city.thousands.saturating_mul(DOMINANT) >= largest),
+        };
+        if !spots.iter().any(|other| other.is_same(&spot)) {
+            spots.push(spot);
+        }
     }
+    spots
 }
 
 /// Reads one group of parts that may refer to each other, as "Vienna, VA, USA"
-/// do. Each item returned is one place with all its likely meanings.
-fn read_group(group: &str, remote: bool, areas: &mut Vec<CountryCode>) -> Vec<Vec<Reading>> {
+/// do. Each item returned is one place with all its meanings.
+fn read_group(group: &str, remote: bool) -> Vec<Vec<Spot>> {
     let parts = parts(group);
     let american = |reading: &Reading| matches!(reading.country().as_str(), "US" | "CA");
     let is_abroad = parts
         .iter()
         .any(|part| matches!(part, Part::Named(named) if !named.readings.iter().any(american)));
+    let mut found: Vec<Vec<Spot>> = Vec::new();
     let mut named: Vec<Named> = Vec::new();
     for part in parts {
         match part {
             Part::TimeZone(_) if remote && !is_abroad => {}
             Part::Unknown => {}
-            Part::Area(area) => areas.extend(members(area)),
+            // Work in an area can be in each of its countries.
+            Part::Area(area) => found.extend(
+                members(area)
+                    .into_iter()
+                    .map(|code| spots(vec![Reading::Country(code)])),
+            ),
             Part::Named(part) | Part::TimeZone(part) => named.push(part),
         }
     }
     // A country at the end, as in "Cork, CO, Ireland", settles what is before it.
     if let Some(last) = named.last()
         && !last.is_code
-        && let [country @ Reading::Country(_)] = likely(last.readings.clone())[..]
+        && let Some(country) = country_in(&last.readings)
     {
         named = named
             .into_iter()
@@ -214,16 +214,21 @@ fn read_group(group: &str, remote: bool, areas: &mut Vec<CountryCode>) -> Vec<Ve
             Some((Joined::Apart, _)) | None => places.push(part),
         }
     }
-    places
-        .into_iter()
-        .map(|place| {
-            if place.is_settled {
-                place.readings
-            } else {
-                likely(place.readings)
-            }
-        })
-        .collect()
+    let meant = |place: Named| spots(meanings(&place.readings, place.is_settled));
+    found.extend(places.into_iter().map(meant));
+    found
+}
+
+/// The country that a name means, unless a region elsewhere has it too, as "Georgia" does.
+fn country_in(readings: &[Reading]) -> Option<Reading> {
+    let country = readings
+        .iter()
+        .copied()
+        .find(|reading| matches!(reading, Reading::Country(_)))?;
+    readings
+        .iter()
+        .all(|reading| reading.city().is_some() || reading.country() == country.country())
+        .then_some(country)
 }
 
 /// The readings inside a country that the location names. A part with none is
@@ -241,44 +246,19 @@ fn within(part: Named, country: Reading) -> Option<Named> {
             ..part
         });
     }
-    let other = likely(part.readings.clone())
-        .iter()
-        .any(|reading| match reading {
-            Reading::Country(_) => true,
-            Reading::City(city) => city.thousands >= LARGE_CITY,
-            Reading::Region(_) | Reading::Part(..) => false,
-        });
+    let other = part.readings.iter().any(|reading| match reading {
+        Reading::Country(_) => true,
+        Reading::City(city) => city.own_name && city.thousands >= LARGE_CITY,
+        Reading::Region(_) | Reading::Part(..) => false,
+    });
     (other && !part.is_code).then_some(part)
-}
-
-/// Lets the clear places settle a code that is both a region's and a country's:
-/// in "Georgetown, IN; Indianapolis, IN" the first `IN` is Indiana too.
-fn settle(named: &mut [Vec<Reading>]) {
-    let clear: HashSet<CountryCode> = named
-        .iter()
-        .filter(|readings| readings.len() == 1)
-        .flatten()
-        .map(|reading| reading.country())
-        .collect();
-    for readings in named.iter_mut().filter(|readings| readings.len() > 1) {
-        if readings.iter().all(|reading| reading.city().is_none()) {
-            let fitting: Vec<Reading> = readings
-                .iter()
-                .copied()
-                .filter(|reading| clear.contains(&reading.country()))
-                .collect();
-            if !fitting.is_empty() {
-                *readings = fitting;
-            }
-        }
-    }
 }
 
 /// How a part relates to the one before it.
 enum Joined {
     /// Both describe one place, which these readings fit.
     Same(Vec<Reading>),
-    /// Like `Same`, and each of these readings is likely.
+    /// Like `Same`, and each of these readings stays, however small the town is.
     Settled(Vec<Reading>),
     /// The second part is a local code that means something else elsewhere.
     Ignored,
@@ -287,92 +267,99 @@ enum Joined {
 }
 
 fn join(before: &Named, after: &Named) -> Joined {
-    let inside = |larger: &[Reading]| -> Vec<Reading> {
-        let fits = |one: &Reading| larger.iter().find_map(|larger| one.inside(*larger));
-        before.readings.iter().filter_map(fits).collect()
+    let fits = |one: &Reading| {
+        let mut larger = after.readings.iter();
+        larger.find_map(|larger| one.inside(*larger))
     };
-    let fitting = inside(&after.readings);
+    let fitting: Vec<Reading> = before.readings.iter().filter_map(fits).collect();
     if !fitting.is_empty() {
+        // "New York, NY" is the city, and not the state.
+        let has_city = |region: &Reading| {
+            let mut cities = fitting.iter().filter(|one| one.city().is_some());
+            region.region().is_some() && cities.any(|city| city.is_in(*region))
+        };
+        let fitting = fitting
+            .iter()
+            .copied()
+            .filter(|one| !has_city(one))
+            .collect();
         return if after.is_code {
-            Joined::Settled(in_each_country(&after.readings, inside))
+            Joined::Settled(fitting)
         } else {
             Joined::Same(fitting)
         };
     }
-    // A county is never as well known as a large city.
-    let town = before
-        .readings
-        .iter()
-        .filter_map(|reading| match reading {
-            Reading::City(city) => Some((city.thousands, city.country)),
-            Reading::Part(region, _) => Some((0, region.country)),
-            Reading::Region(_) | Reading::Country(_) => None,
-        })
-        .max_by_key(|(thousands, _)| *thousands);
-    let Some((thousands, country)) = town else {
+    let is_town = |reading: &Reading| matches!(reading, Reading::City(_) | Reading::Part(..));
+    let is_country = |reading: &Reading| matches!(reading, Reading::Country(_));
+    if !before.readings.iter().any(is_town) {
         // "US, California" and "Germany - Berlin" go from large to small.
         let fits = |b: &Reading| before.readings.iter().any(|a| b.is_in(*a));
         let inside: Vec<Reading> = after.readings.iter().copied().filter(fits).collect();
         return if inside.is_empty() {
             Joined::Apart
+        } else if after.is_code && after.readings.iter().any(is_country) {
+            // "US, CA" can be two countries.
+            Joined::Settled(after.readings.clone())
         } else {
             Joined::Same(inside)
         };
-    };
-    let is_region = |reading: &Reading| matches!(reading, Reading::Region(_));
-    // "New York, Buffalo" and "London, Germany" are two places each.
-    if !after.is_code && !likely(after.readings.clone()).iter().all(is_region) {
-        return Joined::Apart;
     }
-    let abroad = after
+    let regions: Vec<Reading> = after
         .readings
         .iter()
-        .all(|reading| reading.country() != country);
-    // There are Georgetowns in several states, so "Georgetown, IN" is one more.
-    let is_common = before.readings.iter().any(|one| {
-        let same = |reading: &Reading| reading.country() == one.country();
-        after.readings.iter().any(same)
-    });
-    let enough = if is_common { LARGE_CITY } else { KNOWN_CITY };
-    if thousands < enough || before.is_side {
-        // "Halifax, NC" and "East Berlin, Pennsylvania" are towns too small for the table.
-        Joined::Same(after.readings.clone())
-    } else if !abroad {
-        // "San Francisco, NY" is a list.
-        Joined::Apart
-    } else if thousands < LARGE_CITY || after.readings.iter().any(is_region) {
-        // "Manchester, PA" is a small town, and "Milano, MI" is a large city.
-        let either = likely(before.readings.clone());
-        Joined::Settled(either.into_iter().chain(after.readings.clone()).collect())
+        .copied()
+        .filter(|reading| reading.region().is_some())
+        .collect();
+    // "New York, Buffalo" and "London, Germany" are two places each.
+    let names_a_region = !regions.is_empty()
+        && !after.readings.iter().any(is_country)
+        && largest(&after.readings) < KNOWN_CITY;
+    if !after.is_code && !names_a_region {
+        return Joined::Apart;
+    }
+    let larger: Vec<Reading> = if after.is_code {
+        let places = after.readings.iter().copied();
+        places.filter(|reading| reading.city().is_none()).collect()
     } else {
+        regions.clone()
+    };
+    let in_these =
+        |places: &[Reading], city: City| places.iter().any(|place| place.country() == city.country);
+    let has_own = before
+        .readings
+        .iter()
+        .any(|reading| reading.city().is_some_and(|city| city.own_name));
+    let (here, abroad): (Vec<City>, Vec<City>) = before
+        .readings
+        .iter()
+        .filter_map(|reading| reading.city())
+        .filter(|city| city.own_name || !has_own)
+        .partition(|city| in_these(&larger, *city));
+    let size = |cities: &[City]| cities.iter().map(|city| city.thousands).max().unwrap_or(0);
+    if size(&here) >= LARGE_CITY && size(&here) > size(&abroad) {
+        // "San Francisco, NY" is a list.
+        return Joined::Apart;
+    }
+    if after.is_code && regions.is_empty() && size(&abroad) >= LARGE_CITY {
         // "Mumbai, MH" has a code of its own country.
-        Joined::Ignored
+        return Joined::Ignored;
     }
-}
-
-/// What a part means in each place that the code after it can stand for, as in
-/// "Ontario, CA". States come before countries, so "Concord, CA" is in California
-/// and not the village in Canada.
-fn in_each_country(code: &[Reading], inside: impl Fn(&[Reading]) -> Vec<Reading>) -> Vec<Reading> {
-    let mut found: Vec<Reading> = Vec::new();
-    for larger in code {
-        let inside = inside(std::slice::from_ref(larger));
-        let hidden = !inside.is_empty()
-            && inside.iter().all(|reading| {
-                let thousands = reading.city().map(|city| city.thousands);
-                thousands
-                    .is_some_and(|thousands| thousands.saturating_mul(DOMINANT) < largest(&found))
-            });
-        if !inside.is_empty() && !hidden {
-            found.extend(likely(inside));
-        }
+    // There are Georgetowns in several states, so "Georgetown, IN" is one more.
+    let is_common = here.iter().any(|city| in_these(&regions, *city));
+    let least = if is_common {
+        LARGE_CITY
+    } else if after.is_code {
+        TOWN
+    } else {
+        KNOWN_CITY
+    };
+    if before.is_side || size(&abroad) < least {
+        // "Smallville, TX" and "East Berlin, Pennsylvania" are too small for the table.
+        return Joined::Settled(larger);
     }
-    // "Salem, IL" is not Jerusalem, which was once called that.
-    let is_own = |reading: &Reading| reading.city().is_none_or(|city| city.own_name);
-    if code.len() > 1 && found.iter().any(is_own) {
-        found.retain(is_own);
-    }
-    found
+    // "Bern, BE" has a code of its own country, and "Manchester, PA" is a small town.
+    let known = abroad.into_iter().filter(|city| city.thousands >= TOWN);
+    Joined::Settled(known.map(Reading::City).chain(larger).collect())
 }
 
 fn largest(readings: &[Reading]) -> u32 {
@@ -380,75 +367,57 @@ fn largest(readings: &[Reading]) -> u32 {
     cities.map(|city| city.thousands).max().unwrap_or(0)
 }
 
-/// Drops the meanings that hardly anyone would intend.
-fn likely(readings: Vec<Reading>) -> Vec<Reading> {
-    let cities = || readings.iter().filter_map(|reading| reading.city());
-    let regions = || readings.iter().filter_map(|reading| reading.region());
-    let people =
-        |code: CountryCode| gazetteer::country(code).map_or(0, |country| country.thousands);
-    let largest_own = cities()
-        .filter(|city| city.own_name)
+/// Everything that a name can mean. Only what hardly anyone would think of is left
+/// out: small towns next to larger ones, and old or foreign names of cities when
+/// something else has that name today. When the text has settled where the place is,
+/// small towns stay.
+fn meanings(readings: &[Reading], is_settled: bool) -> Vec<Reading> {
+    let own = |reading: &Reading| reading.city().filter(|city| city.own_name);
+    let largest_own = readings
+        .iter()
+        .filter_map(own)
         .map(|city| city.thousands)
         .max()
         .unwrap_or(0);
-    let most_people = regions()
-        .map(|region| people(region.country))
-        .max()
-        .unwrap_or(0);
-    let is_country = |code: CountryCode| readings.contains(&Reading::Country(code));
     let any_country = readings
         .iter()
         .any(|reading| matches!(reading, Reading::Country(_)));
-    let any_part = readings
-        .iter()
-        .any(|reading| matches!(reading, Reading::Part(..)));
-
-    // An old or foreign name counts only when nothing else has that name.
-    let is_named = |city: City| {
-        city.own_name
-            || (!any_part
-                && (most_people == 0 || city.thousands >= LARGE_CITY)
-                && largest_own.saturating_mul(DOMINANT) <= city.thousands)
-    };
-    let largest = cities()
-        .filter(|city| is_named(*city))
-        .map(|city| city.thousands)
-        .max()
-        .unwrap_or(0);
-
+    let only_cities = readings.iter().all(|reading| reading.city().is_some());
     let keep = |reading: &Reading| match *reading {
         Reading::Country(_) | Reading::Part(..) => true,
-        // "Florida" is the state, not a town of that name in Uruguay, and
-        // "New York" is the city, which keeps its state as its region.
-        Reading::Region(region) => {
-            let is_city = cities().any(|city| {
-                city.country == region.country
-                    && (city.thousands >= KNOWN_CITY || Reading::City(city).is_in(*reading))
-                    && (city.own_name || city.thousands >= LARGE_CITY)
-            });
-            // Nor is "Manchester" the one in Jamaica.
-            let hidden = largest_own >= LARGE_CITY && people(region.country) < SMALL_COUNTRY;
-            !is_city
-                && !hidden
-                && !is_country(region.country)
-                && people(region.country).saturating_mul(DOMINANT) >= most_people
+        // "New York" is the city, and may be the state around it.
+        Reading::Region(region) => !readings.iter().any(|other| {
+            *other == Reading::Country(region.country)
+                || (own(other).is_some() && other.is_in(*reading))
+        }),
+        Reading::City(_) if any_country && !is_settled => false,
+        Reading::City(city) if city.own_name => {
+            is_settled || city.thousands >= TOWN || largest_own < TOWN
         }
+        Reading::City(_) if is_settled => largest_own == 0,
         Reading::City(city) => {
-            let elsewhere = regions().any(|region| !reading.is_in(Reading::Region(region)));
-            is_named(city)
-                && !any_country
-                && city.thousands.saturating_mul(DOMINANT) >= largest
-                && (!elsewhere || city.thousands >= KNOWN_CITY)
+            (only_cities || city.thousands >= LARGE_CITY)
+                && largest_own.saturating_mul(DOMINANT) <= city.thousands
         }
     };
-    let mut kept: Vec<Reading> = Vec::new();
-    for reading in readings.iter().filter(|reading| keep(reading)) {
-        if !kept.contains(reading) {
-            kept.push(*reading);
-        }
-    }
-    // Two rules can each drop the other's reading. Then all of them stay.
-    if kept.is_empty() { readings } else { kept }
+    let is_region_too = |city: City| {
+        readings
+            .iter()
+            .any(|other| other.region().is_some() && Reading::City(city).is_in(*other))
+    };
+    readings
+        .iter()
+        .filter(|reading| keep(reading))
+        .map(|reading| match *reading {
+            Reading::City(city) if city.reach == Reach::City && is_region_too(city) => {
+                Reading::City(City {
+                    reach: Reach::Region,
+                    ..city
+                })
+            }
+            reading => reading,
+        })
+        .collect()
 }
 
 /// Splits a group at commas, brackets, colons, and spaced dashes.
@@ -486,11 +455,7 @@ fn read_part(part: &str) -> Vec<Part> {
         return Vec::new();
     }
     // "Police" and "Central" are also towns, but not in a job's location.
-    if !is_around(part)
-        && let Some(found) = look_up(part)
-    {
-        return vec![found];
-    }
+    let whole = look_up(part).filter(|_| !is_around(part));
     // "10115 Berlin", "Greater London Area", "Remote US".
     let all: Vec<&str> = part
         .split_whitespace()
@@ -507,17 +472,40 @@ fn read_part(part: &str) -> Vec<Part> {
         .map_or(first, |last| last + 1);
     let words = &all[first..last];
     if words.is_empty() {
-        return Vec::new();
+        return whole.into_iter().collect();
     }
     let trimmed = words.join(" ");
-    let is_side = all[..first]
-        .iter()
-        .chain(&all[last..])
-        .any(|word| tables::SIDES.contains(&fold(word).as_str()));
+    let has_around = |list: &[&str]| {
+        let mut around = all[..first].iter().chain(&all[last..]);
+        around.any(|word| list.contains(&fold(word).as_str()))
+    };
+    let is_side = has_around(tables::SIDES);
+    if let Some(mut whole) = whole {
+        // "East London" is a city in South Africa, and a side of London.
+        if is_side
+            && let Part::Named(named) = &mut whole
+            && let Some(Part::Named(side)) = look_up(&trimmed).and_then(side_of)
+        {
+            let cities = side.readings.into_iter();
+            named
+                .readings
+                .extend(cities.filter(|reading| reading.city().is_some()));
+        }
+        return vec![whole];
+    }
     if trimmed != part
         && let Some(found) = look_up(&trimmed)
-        && let Some(found) = if is_side { side_of(found) } else { Some(found) }
+        && let Some(mut found) = if is_side { side_of(found) } else { Some(found) }
     {
+        if has_around(tables::BEYOND)
+            && let Part::Named(named) = &mut found
+        {
+            for reading in &mut named.readings {
+                if let Reading::City(city) = reading {
+                    city.reach = Reach::Country;
+                }
+            }
+        }
         return vec![found];
     }
     // "Berlin & Munich" and "London and Paris" are two places each.
@@ -622,26 +610,44 @@ fn look_up(name: &str) -> Option<Part> {
             })
             .map(|(region, name)| Reading::Part(region, name)),
     );
+    let districts: Vec<City> = tables::districts_named(folded)
+        .flat_map(|(name, city)| {
+            let cities = gazetteer::cities_named(city).into_iter();
+            cities
+                .filter(|city| city.own_name && city.thousands >= LARGE_CITY)
+                .map(move |city| City {
+                    district: Some(name),
+                    ..city
+                })
+        })
+        .collect();
     if folded.chars().count() > 2 {
+        let is_district = |city: &City| {
+            let mut around = districts.iter();
+            around.any(|other| (other.country, other.region) == (city.country, city.region))
+        };
         readings.extend(
             gazetteer::cities_named(folded)
                 .into_iter()
-                .map(Reading::City),
-        );
-        let other_names = tables::CITIES.iter().filter(|(from, _)| *from == folded);
-        readings.extend(
-            other_names
-                .flat_map(|(_, name)| gazetteer::cities_named(name))
+                .filter(|city| !is_district(city))
                 .map(Reading::City),
         );
     }
+    let other_names = tables::CITIES.iter().filter(|(from, _)| *from == folded);
+    let meant = other_names.filter_map(|(_, name)| {
+        let cities = gazetteer::cities_named(name).into_iter();
+        cities
+            .filter(|city| city.own_name)
+            .max_by_key(|city| city.thousands)
+    });
+    readings.extend(meant.chain(districts).map(Reading::City));
     // "US" and "UK" are words of their own, never a local code.
     let is_code = is_code && other.is_none();
     let named = Named {
         readings,
         is_code,
         is_side: false,
-        is_settled: false,
+        is_settled: is_code,
     };
     if named.readings.is_empty() {
         None

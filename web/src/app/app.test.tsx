@@ -61,6 +61,25 @@ describe("the first visit", () => {
     expect(changes(server).map(({ path }) => path)).toEqual(["/boards"]);
   });
 
+  it("goes on after a CV was added, and keeps what was typed before", async () => {
+    useServer("empty");
+    const { user } = open("#/setup");
+    await user.type(await screen.findByLabelText(m.looking.text), "nurse");
+    const next = () => user.click(screen.getByRole("button", { name: /^(Next|Skip this step)$/ }));
+    await next();
+    await next();
+    const input = await screen.findByLabelText(m.cv.choose, { selector: "input" });
+    await user.upload(input, new File(["Ana Ruiz"], "ana.txt"));
+    expect(await screen.findByText(m.setup.cvTitle)).toBeVisible();
+    await waitFor(() => expect(screen.queryByLabelText(m.cv.choose)).toBeNull());
+    expect(window.location.hash).toBe("#/setup");
+    await next();
+    expect(await screen.findByText(m.setup.mailTitle)).toBeVisible();
+    await next();
+    window.location.hash = "#/settings";
+    expect(await screen.findByLabelText(m.looking.text)).toHaveValue("nurse");
+  });
+
   it("keeps what was typed when the rest is skipped", async () => {
     useServer("empty");
     const { user } = open("#/");
@@ -386,9 +405,12 @@ describe("Settings", () => {
     // Read out at once, and the field that was being typed in is still there.
     expect(screen.getByRole("alert")).toHaveTextContent(m.mail.outlookTitle);
     expect(address).toHaveFocus();
-    await user.type(address, "{Backspace}.example");
-    expect(address).toHaveValue("sam@outlook.co.example");
     expect(screen.queryByRole("button", { name: m.mail.connect })).toBeNull();
+    // It was the start of another address.
+    await user.type(address, "munity.example");
+    expect(address).toHaveValue("sam@outlook.community.example");
+    expect(screen.getByRole("button", { name: m.mail.connect })).toBeVisible();
+    expect(screen.getByLabelText(m.mail.password)).toBeVisible();
   });
 
   it("explains a link that cannot be watched", async () => {

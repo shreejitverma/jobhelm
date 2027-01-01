@@ -84,6 +84,27 @@ describe("people", () => {
     expect(isLinked()).toBe(true);
   });
 
+  it("shows messages inside the panel in front, where they can be reached", async () => {
+    const server = useServer();
+    const application = server.state.applications[0];
+    const person = server.state.people[0];
+    if (!application || !person) throw new Error("nothing to link");
+    const asked_on = addDays(today(), -8);
+    person.company = application.company;
+    person.links = [{ application_id: application.id, asked_on, reminder_on: null }];
+    server.state.reminded.add(`${application.id}-${person.id}`);
+    const { user } = open("#/pipeline");
+    await user.click(
+      (await screen.findAllByRole("button", { name: new RegExp(application.role) }))[0] as Element,
+    );
+    const panel = within(await screen.findByRole("dialog"));
+    await user.click(await panel.findByRole("button", { name: m.people.unlinkLabel(person.name) }));
+    await user.click(await panel.findByRole("button", { name: m.common.undo }));
+    // The day is back, and a reminder that was done with is not.
+    await waitFor(() => expect(server.state.people[0]?.links[0]?.asked_on).toBe(asked_on));
+    await waitFor(() => expect(server.state.people[0]?.links[0]?.reminder_on).toBeNull());
+  });
+
   it("keeps a person typed for one employer when another with a longer name is closed", async () => {
     keep("person new at Acme Health", { base: null, draft: {} });
     forget("person new at Acme");

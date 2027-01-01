@@ -534,7 +534,18 @@ function Description({
   onRetry: () => void;
 }) {
   if (job.description) {
-    return <PlainText text={job.description} className="max-w-prose text-[0.9375rem]" />;
+    return (
+      <>
+        {job.description_error && (
+          <div className="mb-4">
+            <Note tone="warn" title={m.jobs.descriptionOld}>
+              {job.description_error}
+            </Note>
+          </div>
+        )}
+        <PlainText text={job.description} className="max-w-prose text-[0.9375rem]" />
+      </>
+    );
   }
   if (loading) {
     return (

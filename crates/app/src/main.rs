@@ -32,6 +32,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         secrets: Box::new(|folder| Ok(Arc::new(Keychain::new(folder)?))),
         assets: server::embedded,
         open_browser: |url| open::that_detached(url),
+        show_problem: shortcut::show_problem,
     };
     let runtime = tokio::runtime::Runtime::new()
         .map_err(|error| format!("JobHelm could not start ({error})."))?;

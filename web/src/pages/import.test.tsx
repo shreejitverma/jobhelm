@@ -98,6 +98,39 @@ describe("bringing in a spreadsheet", () => {
     expect(await screen.findByText(m.importing.done(2))).toBeVisible();
   });
 
+  it("is added once, also by someone who leaves the page and comes back", async () => {
+    const server = useServer();
+    const before = server.state.applications.length;
+    const { user } = open("#/import");
+    await choose(user, "Company,Role\nInitech,Nurse");
+    const release = holdBack((path) => path === "/api/import");
+    await user.click(screen.getByRole("button", { name: m.importing.add(1) }));
+    window.location.hash = "#/insights";
+    await screen.findByText(m.insights.funnelTitle);
+    window.location.hash = "#/import";
+    await user.click(await screen.findByRole("button", { name: m.importing.add(1) }));
+    release();
+    expect(await screen.findByText(m.importing.done(1))).toBeVisible();
+    expect(server.state.applications).toHaveLength(before + 1);
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: m.importing.columns })).toBeNull(),
+    );
+  });
+
+  it("is ready for another file when one is chosen during a preview", async () => {
+    useServer();
+    const { user } = open("#/import");
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    input.removeAttribute("accept");
+    holdBack((path) => path.endsWith("/import/preview"));
+    await user.upload(input, new File(["Company,Role\nInitech,Nurse"], "jobs.csv"));
+    await user.upload(input, new File(["PK"], "jobs.xlsx"));
+    expect(await screen.findByText(m.importing.notCsv)).toBeVisible();
+    expect(screen.getByRole("button", { name: m.importing.choose })).not.toHaveAttribute(
+      "aria-busy",
+    );
+  });
+
   it("says it right when one application stays after an undo", async () => {
     const server = useServer();
     const { user } = open("#/import");

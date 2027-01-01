@@ -7,11 +7,35 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useAskBeforeClosing } from "../lib/kept.ts";
 import { href, navigate, type PageName, type Params } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "./button.tsx";
+
+/** The dialogs that are open, the topmost last. */
+let open: HTMLDialogElement[] = [];
+const listeners = new Set<() => void>();
+
+function setOpen(next: HTMLDialogElement[]): void {
+  open = next;
+  for (const listener of listeners) listener();
+}
+
+/**
+ * The dialog that is in front of everything, if one is open. The browser lets nobody reach what is
+ * outside it, so a message that has to be read or answered belongs inside.
+ */
+export function useTopDialog(): HTMLDialogElement | null {
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => open.at(-1) ?? null,
+  );
+}
 
 /**
  * Opens the browser's own dialog, and turns every way to close it into a question to its owner,
@@ -26,7 +50,9 @@ function useModal(onClose: () => void) {
     const dialog = ref.current;
     if (!dialog) return;
     dialog.showModal();
+    setOpen([...open, dialog]);
     return () => {
+      setOpen(open.filter((each) => each !== dialog));
       // A question on top leaves together with its form. While it is open, nothing behind it can
       // take the focus, so it closes first.
       for (const question of dialog.querySelectorAll("dialog")) question.close();

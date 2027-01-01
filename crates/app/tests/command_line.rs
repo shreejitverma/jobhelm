@@ -13,7 +13,7 @@ use std::{
     path::Path,
     process::ExitCode,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -32,6 +32,9 @@ use jobhelm_app::{
 use jobhelm_core::{ApplicationDraft, JobQuery, Signal, Stage, Store};
 use jobhelm_mail::FolderRead;
 use serde_json::json;
+
+/// What was shown in a window.
+static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 struct Home {
     folder: tempfile::TempDir,
@@ -86,6 +89,7 @@ impl Home {
             }),
             assets: |_| None,
             open_browser,
+            show_problem: |text| SHOWN.lock().unwrap().push(text.to_owned()),
         };
         let mut out = Vec::new();
         let code = run(cli, parts, &mut out).await?;
@@ -462,6 +466,24 @@ async fn another_program_on_the_port_is_named_as_the_problem() {
         .unwrap_err();
     assert_eq!(problem.kind, Kind::Conflict);
     assert!(problem.message.contains("Another program is using port"));
+}
+
+#[tokio::test]
+async fn a_browser_that_does_not_open_is_told_in_a_window_when_there_is_no_terminal() {
+    let home = Home::new();
+    let port = free_port();
+    let number = port.to_string();
+    for (arguments, windows) in [
+        (vec!["--port", number.as_str()], 0),
+        (vec!["--port", number.as_str(), "--in-background"], 1),
+    ] {
+        let run = home.run_with(&arguments, |_| Err(io::Error::other("no browser")));
+        let (ended, _) = tokio::join!(run, ask(port, "POST", "/api/quit"));
+        assert!(ended.unwrap().0.contains("could not open your browser"));
+        let shown = SHOWN.lock().unwrap().clone();
+        assert_eq!(shown.len(), windows, "{shown:?}");
+        assert!(shown.iter().all(|text| text.contains(&number)));
+    }
 }
 
 #[tokio::test]

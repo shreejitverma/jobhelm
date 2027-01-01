@@ -209,7 +209,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "industrial engineering", "information systems", "information technology",
     "international development", "international relations", "journalism", "law", "life sciences",
     "linguistics", "logistics", "manufacturing engineering", "marketing", "materials science",
-    "mathematics", "math", "mechanical engineering", "mechatronics", "microbiology",
+    "mathematics", "math", "maths", "mechanical engineering", "mechatronics", "microbiology",
     "molecular biology", "neuroscience", "nursing", "nutrition", "operations research", "pharmacy",
     "philosophy", "physics", "political science", "psychology", "public administration",
     "public health", "public policy", "robotics", "social work", "sociology",

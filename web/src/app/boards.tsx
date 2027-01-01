@@ -159,7 +159,12 @@ export function FailingBoards({
 
 /** Why there can be jobs JobHelm does not know, when its boards were not read lately. */
 function ageOf(boards: BoardStatus[]): string | null {
-  const check = boardsCheck(boards);
+  // How old the list is does not depend on a board that fails. That is said next to it.
+  const check = boardsCheck(
+    boards
+      .filter((board) => board.error === null || board.last_read !== null)
+      .map((board) => ({ ...board, error: null })),
+  );
   if (check.state === "unchecked") return m.boards.uncheckedTitle;
   return check.state === "old" ? m.boards.oldTitle(formatRelativeDay(check.since)) : null;
 }
@@ -179,15 +184,33 @@ export function OldBoards({ boards, children }: { boards: BoardStatus[]; childre
   );
 }
 
-/** The same in one line, above jobs that are shown. */
+/** The same in one line, above jobs that are shown, and how many boards could not be read. */
 export function BoardsAge({ boards }: { boards: BoardStatus[] | undefined }) {
   const age = ageOf(boards ?? []);
-  if (!age) return null;
+  const failed = failing(boards).length;
   return (
-    <p className="mb-3 flex gap-2 text-sm text-muted-foreground">
-      <Icon name="info" className="mt-0.5 size-4 text-accent" />
-      {age}.
-    </p>
+    <>
+      {age && (
+        <p className="mb-3 flex gap-2 text-sm text-muted-foreground">
+          <Icon name="info" className="mt-0.5 size-4 text-accent" />
+          {age}.
+        </p>
+      )}
+      {failed > 0 && (
+        <p className="mb-3 flex gap-2 text-sm text-muted-foreground">
+          <Icon name="warning" className="mt-0.5 size-4 text-warn" />
+          <span>
+            {m.boards.someFailing(failed)}{" "}
+            <a
+              href={href("settings", { section: "boards" })}
+              className="text-accent underline underline-offset-4"
+            >
+              {m.boards.seeBoards}
+            </a>
+          </span>
+        </p>
+      )}
+    </>
   );
 }
 

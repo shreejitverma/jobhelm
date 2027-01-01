@@ -60,7 +60,7 @@ We know of no good trial for these checks.
 |---|---|---|---|---|
 | `too_little_text` | high | 35 | judgment | Fewer than 50 words, so there is almost nothing to read. |
 | `spelling` | high | 14 | strong | A word is certainly misspelled: 5 points for the first, and 3 for each more. |
-| `grammar` | medium | 8 | strong | A small grammar slip, such as 'could of' or 'a apprentice': 3 points for the first, and 2 for each more. |
+| `grammar` | medium | 8 | strong | A small grammar slip, such as 'could of' or 'more then 80': 3 points for the first, and 2 for each more. |
 | `check_words` | medium | 6 | strong | A word is one slip away from an everyday word, and could also be a name or a term: 2 points each. |
 | `capitals` | low | 2 | weak | Most points start with a capital letter, and a few do not. |
 | `repeated_word` | low | 2 | strong | The same small word appears twice in a row. |
@@ -140,7 +140,8 @@ A false alarm is worse than a miss, so JobHelm is careful about what it question
 - Any other unknown word is only asked about, as "check this word", and only when it is one slip away from an everyday word.
   Words with capitals, words in lists of skills, parts of links, words used three times or more, and lines in another language are left alone.
 - American, British, Canadian, and Australian spellings are all right, even mixed.
-- Grammar is a short list of slips that are never right, such as "could of" and "a apprentice".
+- Grammar is a short list of slips that are never right, such as "could of" and "more then 80".
+  "A" and "an", and "I" with a wrong verb, are not checked: "Hepatitis A infections" and "Phase I is" are right, and nothing short tells them apart.
 
 Measured on 2027-01-01, on text kept apart while the rules were written (one rule, about lines in another language, and one word were added after seeing it):
 
@@ -183,9 +184,18 @@ A list with noise in it makes people doubt themselves, so a term has to earn its
 What the text stresses most comes first: requirements before the rest, and what is named often before what is named once.
 Plurals, hyphens, and accents do not matter, and one of several choices ("Java or C#") is enough.
 That holds too when the text names one of them elsewhere, unless it asks for that one by itself.
-The subject of a degree counts only where the CV names a degree or in its education section, and never because of a heading such as "Education" or "Work History".
-Short capitals count as a degree or a certificate only where the words around them say so: not "BS 5839", "Senior BA", "Baltimore, MD", "HGV mechanic", or "CSM".
-When in doubt, JobHelm does not say that the CV has it.
+There are three answers.
+A term is in the CV only when the CV shows it clearly.
+It is not in the CV only when nothing there could be it.
+Everything between is asked about, as a possible term:
+
+- another form of the same thing, such as HGV Class 2 for HGV Class 1;
+- short letters that often mean something else, such as AR, IV, MD, BA, and BS, unless the words around them settle it ("BA History", or a BA in the education section);
+- the subject of a degree, when the education section has the word and no line names it as the subject;
+- a language that is not in a section for languages or skills, or next to a word such as "fluent";
+- a tool that is also in the person's name at the top.
+
+A heading, such as "Education" or "Work History", shows nothing.
 "C" and "R" count as languages only where they can be: not in "grade C or above", "C-suite", or "Anna R. Lopez".
 
 The goal is not 100%.
@@ -196,7 +206,7 @@ A third to a half is common, and the advice is always the same: if you have it, 
 An MBA shows a master's degree.
 A master's degree does not show an MBA, and neither does an MSc.
 TIG welding shows welding, and not MIG welding.
-So JobHelm never says that someone has a qualification their CV does not show.
+So JobHelm never says that someone has a qualification their CV does not show, and asks about the narrower thing instead.
 The same rule (`FoundTerm::shows` in `crates/cv/src/terms.rs`) checks what an AI writes, so that "machining" in a CV cannot become "CNC machining" without a warning.
 
 ### How good the list is

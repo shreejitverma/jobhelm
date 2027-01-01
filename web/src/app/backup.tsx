@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { api, messageOf } from "../api/client.ts";
 import type { BackupSummary, RestoreDone } from "../api/types.ts";
 import { formatFullMoment, today } from "../lib/format.ts";
 import { href, navigate } from "../lib/router.ts";
 import { saveFile } from "../lib/save-file.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { ChooseFile } from "../pages/import.tsx";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -164,13 +165,7 @@ export function RestoreBackup() {
   const [file, setFile] = useState<File>();
   const [summary, setSummary] = useState<BackupSummary>();
   const notify = useNotify();
-  const isShown = useRef(false);
-  useEffect(() => {
-    isShown.current = true;
-    return () => {
-      isShown.current = false;
-    };
-  }, []);
+  const isShown = useShown();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
 

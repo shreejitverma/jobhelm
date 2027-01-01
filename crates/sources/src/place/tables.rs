@@ -93,6 +93,7 @@ pub(super) const COUNTRIES: &[(&str, &str)] = &[
     ("macedonia", "MK"),
     ("bosnia", "BA"),
     ("east timor", "TL"),
+    ("palestine", "PS"),
 ];
 
 /// Other names of regions, folded: the country, GeoNames' code, and the name.
@@ -320,6 +321,65 @@ pub(super) fn part_named(folded: &str) -> Option<PartNamed> {
     PARTS_BY_NAME.get(plain).copied()
 }
 
+/// Parts of a city that people name instead of it: the city, and its parts.
+pub(super) const DISTRICTS: &[(&str, &[&str])] = &[
+    (
+        "new york city",
+        &["Bronx", "Brooklyn", "Manhattan", "Queens", "Staten Island"],
+    ),
+    (
+        "london",
+        &[
+            "Barking and Dagenham",
+            "Barnet",
+            "Bexley",
+            "Brent",
+            "Bromley",
+            "Camden",
+            "Croydon",
+            "Ealing",
+            "Enfield",
+            "Greenwich",
+            "Hackney",
+            "Hammersmith and Fulham",
+            "Haringey",
+            "Harrow",
+            "Havering",
+            "Hillingdon",
+            "Hounslow",
+            "Islington",
+            "Kensington and Chelsea",
+            "Kingston upon Thames",
+            "Lambeth",
+            "Lewisham",
+            "Merton",
+            "Newham",
+            "Redbridge",
+            "Richmond upon Thames",
+            "Southwark",
+            "Sutton",
+            "Tower Hamlets",
+            "Waltham Forest",
+            "Wandsworth",
+            "Westminster",
+        ],
+    ),
+];
+
+static DISTRICTS_BY_NAME: LazyLock<HashMap<String, (&'static str, &'static str)>> =
+    LazyLock::new(|| {
+        let districts = DISTRICTS
+            .iter()
+            .flat_map(|(city, names)| names.iter().map(move |name| (fold(name), (*name, *city))));
+        districts.collect()
+    });
+
+/// The district with this folded name, and its city.
+pub(super) fn districts_named(folded: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let plain = folded.strip_prefix("the ").unwrap_or(folded);
+    DISTRICTS_BY_NAME.get(plain).copied().into_iter()
+}
+
 /// Codes of countries that are also time zones.
 pub(super) const TIME_ZONES: &[&str] = &["EST", "ET", "PT"];
 
@@ -353,8 +413,8 @@ pub(super) const REGION_CODES: &[(&str, &str, &str)] = &[
 pub(super) const CITIES: &[(&str, &str)] = &[
     ("nyc", "new york city"),
     ("sf", "san francisco"),
+    ("la", "los angeles"),
     ("san francisco bay", "san francisco"),
-    ("washington dc", "washington"),
     ("philly", "philadelphia"),
     ("delhi ncr", "delhi"),
     ("ncr", "delhi"),
@@ -479,6 +539,17 @@ pub(super) const AREAS: &[Area] = &[
         countries: &["US", "CA", "MX"],
     },
     Area {
+        // North America, and Namibia.
+        names: &["na"],
+        continents: &[],
+        countries: &["US", "CA", "MX", "NA"],
+    },
+    Area {
+        names: &["central america"],
+        continents: &[],
+        countries: &["BZ", "CR", "GT", "HN", "NI", "PA", "SV"],
+    },
+    Area {
         names: &["americas", "the americas"],
         continents: &["NA", "SA"],
         countries: &[],
@@ -511,7 +582,6 @@ pub(super) const REMOTE: &[&str] = &[
     "home based",
     "homebased",
     "homeoffice",
-    "home office",
     "teletravail",
     "teletrabajo",
     "remoto",
@@ -523,6 +593,17 @@ pub(super) const REMOTE: &[&str] = &[
 /// Words for a side of a place. Names have them too: "East Sussex".
 pub(super) const SIDES: &[&str] = &[
     "north", "south", "east", "west", "northern", "southern", "eastern", "western",
+];
+
+/// Words that take in the towns around a city, some of them across a border between states.
+pub(super) const BEYOND: &[&str] = &[
+    "area",
+    "areas",
+    "around",
+    "greater",
+    "metro",
+    "metropolitan",
+    "near",
 ];
 
 /// Words around a place that are not part of its name.
@@ -553,6 +634,7 @@ pub(super) const AROUND: &[&str] = &[
     "hybrid",
     "in",
     "inner",
+    "international",
     "location",
     "locations",
     "main",

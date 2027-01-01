@@ -103,8 +103,8 @@ pub struct Posting {
     /// Plain-text description; empty when the source omits it.
     pub description: String,
     /// Pay as the source publishes it in its own field, such as
-    /// `USD 80,000 to 100,000 a year`. Never converted or estimated; `None`
-    /// when there is no such field, though the description may still name it.
+    /// `USD 80,000 to 100,000 a year`, or else word for word as the description
+    /// states it. Never converted or estimated. `None` when neither is clear.
     pub pay: Option<String>,
 }
 

@@ -46,6 +46,11 @@ export function forget(key: string): void {
   changed();
 }
 
+/** Forgets what was saved, unless the user has typed something else in the meantime. */
+export function forgetSaved(key: string, saved: unknown): void {
+  if (kept.get(key)?.value === saved) forget(key);
+}
+
 /** Forgets everything whose key starts with these words and a space, when what it is about goes. */
 export function forgetAllOf(start: string): void {
   for (const each of [...kept.keys()]) {

@@ -7,7 +7,9 @@ use std::{
 };
 
 use jiff::{SignedDuration, Timestamp};
-use jobhelm_core::{Job, JobQuery, Level, Locations, Posting, Store, StoreError};
+use jobhelm_core::{
+    Job, JobQuery, Level, Locations, Posting, Store, StoreError, Whereabouts, Workplace,
+};
 use jobhelm_sources::{LEVEL_RULE, Match, Place, SourceError, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -122,8 +124,7 @@ pub(crate) type Places = HashMap<String, Place>;
 pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Problem> {
     let place = place.trim();
     let wanted = place_of(place);
-    let is_known = wanted.remote || !wanted.countries.is_empty();
-    let place_unknown = !place.is_empty() && !is_known;
+    let place_unknown = !place.is_empty() && !wanted.is_known();
     if place.is_empty() || place_unknown {
         let page = app.with_store(move |store| store.jobs(&query)).await?;
         return Ok(JobList {
@@ -138,15 +139,22 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
     let (page, fits) = app
         .with_store(move |store| {
             let mut known = places.places();
-            let fits: HashMap<String, Match> = store
+            let fits: HashMap<Whereabouts, Match> = store
                 .locations()?
                 .into_iter()
-                .map(|location| {
+                .map(|(location, workplace)| {
                     let place = known
                         .entry(location.clone())
                         .or_insert_with_key(|location| place_of(location));
-                    let fit = matches(place, &wanted);
-                    (location, fit)
+                    // Many boards say in a field of its own that the work is remote.
+                    let fit = if workplace == Some(Workplace::Remote) && !place.remote {
+                        let mut place = place.clone();
+                        place.remote = true;
+                        matches(&place, &wanted)
+                    } else {
+                        matches(place, &wanted)
+                    };
+                    ((location, workplace), fit)
                 })
                 .filter(|(_, fit)| *fit != Match::No)
                 .collect();
@@ -154,8 +162,8 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
             let having = |wanted: Match| {
                 let fitting = fits.iter().filter(|(_, fit)| **fit == wanted);
                 fitting
-                    .map(|(location, _)| location.clone())
-                    .collect::<Vec<String>>()
+                    .map(|(whereabouts, _)| whereabouts.clone())
+                    .collect::<Vec<Whereabouts>>()
             };
             let places = Locations {
                 sure: having(Match::Yes),
@@ -169,7 +177,8 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
         })
         .await?;
     let items = page.items.into_iter().map(|job| {
-        let location_unclear = fits.get(&job.posting.location) == Some(&Match::Maybe);
+        let whereabouts = (job.posting.location.clone(), job.posting.workplace);
+        let location_unclear = fits.get(&whereabouts) == Some(&Match::Maybe);
         ListedJob {
             location_unclear,
             ..listed(app, job)
@@ -275,13 +284,17 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
             }
         }
         // One page can have many jobs. With a text, it is the same job only when
-        // the title and the employer are the same too.
+        // everything the user gave is in it already, so that nothing is dropped.
         let is_meant = |job: &Job| {
+            let has = |theirs: &str, mine: &str| mine.is_empty() || same_name(theirs, mine);
+            let posting = &job.posting;
             text.is_empty()
-                || job.posting.source != ADDED
-                    && !job.posting.description.is_empty()
-                    && same_name(&job.posting.title, &given(&new.title))
-                    && same_name(&job.posting.company, &given(&new.company))
+                || !new.must_be_new
+                    && posting.source != ADDED
+                    && has(&posting.description, &text)
+                    && has(&posting.title, &given(&new.title))
+                    && has(&posting.company, &given(&new.company))
+                    && has(&posting.location, &given(&new.location))
         };
         if let Some(job) = known.filter(is_meant) {
             return keep(app, job).await;

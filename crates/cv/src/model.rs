@@ -229,7 +229,8 @@ pub enum CvImportance {
 pub enum CvConfidence {
     /// A known skill, tool, or qualification, in a part of the text about the work.
     Clear,
-    /// A broad word, an abbreviation, or a phrase that could also be something else.
+    /// A broad word, an abbreviation, or a phrase that could also be something else. Or the CV
+    /// may have it, and does not say so clearly.
     Possible,
 }
 
@@ -249,8 +250,8 @@ pub struct CvKeyword {
     pub mentions: u32,
     /// Other terms the job text accepts in its place.
     pub alternatives: Vec<String>,
-    /// What the CV says instead, when that is a more general form of a term it does not have:
-    /// "driving licence" for a full one. The person may have the exact thing and not say so.
+    /// What the CV says instead, when that may be the same: "driving licence" for a full one. The
+    /// person may have the exact thing and not say so.
     pub general: Option<String>,
 }
 
@@ -282,8 +283,8 @@ pub struct CvReview {
     pub matched: Vec<String>,
     /// Clear terms of the job text that the CV does not have, most stressed first.
     pub missing: Vec<String>,
-    /// Terms the job text may ask for and the CV does not have. JobHelm is not sure of these, so
-    /// show them as a question, and not as something missing.
+    /// Terms the job text may ask for, or the CV may have. JobHelm is not sure of these, so show
+    /// them as a question, and not as something missing.
     pub possible: Vec<String>,
     /// More about those terms, when a job text was given.
     pub job: Option<CvJobMatch>,

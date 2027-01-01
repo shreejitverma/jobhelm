@@ -28,8 +28,8 @@ matched: Array<string>,
  */
 missing: Array<string>, 
 /**
- * Terms the job text may ask for and the CV does not have. JobHelm is not sure of these, so
- * show them as a question, and not as something missing.
+ * Terms the job text may ask for, or the CV may have. JobHelm is not sure of these, so show
+ * them as a question, and not as something missing.
  */
 possible: Array<string>, 
 /**

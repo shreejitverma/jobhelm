@@ -290,12 +290,40 @@ fn usable_copy(file: &Path, folder: &Path) -> Result<UsableCopy> {
         .map_err(|error| damaged(error.into()))?;
     migrate(&copy, MIGRATIONS).map_err(damaged)?;
     sound(&copy).map_err(damaged)?;
+    settle_ids(&copy).map_err(damaged)?;
     let store = Store { connection: copy };
     store.read_everything().map_err(damaged)?;
     Ok(UsableCopy {
         store,
         _file: temporary,
     })
+}
+
+/// Lets each table count on from its last id. A forged count could leave no number for
+/// anything new, and so could an id beyond what the web app can hold.
+fn settle_ids(connection: &Connection) -> Result<()> {
+    const HIGHEST: i64 = 1 << 53;
+    let tables: Vec<String> = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND sql LIKE '%AUTOINCREMENT%'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for table in tables {
+        let last: i64 = connection.query_row(
+            &format!("SELECT coalesce(max(id), 0) FROM {table}"),
+            [],
+            |row| row.get(0),
+        )?;
+        if last >= HIGHEST {
+            return Err(StoreError::Invalid("The data is damaged.".into()));
+        }
+        connection.execute(
+            "UPDATE sqlite_sequence SET seq = ?2 WHERE name = ?1",
+            rusqlite::params![table, last],
+        )?;
+    }
+    Ok(())
 }
 
 /// What to say when a backup cannot be read. Trouble with this computer's own
@@ -779,6 +807,28 @@ mod tests {
         }
         assert_eq!(companies(&store), ["Now"]);
         assert_eq!(copies(folder.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_forged_count_of_ids_leaves_room_for_more() {
+        let (folder, live, backup) = setting();
+        let mut store = Store::open(&live).unwrap();
+        let change = "UPDATE sqlite_sequence SET seq = 9223372036854775807";
+        let file = forged(folder.path(), &backup, change);
+        store
+            .restore(&file, folder.path(), &mut as_is, moment(0))
+            .unwrap();
+        add(&mut store, "Next");
+        assert_eq!(companies(&store).len(), 2);
+
+        let change = "PRAGMA foreign_keys = OFF;
+             UPDATE jobs SET id = 9223372036854775807 WHERE id = 1000";
+        let file = forged(folder.path(), &backup, change);
+        let refused = store.restore(&file, folder.path(), &mut as_is, moment(0));
+        assert!(
+            matches!(refused, Err(StoreError::Invalid(_))),
+            "{refused:?}"
+        );
     }
 
     #[test]

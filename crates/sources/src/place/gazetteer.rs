@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use super::CountryCode;
+use super::{CountryCode, Reach};
 use crate::data;
 use crate::fold::fold;
 
@@ -41,6 +41,9 @@ pub(super) struct City {
     pub(super) own_name: bool,
     /// The county or other area that the location names with it.
     pub(super) area: Option<&'static str>,
+    /// The part of the city that the location names.
+    pub(super) district: Option<&'static str>,
+    pub(super) reach: Reach,
 }
 
 /// Words for a region that people leave out.
@@ -175,6 +178,16 @@ pub(super) fn regions_named(folded: &str) -> &'static [Region] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// The name, country, and size of every city, for tests.
+#[cfg(test)]
+pub(super) fn all_cities() -> impl Iterator<Item = (&'static str, CountryCode, u32)> {
+    GAZETTEER.cities.iter().filter_map(|line| {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let country = CountryCode::shaped(fields[1])?;
+        Some((fields[4], country, fields[3].parse().ok()?))
+    })
+}
+
 /// Every city with this folded spelling.
 pub(super) fn cities_named(folded: &str) -> Vec<City> {
     let cities = &GAZETTEER.cities;
@@ -194,6 +207,8 @@ pub(super) fn cities_named(folded: &str) -> Vec<City> {
                 thousands,
                 own_name: fold(name) == folded,
                 area: None,
+                district: None,
+                reach: Reach::City,
             })
         })
         .collect();
