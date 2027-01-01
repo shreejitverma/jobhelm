@@ -211,7 +211,7 @@ const MESSAGES: {
   {
     signal: "rejection",
     company: "Quillstone Software",
-    name: "Quillstone hiring team",
+    name: "Quillstone Software hiring team",
     address: "jobs@quillstone.example",
     subject: "An update on your application",
     snippet:
