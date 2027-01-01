@@ -2,4 +2,4 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 # Names that are not code, so docs may write them plainly.
-doc-valid-idents = ["GreenMail", "JobHelm", "LinkedIn", "SQLite", "SmartRecruiters", ".."]
+doc-valid-idents = ["GreenMail", "JobHelm", "LinkedIn", "GeoNames", "SQLite", "SmartRecruiters", ".."]
