@@ -8,6 +8,7 @@ import type {
   ImportRecord,
   Job,
   MailAccountStatus,
+  MailFailure,
   Person,
   SavedCv,
   Signal,
@@ -29,6 +30,8 @@ export type State = {
   boards: BoardStatus[];
   accounts: MailAccountStatus[];
   lastSync: string | null;
+  /** What the last check of the email could not read. */
+  mailFailures: MailFailure[];
   cvs: StoredCv[];
   people: Person[];
   /** Reminders the user has dealt with, as `application-person`. */
@@ -412,6 +415,7 @@ export function fullState(): State {
       },
     ],
     lastSync,
+    mailFailures: [],
     cvs: [
       {
         id: 1,
@@ -454,6 +458,7 @@ export function emptyState(): State {
     boards: [],
     accounts: [],
     lastSync: null,
+    mailFailures: [],
     cvs: [],
     people: [],
     reminded: new Set(),

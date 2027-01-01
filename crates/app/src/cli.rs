@@ -11,14 +11,15 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
+use jiff::tz::TimeZone;
 use jobhelm_core::Store;
 use jobhelm_cv::{CvReview, CvText};
 use tokio::net::TcpListener;
 
 use crate::{
     App, Kind, Problem, boards,
-    cv::{self, ChosenJob, JobChoice},
-    data, export, jobs, mail,
+    cv::{self, JobChoice},
+    data, export, mail,
     secrets::Secrets,
     server::{self, AssetSource},
     services::Services,
@@ -493,28 +494,48 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
             fs::read_to_string(file).map_err(|error| unreadable(file, &error))
         };
     }
-    if let Some(job) = jobs::find_stored(app, job).await? {
-        return stored_job(app, job.id).await;
+    if let Some(saved) = saved_job(app, job).await? {
+        return Ok(saved);
     }
-    let posting = boards::posting_at(app, job).await.map_err(|problem| {
-        if problem.kind != Kind::NeedsText {
-            return problem;
-        }
+    // JobHelm only visits job boards, so a link elsewhere is not followed.
+    let missing = || {
         Problem::invalid(
             "JobHelm could not find that job. Save its description to a text file, and use that \
              file instead of the link.",
         )
-    })?;
-    Ok(ChosenJob::from(posting).without_company())
+    };
+    let key = app.services().board_key(job).ok_or_else(missing)?;
+    let read = boards::read_for_job(app, key).await?;
+    if let Some(next_read) = read.too_soon_until {
+        let next_read = next_read.to_zoned_datetime(TimeZone::system());
+        return Err(Problem::new(
+            Kind::Conflict,
+            format!(
+                "JobHelm asked this board for its jobs a short while ago, and does not have that \
+                 one. The board can be read again on {}. To go on now, save the job's description \
+                 to a text file, and use that file instead of the link.",
+                next_read.strftime("%-d %B at %H:%M")
+            ),
+        ));
+    }
+    saved_job(app, job).await?.ok_or_else(|| {
+        read.error
+            .map_or_else(missing, |error| Problem::new(Kind::Outside, error))
+    })
 }
 
-async fn stored_job(app: &App, id: i64) -> Result<String, Problem> {
+/// What to compare a CV with, when the job behind a link is saved.
+async fn saved_job(app: &App, link: &str) -> Result<Option<String>, Problem> {
+    let url = link.to_owned();
+    let Some(job) = app.with_store(move |store| store.job_by_url(&url)).await? else {
+        return Ok(None);
+    };
     let choice = JobChoice {
-        job_id: Some(id),
+        job_id: Some(job.id),
         ..JobChoice::default()
     };
     let job = cv::chosen_job(app, choice).await?;
-    Ok(job.map_or_default(|job| job.without_company()))
+    Ok(job.map(|job| job.without_company()))
 }
 
 fn describe_review(review: &CvReview) -> String {

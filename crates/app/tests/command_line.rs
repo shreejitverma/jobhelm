@@ -16,6 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use clap::Parser;
@@ -28,7 +29,7 @@ use jobhelm_app::{
     cli::{Cli, Parts, run},
     secrets::{Secret, Secrets},
 };
-use jobhelm_core::{ApplicationDraft, Signal, Stage, Store};
+use jobhelm_core::{ApplicationDraft, JobQuery, Signal, Stage, Store};
 use jobhelm_mail::FolderRead;
 use serde_json::json;
 
@@ -329,6 +330,52 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
     home.services.boards.lock().unwrap().clear();
     let found = check("https://boards.example/acme/7").await.unwrap().0;
     assert!(found.contains("Not in your CV: Salesforce\n"), "{found}");
+}
+
+#[tokio::test]
+async fn cv_check_reads_a_board_no_more_often_than_its_service_allows() {
+    let home = Home::new();
+    *home.services.min_interval.lock().unwrap() = Duration::from_hours(6);
+    let cv = home.file("cv.txt", CV);
+    let check = async |job: &str| home.run(&["cv", "check", &cv, "--job", job]).await;
+    let reads = || home.services.board_reads.lock().unwrap().len();
+    let mut baker = posting("1", "Baker");
+    baker.description = "You must know QuickBooks.".into();
+    home.services
+        .boards
+        .lock()
+        .unwrap()
+        .insert("greenhouse:acme".into(), Ok(board_read(&[baker], true)));
+
+    for link in [
+        "https://boards.example/acme/1?utm_source=a-friend",
+        "https://boards.example/acme/1?utm_source=a-friend",
+        "https://boards.example/acme/1",
+    ] {
+        let found = check(link).await.unwrap().0;
+        assert!(found.contains("Not in your CV: QuickBooks"), "{link}");
+        assert_eq!(reads(), 1, "{link}");
+    }
+    let early = check("https://boards.example/acme/2").await.unwrap_err();
+    assert!(early.message.contains("can be read again on "), "{early}");
+    assert!(early.message.contains("text file"), "{early}");
+    assert_eq!(reads(), 1);
+
+    // Nobody watches this board, so its jobs are not in the list.
+    let jobs = home.store().jobs(&JobQuery::default()).unwrap();
+    assert_eq!(jobs.total, 0);
+
+    home.services
+        .boards
+        .lock()
+        .unwrap()
+        .insert("greenhouse:globex".into(), Err(board_failed()));
+    let link = "https://boards.example/globex/1";
+    let problem = check(link).await.unwrap_err();
+    assert_eq!(problem.message, BOARD_FAILED);
+    let early = check(link).await.unwrap_err();
+    assert!(early.message.contains("can be read again on "), "{early}");
+    assert_eq!(reads(), 2);
 }
 
 /// Answers one request the way `answer` says, on a port of its own.

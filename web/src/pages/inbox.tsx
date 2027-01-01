@@ -2,17 +2,23 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api, messageOf } from "../api/client.ts";
 import { invalidate, setResource } from "../api/store.ts";
 import type { Application, MailStatus, Stage, Suggestion } from "../api/types.ts";
-import { applicationsChanged, useApplications, useMail, useSuggestions } from "../app/data.ts";
+import {
+  applicationsChanged,
+  isMailRead,
+  useApplications,
+  useMail,
+  useSuggestions,
+} from "../app/data.ts";
 import { describe, senderOf } from "../app/inbox-text.ts";
 import { usePanels } from "../app/panels.tsx";
-import { formatAgo, formatMoment } from "../lib/format.ts";
+import { formatAgo, formatList, formatMoment } from "../lib/format.ts";
 import { href, useRoute } from "../lib/router.ts";
 import { ALL_STAGES, isClosed, movesForward } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { SelectField } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
-import { EmptyState, Loaded, Note, PageHeader, PlainText, Tag } from "../ui/layout.tsx";
+import { EmptyState, Loaded, Note, PageHeader, PlainText, Skeleton, Tag } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
 export function InboxPage() {
@@ -32,13 +38,28 @@ export function InboxPage() {
       applications.reload();
     },
   };
+  // The page then asks for a check itself, so the button is not shown twice.
+  const asksForCheck =
+    connected && mail.data && !isMailRead(mail.data) && both.data?.suggestions.length === 0;
 
   return (
     <>
       <PageHeader
         title={m.pages.inbox}
         intro={m.inbox.intro}
-        actions={connected && mail.data && <CheckMail mail={mail.data} />}
+        actions={
+          connected &&
+          mail.data && (
+            <>
+              <span className="label-mono">
+                {mail.data.last_sync
+                  ? m.inbox.lastSync(formatAgo(mail.data.last_sync))
+                  : m.inbox.neverSynced}
+              </span>
+              {!asksForCheck && <CheckMail />}
+            </>
+          )
+        }
       />
       <div className="max-w-3xl space-y-5">
         {mail.error !== undefined && mail.data === undefined && (
@@ -65,7 +86,8 @@ export function InboxPage() {
                 </div>
               );
             }
-            if (mail.data && !connected) {
+            if (!mail.data) return mail.error === undefined ? <Skeleton /> : null;
+            if (!connected) {
               return (
                 <EmptyState icon="mail" title={m.inbox.noAccountTitle} body={m.inbox.noAccountBody}>
                   <LinkButton look="primary" href={href("settings", { section: "mail" })}>
@@ -74,7 +96,26 @@ export function InboxPage() {
                 </EmptyState>
               );
             }
-            return <EmptyState icon="check" title={m.inbox.emptyTitle} body={m.inbox.emptyBody} />;
+            if (isMailRead(mail.data)) {
+              return (
+                <EmptyState icon="check" title={m.inbox.emptyTitle} body={m.inbox.emptyBody} />
+              );
+            }
+            const failed = mail.data.failures.length > 0;
+            const unread = mail.data.accounts.filter((each) => each.last_sync === null);
+            return (
+              <EmptyState
+                icon={failed ? "warning" : "mail"}
+                title={failed ? m.inbox.failedTitle : m.inbox.uncheckedTitle}
+                body={
+                  failed
+                    ? m.inbox.failedBody
+                    : m.inbox.uncheckedBody(formatList(unread.map((each) => each.address)))
+                }
+              >
+                <CheckMail look="primary" />
+              </EmptyState>
+            );
           }}
         </Loaded>
       </div>
@@ -106,17 +147,12 @@ export function useMailSync() {
   return { busy, sync };
 }
 
-function CheckMail({ mail }: { mail: MailStatus }) {
+function CheckMail({ look = "secondary" }: { look?: "primary" | "secondary" }) {
   const { busy, sync } = useMailSync();
   return (
-    <>
-      <span className="label-mono">
-        {mail.last_sync ? m.inbox.lastSync(formatAgo(mail.last_sync)) : m.inbox.neverSynced}
-      </span>
-      <Button icon="refresh" busy={busy} onClick={() => void sync()}>
-        {busy ? m.inbox.checking : m.inbox.check}
-      </Button>
-    </>
+    <Button look={look} icon="refresh" busy={busy} onClick={() => void sync()}>
+      {busy ? m.inbox.checking : m.inbox.check}
+    </Button>
   );
 }
 

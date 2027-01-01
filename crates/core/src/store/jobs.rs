@@ -112,53 +112,31 @@ impl Store {
         complete: bool,
         now: Timestamp,
     ) -> Result<BoardOutcome> {
-        if let Some(stray) = postings.iter().find(|posting| posting.source != source) {
-            return Err(StoreError::Invalid(format!(
-                "A job from {} arrived while reading {source}. Nothing was saved.",
-                stray.source
-            )));
-        }
         let transaction = self.write()?;
-        let mut outcome = BoardOutcome::default();
-        let mut listed = HashSet::with_capacity(postings.len());
-        for posting in postings {
-            // Some boards list a posting twice. The first one counts.
-            if !listed.insert(posting.external_id.as_str()) {
-                continue;
-            }
-            match stored(&transaction, posting)? {
-                None => {
-                    insert(&transaction, &with_pay(posting), now)?;
-                    outcome.added += 1;
-                }
-                Some(job) => {
-                    let mut posting = posting.clone();
-                    if posting.description.is_empty() {
-                        // It was fetched on its own; see `set_description`.
-                        posting.description.clone_from(&job.posting.description);
-                    }
-                    let posting = with_pay(&posting);
-                    if job.closed_at.is_some() || job.posting != posting {
-                        update(&transaction, &job, &posting)?;
-                        outcome.updated += 1;
-                    }
-                    transaction
-                        .prepare_cached("UPDATE jobs SET last_listed = ?2 WHERE id = ?1")?
-                        .execute(params![job.id, At(now)])?;
-                }
-            }
-        }
-        if complete {
-            for (id, external_id) in open_postings(&transaction, source)? {
-                if !listed.contains(external_id.as_str()) {
-                    transaction.execute(
-                        "UPDATE jobs SET closed_at = ?2 WHERE id = ?1",
-                        params![id, At(now)],
-                    )?;
-                    outcome.closed += 1;
-                }
-            }
-        }
+        let outcome = record(&transaction, source, postings, complete, now)?;
+        transaction.commit()?;
+        Ok(outcome)
+    }
+
+    /// Stores what a board published that the user does not watch. Its jobs
+    /// are kept closed, except those that were open: the user added them.
+    pub fn record_unwatched(
+        &mut self,
+        source: &str,
+        postings: &[Posting],
+        now: Timestamp,
+    ) -> Result<BoardOutcome> {
+        let transaction = self.write()?;
+        let added: Vec<i64> = open_postings(&transaction, source)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let outcome = record(&transaction, source, postings, false, now)?;
+        transaction.execute(
+            "UPDATE jobs SET closed_at = ?2 WHERE source = ?1 AND closed_at IS NULL
+                 AND id NOT IN (SELECT value FROM json_each(?3))",
+            params![source, At(now), serde_json::json!(added).to_string()],
+        )?;
         transaction.commit()?;
         Ok(outcome)
     }
@@ -284,15 +262,6 @@ impl Store {
         Ok(claimed > 0)
     }
 
-    /// The id and link of every posting from a source.
-    pub fn links(&self, source: &str) -> Result<Vec<(i64, String)>> {
-        Ok(self
-            .connection
-            .prepare("SELECT id, url FROM jobs WHERE source = ?1")?
-            .query_map([source], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-
     /// Every location that a listed posting has, each once.
     pub fn locations(&self) -> Result<Vec<String>> {
         Ok(self
@@ -385,16 +354,31 @@ impl Store {
             .optional()?)
     }
 
-    /// The newest posting with exactly this link.
+    /// The newest posting with exactly this link, or else the only one that the
+    /// link leads to.
     pub fn job_by_url(&self, url: &str) -> Result<Option<Job>> {
-        Ok(self
+        let exact = self
             .connection
             .query_row(
                 &format!("SELECT {COLUMNS} FROM {TABLES} WHERE j.url = ?1 ORDER BY j.id DESC"),
                 [url],
                 job_from_row,
             )
-            .optional()?)
+            .optional()?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let (page, _) = link_parts(url);
+        let near: Vec<(i64, String)> = self
+            .connection
+            .prepare("SELECT id, url FROM jobs WHERE substr(url, 1, length(?1)) = ?1")?
+            .query_map([page], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut fitting = near.iter().filter(|(_, posting)| leads_to(url, posting));
+        match (fitting.next(), fitting.next()) {
+            (Some((id, _)), None) => self.job(*id),
+            _ => Ok(None),
+        }
     }
 
     /// Hides a posting from the list, or shows it again.
@@ -417,6 +401,24 @@ impl Store {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// The page a link opens, and the parts that follow its address.
+fn link_parts(link: &str) -> (&str, impl Iterator<Item = &str>) {
+    let end = link.find(['?', '#']).unwrap_or(link.len());
+    let (page, rest) = link.split_at(end);
+    let parts = rest.split(['?', '&', '#']).filter(|part| !part.is_empty());
+    (page.trim_end_matches('/'), parts)
+}
+
+/// True when a link opens a posting. A shared link often has extra parts at its
+/// end. What the posting's own link has there must be in it too, because some
+/// boards put the job's id there.
+fn leads_to(link: &str, posting: &str) -> bool {
+    let (page, given) = link_parts(link);
+    let (own_page, mut own) = link_parts(posting);
+    let given: Vec<&str> = given.collect();
+    page == own_page && own.all(|part| given.contains(&part))
 }
 
 /// The `WHERE` part for a query, and its values in order.
@@ -481,6 +483,63 @@ fn stored(transaction: &Transaction<'_>, posting: &Posting) -> Result<Option<Job
         ))?
         .query_row(params![posting.source, posting.external_id], job_from_row)
         .optional()?)
+}
+
+/// Stores postings. See [`Store::record_board`].
+fn record(
+    transaction: &Transaction<'_>,
+    source: &str,
+    postings: &[Posting],
+    complete: bool,
+    now: Timestamp,
+) -> Result<BoardOutcome> {
+    if let Some(stray) = postings.iter().find(|posting| posting.source != source) {
+        return Err(StoreError::Invalid(format!(
+            "A job from {} arrived while reading {source}. Nothing was saved.",
+            stray.source
+        )));
+    }
+    let mut outcome = BoardOutcome::default();
+    let mut listed = HashSet::with_capacity(postings.len());
+    for posting in postings {
+        // Some boards list a posting twice. The first one counts.
+        if !listed.insert(posting.external_id.as_str()) {
+            continue;
+        }
+        match stored(transaction, posting)? {
+            None => {
+                insert(transaction, &with_pay(posting), now)?;
+                outcome.added += 1;
+            }
+            Some(job) => {
+                let mut posting = posting.clone();
+                if posting.description.is_empty() {
+                    // It was fetched on its own; see `set_description`.
+                    posting.description.clone_from(&job.posting.description);
+                }
+                let posting = with_pay(&posting);
+                if job.closed_at.is_some() || job.posting != posting {
+                    update(transaction, &job, &posting)?;
+                    outcome.updated += 1;
+                }
+                transaction
+                    .prepare_cached("UPDATE jobs SET last_listed = ?2 WHERE id = ?1")?
+                    .execute(params![job.id, At(now)])?;
+            }
+        }
+    }
+    if complete {
+        for (id, external_id) in open_postings(transaction, source)? {
+            if !listed.contains(external_id.as_str()) {
+                transaction.execute(
+                    "UPDATE jobs SET closed_at = ?2 WHERE id = ?1",
+                    params![id, At(now)],
+                )?;
+                outcome.closed += 1;
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 fn insert(transaction: &Transaction<'_>, posting: &Posting, now: Timestamp) -> Result<()> {

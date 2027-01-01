@@ -1,7 +1,14 @@
 import { useCallback, useMemo } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
-import type { Application, ApplicationDraft, BoardStatus, Job, Stage } from "../api/types.ts";
+import type {
+  Application,
+  ApplicationDraft,
+  BoardStatus,
+  Job,
+  MailStatus,
+  Stage,
+} from "../api/types.ts";
 import { navigate } from "../lib/router.ts";
 import { draftFromJob, draftOf, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -37,6 +44,11 @@ export const useHistory = (id: number) =>
 /** "Nothing found" is only true of boards that were read. */
 export const someUnread = (boards: BoardStatus[] | undefined): boolean =>
   !boards || boards.some((board) => board.error !== null || board.last_read === null);
+
+/** True when every mailbox was read and nothing failed, so that no news means no news. */
+export function isMailRead(mail: MailStatus): boolean {
+  return mail.failures.length === 0 && mail.accounts.every((each) => each.last_sync !== null);
+}
 
 /** Everything that depends on an application. */
 export function applicationsChanged(): Promise<void> {
@@ -161,12 +173,17 @@ export function useTracker() {
             label: m.common.undo,
             run: async () => {
               try {
-                await api.deleteApplication(added.id);
-                await applicationsChanged();
+                await saving.get(added.id);
+                await api.deleteApplication(added.id, added.updated_at);
                 notify.say(m.common.undone);
               } catch (error) {
-                notify.problem(messageOf(error));
+                notify.problem(
+                  isConflict(error)
+                    ? m.application.keptSinceAdded(added.company)
+                    : messageOf(error),
+                );
               }
+              await applicationsChanged();
             },
           });
           return added.id;

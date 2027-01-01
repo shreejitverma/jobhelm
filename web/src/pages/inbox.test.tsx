@@ -105,6 +105,41 @@ describe("email suggestions", () => {
     ).toBeVisible();
   });
 
+  it("are only all dealt with once the email was checked", async () => {
+    const server = useServer();
+    server.state.suggestions = [];
+    server.state.lastSync = null;
+    server.state.accounts = server.state.accounts.map((each) => ({ ...each, last_sync: null }));
+    const { user } = open("#/inbox");
+    expect(await screen.findByText(m.inbox.uncheckedTitle)).toBeVisible();
+    expect(screen.queryByText(m.inbox.emptyTitle)).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.inbox.check }));
+    expect(await screen.findByText(m.inbox.emptyTitle)).toBeVisible();
+    expect(changes(server).map(({ path }) => path)).toEqual(["/mail/sync"]);
+  });
+
+  it("are not all dealt with after a check that failed", async () => {
+    const server = useServer();
+    server.state.suggestions = [];
+    server.state.mailFailures = [
+      { address: "robin.ashdown@mail.example", folder: null, error: "It did not answer." },
+    ];
+    open("#/inbox");
+    expect(await screen.findByText(m.inbox.failedTitle)).toBeVisible();
+    expect(screen.getByText(/It did not answer\./)).toBeVisible();
+    expect(screen.queryByText(m.inbox.emptyTitle)).toBeNull();
+    expect(screen.getByRole("button", { name: m.inbox.check })).toBeVisible();
+  });
+
+  it("are not called all dealt with when the email status is unknown", async () => {
+    const server = useServer();
+    server.state.suggestions = [];
+    server.failNext("/mail", 500, { error: "Could not read the settings." });
+    open("#/inbox");
+    expect(await screen.findByText("Could not read the settings.")).toBeVisible();
+    expect(screen.queryByText(m.inbox.emptyTitle)).toBeNull();
+  });
+
   it("explain how to start when no email is connected", async () => {
     useServer("empty");
     open("#/inbox");

@@ -540,6 +540,66 @@ fn a_change_made_from_an_old_version_is_refused_and_loses_nothing() {
 }
 
 #[test]
+fn deleting_an_old_version_is_refused_and_loses_nothing() {
+    let mut store = Store::in_memory().unwrap();
+    let added = store
+        .add_application(&draft("Acme", "Nurse", Stage::Saved), days_ago(2))
+        .unwrap();
+    let mut noted = added.draft.clone();
+    noted.notes = "Ask about shifts".into();
+    let newer = change(&mut store, added.id, &noted, days_ago(1)).unwrap();
+
+    let refused = store.delete_application(added.id, added.updated_at);
+    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert_eq!(store.applications().unwrap(), std::slice::from_ref(&newer));
+    assert_eq!(store.history(added.id).unwrap().len(), 1);
+
+    store
+        .delete_application(added.id, newer.updated_at)
+        .unwrap();
+    assert_eq!(store.applications().unwrap(), vec![]);
+}
+
+#[test]
+fn a_link_with_extra_parts_finds_its_job_and_never_another() {
+    let mut store = Store::in_memory().unwrap();
+    let at = |id: &str, url: &str| Posting {
+        url: url.into(),
+        ..posting(id, "Nurse")
+    };
+    let all = [
+        at("1", "https://jobs.example/1"),
+        at("2", "https://careers.example/jobs?id=2"),
+        at("3", "https://twins.example/job/"),
+        at("4", "https://twins.example/job"),
+    ];
+    store.record_board(BOARD, &all, true, days_ago(1)).unwrap();
+    let found = |link: &str| {
+        let job = store.job_by_url(link).unwrap();
+        job.map(|job| job.posting.external_id)
+    };
+    for (link, expected) in [
+        ("https://jobs.example/1", Some("1")),
+        (
+            "https://jobs.example/1/?utm_source=a-friend#apply",
+            Some("1"),
+        ),
+        ("https://careers.example/jobs?utm_source=x&id=2", Some("2")),
+        ("https://twins.example/job", Some("4")),
+        // The id is another one, or is missing.
+        ("https://careers.example/jobs?id=3", None),
+        ("https://careers.example/jobs?id=22", None),
+        ("https://careers.example/jobs", None),
+        ("https://jobs.example/11", None),
+        ("https://jobs.example", None),
+        // Two jobs fit.
+        ("https://twins.example/job?from=x", None),
+    ] {
+        assert_eq!(found(link).as_deref(), expected, "{link}");
+    }
+}
+
+#[test]
 fn a_posting_knows_its_application_and_has_only_one() {
     let mut store = Store::in_memory().unwrap();
     store
@@ -568,7 +628,7 @@ fn a_posting_knows_its_application_and_has_only_one() {
     ));
     assert_eq!(store.applications().unwrap().len(), 1);
 
-    store.delete_application(first.id).unwrap();
+    store.delete_application(first.id, days_ago(0)).unwrap();
     assert_eq!(store.job(job).unwrap().unwrap().application_id, None);
 }
 
@@ -597,11 +657,11 @@ fn a_deleted_application_is_gone_everywhere() {
         .add_application(&draft("Acme", "Nurse", Stage::Applied), days_ago(1))
         .unwrap()
         .id;
-    store.delete_application(id).unwrap();
+    store.delete_application(id, days_ago(1)).unwrap();
     assert_eq!(store.applications().unwrap(), vec![]);
     for result in [
         store.history(id).map(|_| ()),
-        store.delete_application(id),
+        store.delete_application(id, days_ago(1)),
         change(
             &mut store,
             id,
@@ -1209,7 +1269,9 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
         store.delete_job(job.id, "manual", again.described_at),
         Err(StoreError::Conflict(_))
     ));
-    store.delete_application(application.id).unwrap();
+    store
+        .delete_application(application.id, application.updated_at)
+        .unwrap();
     assert!(matches!(
         store.delete_job(job.id, BOARD, again.described_at),
         Err(StoreError::NotFound(_))
@@ -1238,6 +1300,23 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
     ));
     let kept = store.job_by_url(&older.url).unwrap().unwrap();
     assert_ne!(kept.posting.description, "Older");
+}
+
+#[test]
+fn a_job_added_from_an_unwatched_board_stays_open() {
+    let mut store = Store::in_memory().unwrap();
+    let all = [posting("1", "Nurse"), posting("2", "Cook")];
+    store.record_unwatched(BOARD, &all, days_ago(3)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
+    store.add_job(&all[0], false, days_ago(3)).unwrap();
+
+    // Read again for another job, after the first one was taken down.
+    store
+        .record_unwatched(BOARD, &all[1..], days_ago(1))
+        .unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
+    store.reopen_board(BOARD, days_ago(1)).unwrap();
+    assert_eq!(titles(&store, &JobQuery::default()).len(), 2);
 }
 
 #[test]
@@ -1373,7 +1452,7 @@ fn a_referral_is_mentioned_once_after_a_week() {
         Err(StoreError::NotFound(_))
     ));
     store.link_person(ana, id).unwrap();
-    store.delete_application(id).unwrap();
+    store.delete_application(id, days_ago(0)).unwrap();
     assert_eq!(store.people().unwrap()[0].links, []);
 }
 

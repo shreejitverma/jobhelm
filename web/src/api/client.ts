@@ -195,7 +195,9 @@ export const api = {
   /** Fails with status 409 when the application has changed since `updated_at`. */
   updateApplication: (id: number, update: ApplicationUpdate) =>
     json<Application>("PUT", `/applications/${id}`, { body: update }),
-  deleteApplication: (id: number) => empty("DELETE", `/applications/${id}`),
+  /** Fails with status 409 when the application has changed since `updatedAt`. */
+  deleteApplication: (id: number, updatedAt: string) =>
+    empty("DELETE", `/applications/${id}?updated_at=${segment(updatedAt)}`),
   history: (id: number) => json<StageChange[]>("GET", `/applications/${id}/history`),
   people: () => json<Person[]>("GET", "/people"),
   peopleAt: (company: string) =>

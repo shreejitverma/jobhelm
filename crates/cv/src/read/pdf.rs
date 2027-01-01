@@ -12,9 +12,9 @@ use hayro_interpret::{
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 use hayro_syntax::object::dict::keys::CONTENTS;
-use hayro_syntax::object::{Array, Stream};
+use hayro_syntax::object::{Array, Object, Stream};
 use hayro_syntax::page::Page;
-use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
+use hayro_syntax::{DecryptionError, Filter, LoadPdfError, Pdf};
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 
 /// Most that one stream, and all streams together, may unpack to.
@@ -24,6 +24,8 @@ const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 const MAX_LAYERS: usize = 20;
 /// Filters that are far rarer than deflate today, and can unpack to many times their size.
 const OLD_FILTERS: &[&[u8]] = &[b"LZWDecode", b"LZW", b"RunLengthDecode", b"RL"];
+/// Those too long to turn up in packed data by chance, as `RL` does in one large file in a hundred.
+const LONG_OLD_FILTERS: &[&[u8]] = &[b"LZWDecode", b"LZW", b"RunLengthDecode"];
 /// More glyphs than this on all pages is not a CV.
 const MAX_GLYPHS: usize = 600_000;
 
@@ -40,6 +42,7 @@ pub(super) fn read(bytes: Vec<u8>, deadline: &Deadline) -> Result<(String, CvLay
         ) => CvError::Protected,
         _ => CvError::Damaged,
     })?;
+    check_filters(&pdf, deadline)?;
     let count = pdf.pages().len();
     if count > MAX_PAGES {
         return Err(CvError::TooManyPages(count));
@@ -162,16 +165,22 @@ fn is_name(mut written: &[u8], name: &[u8]) -> bool {
 
 /// Unpacks every stream in the raw file within one budget, and keeps nothing.
 fn check_streams(bytes: &[u8], deadline: &Deadline) -> Result<(), CvError> {
-    refuse_old_filters(bytes)?;
+    refuse_names(bytes, LONG_OLD_FILTERS)?;
     let mut budget = Budget::new(MAX_TOTAL_BYTES);
     let mut at = 0;
+    let mut in_data = false;
     while let Some(found) = bytes[at..]
         .windows(6)
         .position(|window| window == b"stream")
     {
-        let start = at + found;
-        at = start + 6;
-        if bytes[..start].ends_with(b"end") {
+        let before = &bytes[at..at + found];
+        at += found + 6;
+        let is_end = before.ends_with(b"end");
+        if !(in_data && is_end) {
+            refuse_names(before, OLD_FILTERS)?;
+        }
+        in_data = !is_end;
+        if is_end {
             continue;
         }
         deadline.check()?;
@@ -186,14 +195,30 @@ fn check_streams(bytes: &[u8], deadline: &Deadline) -> Result<(), CvError> {
             .unwrap_or(data);
         unpack(data, 0, &mut budget, deadline)?;
     }
+    refuse_names(&bytes[at..], OLD_FILTERS)
+}
+
+const OLD_COMPRESSION: CvError = CvError::Unsupported("PDFs with this old kind of compression");
+
+fn refuse_names(bytes: &[u8], names: &[&[u8]]) -> Result<(), CvError> {
+    if has_name(bytes, names) {
+        return Err(OLD_COMPRESSION);
+    }
     Ok(())
 }
 
-fn refuse_old_filters(bytes: &[u8]) -> Result<(), CvError> {
-    if has_name(bytes, OLD_FILTERS) {
-        return Err(CvError::Unsupported(
-            "PDFs with this old kind of compression",
-        ));
+/// Looks at the filters as the PDF reader understands them, before any page is unpacked.
+fn check_filters(pdf: &Pdf, deadline: &Deadline) -> Result<(), CvError> {
+    for object in pdf.objects() {
+        deadline.check()?;
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        let is_old =
+            |filter: &Filter| matches!(filter, Filter::LzwDecode | Filter::RunLengthDecode);
+        if stream.filters().iter().any(is_old) {
+            return Err(OLD_COMPRESSION);
+        }
     }
     Ok(())
 }
@@ -223,7 +248,7 @@ fn unpack(
         // Packed objects start with their numbers, and one of them can be the name of a filter.
         let first = unpacked.iter().find(|byte| !is_space(**byte));
         if first.is_some_and(|byte| byte.is_ascii_digit() || *byte == b'%') {
-            refuse_old_filters(&unpacked)?;
+            refuse_names(&unpacked, OLD_FILTERS)?;
         }
         unpack(&unpacked, layer + 1, budget, deadline)?;
     }
@@ -1042,6 +1067,24 @@ mod tests {
             matches!(result, Ok(_) | Err(CvError::TimedOut)),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn the_name_of_an_old_filter_inside_data_is_not_a_filter() {
+        let words = text_at(&[(72, 700, "Ana Ruiz")]);
+        let image = "<</Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Length 4>>stream\n/RL \nendstream";
+        let content = format!("% /RL \n{words}");
+        let file = pdf(&[content.as_bytes()], "", image);
+        assert_eq!(read(&file, "cv.pdf").unwrap().text, "Ana Ruiz");
+
+        // Strings that look like the edges of a stream do not hide a real one.
+        let hidden = "/X(stream)/Filter/RL/Y(endstream)";
+        for file in [
+            pdf(&[words.as_bytes()], hidden, "<<>>"),
+            pdf(&[words.as_bytes()], "/Filter 5 0 R", "/RL"),
+        ] {
+            assert_eq!(read(&file, "cv.pdf"), Err(OLD_COMPRESSION));
+        }
     }
 
     #[test]

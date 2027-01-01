@@ -186,6 +186,8 @@ export const m = {
       n === 0 ? "Nothing needs you right now." : `${count(n, "thing needs", "things need")} you.`,
     summaryHint: "Start at the top. You do not have to do it all today.",
     allClear: "You are up to date. Look at new jobs, or take a break.",
+    mailUnread: "Your email still needs a check.",
+    mailUnreadHint: "Employers may have written. Open Inbox to check.",
     emailsTitle: "Emails waiting for you",
     emailsHint: "Nothing changes until you approve.",
     review: "Review",
@@ -542,6 +544,8 @@ export const m = {
     missing: "This application is no longer here.",
     changedElsewhere: (company: string) =>
       `${company} changed somewhere else, so this was not saved. You now see it as it is. Make your change again if you still want it.`,
+    keptSinceAdded: (company: string) =>
+      `The application to ${company} has changed since you added it, so it was kept. To remove it, open it in Pipeline.`,
     conflictTitle: "This application changed somewhere else",
     conflictBody:
       "It changed in another window, or through an email you approved, after you opened it here. What you typed is still below and is not saved yet.",
@@ -602,6 +606,12 @@ export const m = {
     viewApplication: "View",
     emptyTitle: "All caught up",
     emptyBody: "New emails from employers will wait here for you to approve.",
+    uncheckedTitle: "Your email has not been checked yet",
+    uncheckedBody: (addresses: string) =>
+      `JobHelm has not looked for replies in ${addresses}. Check now to see if an employer has written.`,
+    failedTitle: "The last check did not read all your email",
+    failedBody:
+      "Replies from employers may be missing here. See the reason above. Check again, or connect the account again in Settings.",
     noAccountTitle: "Connect your email",
     noAccountBody:
       "JobHelm can spot replies from employers and suggest updates. It only reads, and you approve every change.",

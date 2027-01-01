@@ -8,11 +8,7 @@ use std::{
 use jobhelm_core::{Store, StoreError};
 
 use crate::{
-    Kind, Problem,
-    boards::{LastBoard, RefreshStatus},
-    jobs::Places,
-    secrets::Secrets,
-    secrets::SecretsError,
+    Kind, Problem, boards::RefreshStatus, jobs::Places, secrets::Secrets, secrets::SecretsError,
     services::Services,
 };
 
@@ -30,7 +26,6 @@ struct Inner {
     /// Held while accounts are read or changed, so that they take turns.
     mail: tokio::sync::Mutex<()>,
     places: Mutex<Places>,
-    last_board: Mutex<Option<LastBoard>>,
     quitting: tokio::sync::watch::Sender<bool>,
 }
 
@@ -50,7 +45,6 @@ impl App {
             refresh: Mutex::default(),
             mail: tokio::sync::Mutex::default(),
             places: Mutex::default(),
-            last_board: Mutex::default(),
             quitting: tokio::sync::watch::Sender::new(false),
         }))
     }
@@ -93,11 +87,6 @@ impl App {
 
     pub(crate) fn places(&self) -> MutexGuard<'_, Places> {
         lock(&self.0.places)
-    }
-
-    /// The board that was read last for a single job.
-    pub(crate) fn last_board(&self) -> MutexGuard<'_, Option<LastBoard>> {
-        lock(&self.0.last_board)
     }
 
     /// Ends the program, unless it is in the middle of something and the user

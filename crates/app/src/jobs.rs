@@ -235,17 +235,24 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
         ));
     }
     if !url.is_empty() {
-        let known = find_stored(app, &url).await?;
+        let mut known = stored(app, &url).await?;
+        if known.is_none() && text.is_empty() {
+            read_for(app, &url).await?;
+            known = stored(app, &url).await?;
+            if known.is_none() {
+                return Err(needs_text(
+                    "JobHelm could not find this job on the employer's page.",
+                ));
+            }
+        }
         if let Some(job) = known.filter(|job| job.posting.source != ADDED || text.is_empty()) {
-            return finish(app, job, false).await;
+            return keep(app, job).await;
         }
     }
-    let posting = if text.is_empty() {
-        if url.is_empty() {
+    let posting = {
+        if text.is_empty() {
             return Err(Problem::invalid("Paste a link or the text of the job."));
         }
-        boards::posting_at(app, &url).await?
-    } else {
         let (title, company) = (given(&new.title), given(&new.company));
         if title.is_empty() || company.is_empty() {
             return Err(Problem::invalid("Add the job title and the employer."));
@@ -275,26 +282,49 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
     finish(app, job, is_new).await
 }
 
-/// The stored job behind a link. A shared link can have extra parts that the
-/// stored one does not.
-pub(crate) async fn find_stored(app: &App, url: &str) -> Result<Option<Job>, Problem> {
-    let source = app.services().board_key(url);
+async fn stored(app: &App, url: &str) -> Result<Option<Job>, Problem> {
     let url = url.to_owned();
-    app.with_store(move |store| {
-        if let Some(job) = store.job_by_url(&url)? {
-            return Ok(Some(job));
-        }
-        let Some(source) = source else {
-            return Ok(None);
-        };
-        let links = store.links(&source)?;
-        let all = links.iter().map(|(_, link)| link.as_str());
-        match boards::find_by_link(all, &url) {
-            Some(index) => store.job(links[index].0),
-            None => Ok(None),
-        }
+    app.with_store(move |store| store.job_by_url(&url)).await
+}
+
+/// Reads the board behind a link, if JobHelm may, so that the job is stored.
+async fn read_for(app: &App, url: &str) -> Result<(), Problem> {
+    let Some(key) = app.services().board_key(url) else {
+        return Err(needs_text(
+            why_not_readable(url).unwrap_or("JobHelm cannot read this site."),
+        ));
+    };
+    let read = boards::read_for_job(app, key).await?;
+    if read.too_soon_until.is_some() {
+        return Err(needs_text(
+            "JobHelm asked this employer for its jobs a short while ago, and does not have this one.",
+        ));
+    }
+    match read.error {
+        // Some of it was read, and the job may be there.
+        Some(error) if stored(app, url).await?.is_none() => Err(needs_text(&error)),
+        _ => Ok(()),
+    }
+}
+
+/// Keeps a job from a board. When the board is not watched, its jobs are
+/// closed, and this one opens. Its text is fetched if the board left it out.
+async fn keep(app: &App, job: Job) -> Result<AddedJob, Problem> {
+    let is_new = job.closed_at.is_some()
+        && job.posting.source != ADDED
+        && !boards::is_watched(app, &job.posting.source).await?;
+    if !is_new {
+        return finish(app, job, false).await;
+    }
+    let posting = job.posting;
+    let (job, _) = app
+        .with_store(move |store| store.add_job(&posting, false, Timestamp::now()))
+        .await?;
+    let opened = open(app, job.id).await?;
+    Ok(AddedJob {
+        job: opened,
+        ..finish(app, job, true).await?
     })
-    .await
 }
 
 async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> {

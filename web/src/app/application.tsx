@@ -344,12 +344,19 @@ function EditApplication({
     setDeleting(true);
     setDeleteError(undefined);
     try {
-      await api.deleteApplication(application.id);
+      await api.deleteApplication(base.id, updated_at);
       notify.say(m.application.deleted(application.company));
       onClose();
       // Its history is gone too, so that is not asked for again.
       await invalidate("applications", "overview", "jobs");
     } catch (error) {
+      if (isConflict(error)) {
+        const all = await api.applications().catch(() => []);
+        const now = all.find((each) => each.id === base.id);
+        if (now && changed) setNewer(now);
+        else if (now) continueFrom(now, {});
+        void applicationsChanged();
+      }
       setDeleteError(messageOf(error));
       setDeleting(false);
     }
