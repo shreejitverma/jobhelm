@@ -287,6 +287,18 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
     let found = check("https://boards.example/acme/3/?from=a-friend").await;
     assert!(found.unwrap().0.contains("Not in your CV: QuickBooks"));
 
+    // A job that is stored is found by a shared link too, without reading its board.
+    home.services.board_reads.lock().unwrap().clear();
+    let mut stored = posting("6", "Porter");
+    stored.description = "You must know SAP.".into();
+    let mut store = Store::open(&home.data().join("jobhelm.db")).unwrap();
+    store
+        .record_board("greenhouse:acme", &[stored], true, Timestamp::now())
+        .unwrap();
+    let found = check("https://boards.example/acme/6?from=a-friend").await;
+    assert!(found.unwrap().0.contains("Not in your CV: SAP"));
+    assert!(home.services.board_reads.lock().unwrap().is_empty());
+
     for unknown in [
         "https://boards.example/acme?job=3",
         "https://news.example/1",

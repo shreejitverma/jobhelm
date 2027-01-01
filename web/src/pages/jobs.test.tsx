@@ -74,6 +74,14 @@ describe("the Jobs page", () => {
     expect((await titles()).length).toBeGreaterThan(20);
   });
 
+  it("does not say there is nothing when a board could not be read", async () => {
+    const server = useServer();
+    const [board] = server.state.boards;
+    if (board) board.error = "It did not answer.";
+    open("#/jobs?text=astronaut");
+    expect(await screen.findByText(m.jobs.noneUnread)).toBeVisible();
+  });
+
   it("saves a job to the pipeline, and can undo it", async () => {
     const server = useServer();
     const before = server.state.applications.length;
@@ -244,5 +252,38 @@ describe("adding a job", () => {
     expect(within(detail).getByRole("heading", { name: "Night nurse" })).toBeVisible();
     expect(within(detail).getByText(new RegExp(m.jobs.addedByYou))).toBeVisible();
     expect(server.state.jobs.at(-1)).toMatchObject({ source: "added", company: "Initech Care" });
+  });
+
+  it("removes one only as the user saw it, and Undo never replaces a newer one", async () => {
+    const server = useServer();
+    const { user } = open("#/jobs");
+    await user.click(await screen.findByRole("button", { name: m.addJob.open }));
+    await user.type(screen.getByLabelText(m.addJob.url), "https://jobs.example.org/7");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    await user.click(await screen.findByLabelText(m.addJob.text));
+    await user.paste("Night nurse\n\nYou will look after patients.");
+    await user.type(screen.getByLabelText(m.addJob.company), "Initech Care");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    const remove = async () =>
+      user.click(await screen.findByRole("button", { name: m.common.remove }));
+    await screen.findByRole("article", { name: m.jobs.detailLabel });
+    const added = server.state.jobs.at(-1);
+    if (!added) throw new Error("no job");
+
+    server.state.jobs = server.state.jobs.map((job) =>
+      job === added ? { ...job, described_at: "2030-01-01T00:00:00Z" } : job,
+    );
+    await remove();
+    expect(await screen.findByText(/changed in another window/)).toBeVisible();
+    expect(server.state.jobs.some((job) => job.id === added.id)).toBe(true);
+
+    await waitFor(async () => {
+      await remove();
+      expect(server.state.jobs.some((job) => job.id === added.id)).toBe(false);
+    });
+    server.state.jobs.push({ ...added, id: 5_000, description: "Newer text" });
+    await user.click(await screen.findByRole("button", { name: m.common.undo }));
+    expect(await screen.findByText(/added again in the meantime/)).toBeVisible();
+    expect(server.state.jobs.at(-1)?.description).toBe("Newer text");
   });
 });

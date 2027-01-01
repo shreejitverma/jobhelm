@@ -23,4 +23,9 @@ company?: string | null,
 /**
  * Where it is.
  */
-location?: string | null, };
+location?: string | null, 
+/**
+ * Refuse when it is there already, instead of bringing it up to date. Undo
+ * uses this, so that it never replaces something newer.
+ */
+must_be_new?: boolean, };

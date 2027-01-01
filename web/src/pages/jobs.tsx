@@ -3,7 +3,7 @@ import { api, type JobSearch, jobQueryString } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
 import type { Job, JobList, Level, Workplace } from "../api/types.ts";
 import { AddJob } from "../app/add-job.tsx";
-import { useApplications, useBoards, useJob, useTracker } from "../app/data.ts";
+import { someUnread, useApplications, useBoards, useJob, useTracker } from "../app/data.ts";
 import { daysUp, JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
 import { usePanels } from "../app/panels.tsx";
 import { PeopleHere } from "../app/people.tsx";
@@ -139,7 +139,11 @@ export function JobsPage() {
         {(page) => {
           const empty = page.items.length === 0;
           const list = empty ? (
-            <NoJobs watching={boards.data?.length !== 0} onClear={clear} />
+            <NoJobs
+              watching={boards.data?.length !== 0}
+              unread={someUnread(boards.data)}
+              onClear={clear}
+            />
           ) : (
             <>
               <ul aria-label={m.jobs.listLabel} className="divide-y rounded-card border bg-card">
@@ -199,9 +203,21 @@ export function JobsPage() {
   );
 }
 
-function NoJobs({ watching, onClear }: { watching: boolean; onClear: () => void }) {
+function NoJobs({
+  watching,
+  unread,
+  onClear,
+}: {
+  watching: boolean;
+  unread: boolean;
+  onClear: () => void;
+}) {
   return watching ? (
-    <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
+    <EmptyState
+      icon="search"
+      title={m.jobs.noneTitle}
+      body={unread ? m.jobs.noneUnread : m.jobs.noneBody}
+    >
       <Button onClick={onClear}>{m.jobs.clear}</Button>
     </EmptyState>
   ) : (

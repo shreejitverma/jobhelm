@@ -9,6 +9,7 @@ import type {
   Suggestion,
 } from "../api/types.ts";
 import {
+  someUnread,
   useApplications,
   useBoards,
   useOverview,
@@ -378,17 +379,19 @@ function NewJobs() {
             return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
           }
           const none = boards.data?.length === 0;
+          const unread = someUnread(boards.data);
+          const [title, body] = none
+            ? [m.today.noBoardsTitle, m.today.noBoardsBody]
+            : unread
+              ? [m.today.notAllRead, m.today.notAllReadBody]
+              : [m.today.noNewJobs, m.today.noNewJobsBody];
           return (
-            <EmptyState
-              icon="jobs"
-              title={none ? m.today.noBoardsTitle : m.today.noNewJobs}
-              body={none ? m.today.noBoardsBody : m.today.noNewJobsBody}
-            >
+            <EmptyState icon="jobs" title={title} body={body}>
               <LinkButton
                 look={none ? "primary" : "secondary"}
                 href={href("settings", { section: "boards" })}
               >
-                {m.today.addBoards}
+                {unread && !none ? m.today.seeBoards : m.today.addBoards}
               </LinkButton>
             </EmptyState>
           );

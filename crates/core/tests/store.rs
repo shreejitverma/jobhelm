@@ -5,7 +5,7 @@
     reason = "a panic in a test helper is the failure report"
 )]
 
-use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use jobhelm_core::{
     Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, FoundThrough,
     ImportDone, JobQuery, Level, PersonDraft, Posting, Reply, Signal, SourceVerdict, Stage,
@@ -1184,9 +1184,9 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
         source: "manual".into(),
         ..posting("1", "Nurse")
     };
-    let (job, new) = store.add_job(&mine, days_ago(3)).unwrap();
+    let (job, new) = store.add_job(&mine, false, days_ago(3)).unwrap();
     assert!(new);
-    let (again, new) = store.add_job(&mine, days_ago(2)).unwrap();
+    let (again, new) = store.add_job(&mine, false, days_ago(2)).unwrap();
     assert_eq!((again.id, new), (job.id, false));
     store.record_board(BOARD, &[], true, days_ago(1)).unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
@@ -1195,16 +1195,57 @@ fn an_added_job_stays_and_can_be_removed_until_it_is_applied_for() {
     linked.job_id = Some(job.id);
     let application = store.add_application(&linked, days_ago(1)).unwrap();
     assert!(matches!(
-        store.delete_job(job.id, "manual"),
+        store.delete_job(job.id, "manual", again.described_at),
         Err(StoreError::Conflict(_))
     ));
     store.delete_application(application.id).unwrap();
     assert!(matches!(
-        store.delete_job(job.id, BOARD),
+        store.delete_job(job.id, BOARD, again.described_at),
         Err(StoreError::NotFound(_))
     ));
-    store.delete_job(job.id, "manual").unwrap();
+    // The first page shows the text from before it was added again.
+    for stale in [None, job.described_at] {
+        assert!(matches!(
+            store.delete_job(job.id, "manual", stale),
+            Err(StoreError::Conflict(_))
+        ));
+    }
+    store
+        .delete_job(job.id, "manual", again.described_at)
+        .unwrap();
     assert_eq!(store.job(job.id).unwrap(), None);
+
+    // Undo brings it back, but never over one that was added in the meantime.
+    store.add_job(&mine, true, days_ago(1)).unwrap();
+    let older = Posting {
+        description: "Older".into(),
+        ..mine
+    };
+    assert!(matches!(
+        store.add_job(&older, true, days_ago(0)),
+        Err(StoreError::Conflict(_))
+    ));
+    let kept = store.job_by_url(&older.url).unwrap().unwrap();
+    assert_ne!(kept.posting.description, "Older");
+}
+
+#[test]
+fn a_description_is_asked_for_once_at_a_time() {
+    let mut store = Store::in_memory().unwrap();
+    store
+        .record_board(BOARD, &[posting("1", "Nurse")], true, days_ago(9))
+        .unwrap();
+    let id = store.jobs(&JobQuery::default()).unwrap().items[0].id;
+    let minute = SignedDuration::from_mins(1);
+    let at = days_ago(1);
+    assert!(store.claim_description(id, minute, at).unwrap());
+    let soon = at + SignedDuration::from_secs(59);
+    assert!(!store.claim_description(id, minute, soon).unwrap());
+    let later = at + SignedDuration::from_secs(61);
+    assert!(store.claim_description(id, minute, later).unwrap());
+    // The clock was ahead then, and is right now.
+    assert!(store.claim_description(id, minute, days_ago(2)).unwrap());
+    assert!(!store.claim_description(id + 1, minute, later).unwrap());
 }
 
 // People
@@ -1257,9 +1298,13 @@ fn people_are_found_by_company_however_it_is_written() {
         store.add_person(&person(" ", "Acme"), days_ago(1)),
         Err(StoreError::Invalid(_))
     ));
-    store.delete_person(ana.id).unwrap();
+    assert!(matches!(
+        store.delete_person(ana.id, ana.updated_at),
+        Err(StoreError::Conflict(_))
+    ));
+    store.delete_person(ana.id, moved.updated_at).unwrap();
     for missing in [
-        store.delete_person(ana.id),
+        store.delete_person(ana.id, moved.updated_at),
         store
             .update_person(ana.id, &person("Ana", ""), days_ago(1), days_ago(0))
             .map(drop),
@@ -1428,13 +1473,13 @@ fn one_cv_is_always_the_main_one() {
     assert_eq!(store.cv::<String>(None).unwrap().unwrap().1, "text 3");
     let stale = store.replace_cv(second.id, "", &"x", days_ago(4), days_ago(0));
     assert!(matches!(stale, Err(StoreError::Conflict(_))));
-    store.delete_cv(second.id).unwrap();
+    store.delete_cv(second.id, days_ago(1)).unwrap();
     assert!(store.cvs().unwrap()[0].is_main);
     assert!(matches!(
         store.cv::<String>(Some(second.id)),
         Err(StoreError::NotFound("CV"))
     ));
-    store.delete_cv(first.id).unwrap();
+    store.delete_cv(first.id, first.changed_at).unwrap();
     assert_eq!(store.cvs().unwrap(), []);
 }
 
@@ -1447,7 +1492,7 @@ fn an_application_remembers_the_cv_that_was_sent() {
     let id = store.add_application(&sent, days_ago(4)).unwrap().id;
     store.rename_cv(cv, "Hospital").unwrap();
     assert_eq!(store.cvs().unwrap()[0].applications, 1);
-    store.delete_cv(cv).unwrap();
+    store.delete_cv(cv, days_ago(5)).unwrap();
     let mut application = store.applications().unwrap().remove(0);
     assert_eq!(application.draft.cv_id, None);
     assert_eq!(application.cv_name.as_deref(), Some("Hospital"));
@@ -1613,7 +1658,13 @@ fn notes_stay_with_their_cv() {
     store
         .set_cv_answer(cv, question, "Again", None, days_ago(1))
         .unwrap();
-    store.delete_cv(cv).unwrap();
+    let info = store.cvs().unwrap().remove(0);
+    assert_eq!(info.changed_at, days_ago(1), "the note is newer");
+    assert!(matches!(
+        store.delete_cv(cv, info.updated_at),
+        Err(StoreError::Conflict(_))
+    ));
+    store.delete_cv(cv, info.changed_at).unwrap();
     assert!(matches!(
         store.cv_answers(cv),
         Err(StoreError::NotFound("CV"))

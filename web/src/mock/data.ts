@@ -18,6 +18,9 @@ import type {
 import { addDays, today } from "../lib/format.ts";
 import { EMPLOYERS, makeJobs, rulesOf } from "./jobs.ts";
 
+/** When it changed is worked out from its notes too, so it is not kept. */
+export type StoredCv = Omit<SavedCv, "changed_at">;
+
 export type State = {
   jobs: Job[];
   applications: Application[];
@@ -26,7 +29,7 @@ export type State = {
   boards: BoardStatus[];
   accounts: MailAccountStatus[];
   lastSync: string | null;
-  cvs: SavedCv[];
+  cvs: StoredCv[];
   people: Person[];
   /** Reminders the user has dealt with, as `application-person`. */
   reminded: Set<string>;

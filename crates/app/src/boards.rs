@@ -57,6 +57,9 @@ struct Log {
     /// Something to ask the user about, which is not a failure.
     #[serde(default)]
     question: Option<String>,
+    /// The last read found no such board.
+    #[serde(default)]
+    is_gone: bool,
 }
 
 impl Log {
@@ -230,13 +233,11 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
         .ok_or_else(|| Problem::from(StoreError::NotFound("board")))
 }
 
-/// Takes back following a board that turned out not to be there.
+/// Takes back following a board that turned out not to be there. How the read
+/// went stays, so that trying again does not ask the service too often.
 async fn forget(app: &App, key: String) -> Result<(), Problem> {
-    app.with_store(move |store| {
-        store.remove(&format!("{LOG}{key}"))?;
-        store.remove(&format!("{WATCHED}{key}"))
-    })
-    .await
+    app.with_store(move |store| store.remove(&format!("{WATCHED}{key}")))
+        .await
 }
 
 pub(crate) async fn is_watched(app: &App, key: &str) -> Result<bool, Problem> {
@@ -320,7 +321,7 @@ pub(crate) async fn posting_at(app: &App, url: &str) -> Result<Posting, Problem>
         };
         if !claimed {
             return Err(needs_text(
-                "JobHelm read this employer's jobs a short while ago, and this one was not there.",
+                "JobHelm read this employer's jobs a short while ago, and may not ask again so soon.",
             ));
         }
         let read = app.services().read_board(&key, None).await;
@@ -495,7 +496,7 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
         let now = Timestamp::now();
         let log_key = format!("{LOG}{key}");
         let mut log: Log = store.get(&log_key)?.unwrap_or_default();
-        let mut is_gone = false;
+        log.is_gone = matches!(board, Err(SourceError::NotFound { .. }));
         let outcome = match board {
             Ok(board) => {
                 // A feed is never complete, and that is no failure.
@@ -512,7 +513,6 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
                 outcome
             }
             Err(error) => {
-                is_gone = matches!(error, SourceError::NotFound { .. });
                 log.error = Some(said(&error));
                 log.question = None;
                 BoardOutcome::default()
@@ -525,7 +525,7 @@ async fn read_one(app: App, key: String) -> Result<Read, Problem> {
         Ok(Read {
             outcome,
             skipped: false,
-            is_gone,
+            is_gone: log.is_gone,
             error: log.error,
         })
     })
@@ -566,6 +566,7 @@ fn claim(store: &mut Store, key: &str, rules: Option<&BoardRules>) -> Result<Cla
     if log.next_read(rules, now).is_some() {
         return Ok(Claim::Leave(Read {
             skipped: true,
+            is_gone: log.is_gone,
             error: log.error,
             ..Read::default()
         }));

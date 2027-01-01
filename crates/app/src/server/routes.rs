@@ -6,7 +6,7 @@ use axum::{
     body::Body as Backup,
     extract::{
         DefaultBodyLimit, FromRequest, FromRequestParts, Multipart, Path, Query, Request, State,
-        rejection::{JsonRejection, QueryRejection},
+        rejection::JsonRejection,
     },
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -162,6 +162,25 @@ fn not_understood() -> Problem {
     Problem::invalid("JobHelm did not understand that request. Reload the page and try again.")
 }
 
+/// The version the user was looking at, as `?based_on=` in the address of a
+/// change that would otherwise replace or remove something newer.
+struct Based(Timestamp);
+
+impl<S: Send + Sync> FromRequestParts<S> for Based {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Problem> {
+        #[derive(Deserialize)]
+        struct Given {
+            based_on: Timestamp,
+        }
+        let given = Query::<Given>::from_request_parts(parts, state).await;
+        given
+            .map(|Query(Given { based_on })| Self(based_on))
+            .map_err(|_| not_understood())
+    }
+}
+
 /// A part of the address, such as an id.
 struct Part<T>(T);
 
@@ -195,8 +214,8 @@ async fn add_job(State(app): State<App>, Body(new): Body<NewJob>) -> Answer<Adde
     Ok(Json(jobs::add(&app, new).await?))
 }
 
-async fn remove_job(State(app): State<App>, Part(id): Part<i64>) -> Done {
-    jobs::remove(&app, id).await?;
+async fn remove_job(State(app): State<App>, Part(id): Part<i64>, Based(based_on): Based) -> Done {
+    jobs::remove(&app, id, Some(based_on)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -422,8 +441,13 @@ async fn update_person(
     Ok(Json(updated.await?))
 }
 
-async fn delete_person(State(app): State<App>, Part(id): Part<i64>) -> Done {
-    app.with_store(move |store| store.delete_person(id)).await?;
+async fn delete_person(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Based(based_on): Based,
+) -> Done {
+    app.with_store(move |store| store.delete_person(id, based_on))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -586,19 +610,12 @@ async fn add_cv(
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
-/// What the user was looking at when they made a change.
-#[derive(Deserialize)]
-struct Based {
-    based_on: Timestamp,
-}
-
 async fn replace_cv(
     State(app): State<App>,
     Part(id): Part<i64>,
-    based: Result<Query<Based>, QueryRejection>,
+    Based(based_on): Based,
     request: Request,
 ) -> Answer<SavedCv> {
-    let Query(Based { based_on }) = based.map_err(|_| not_understood())?;
     let arrived = arrived_cv(request).await?;
     Ok(Json(cv::replace(&app, id, arrived, based_on).await?))
 }
@@ -618,8 +635,9 @@ async fn set_main_cv(State(app): State<App>, Part(id): Part<i64>) -> Answer<CvIn
     ))
 }
 
-async fn delete_cv(State(app): State<App>, Part(id): Part<i64>) -> Done {
-    app.with_store(move |store| store.delete_cv(id)).await?;
+async fn delete_cv(State(app): State<App>, Part(id): Part<i64>, Based(based_on): Based) -> Done {
+    app.with_store(move |store| store.delete_cv(id, based_on))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

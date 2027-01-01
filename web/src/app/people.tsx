@@ -229,6 +229,14 @@ export function PersonDialog({
   const changed = JSON.stringify(draft) !== JSON.stringify(first);
   const set = (change: Partial<PersonDraft>) => setDraft({ ...draft, ...change });
 
+  /** Makes the next try start from the newest version. If that fails, the next try says so. */
+  const rebase = async (id: number) => {
+    const all = await api.people().catch(() => []);
+    const now = all.find((each) => each.id === id);
+    if (now) setBased(now.updated_at);
+    void peopleChanged();
+  };
+
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!draft.name.trim()) {
@@ -250,8 +258,7 @@ export function PersonDialog({
       setBusy(false);
       // Changed in another window: saving again is then the user's own choice.
       if (person && isConflict(error)) {
-        const now = (await api.people()).find((each) => each.id === person.id);
-        if (now) setBased(now.updated_at);
+        await rebase(person.id);
       }
     }
   };
@@ -260,7 +267,7 @@ export function PersonDialog({
     if (!person) return;
     setBusy(true);
     try {
-      await api.deletePerson(person.id);
+      await api.deletePerson(person.id, based);
       await peopleChanged();
       notify.say(m.people.removed(person.name));
       onClose();
@@ -268,6 +275,7 @@ export function PersonDialog({
       setAsking(null);
       setFailure(messageOf(error));
       setBusy(false);
+      if (isConflict(error)) await rebase(person.id);
     }
   };
 

@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use crate::{
     App, Kind, Problem, boards,
     cv::{self, ChosenJob, JobChoice},
-    data, export, mail,
+    data, export, jobs, mail,
     secrets::Secrets,
     server::{self, AssetSource},
     services::Services,
@@ -493,8 +493,7 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
             fs::read_to_string(file).map_err(|error| unreadable(file, &error))
         };
     }
-    let url = job.to_owned();
-    if let Some(job) = app.with_store(move |store| store.job_by_url(&url)).await? {
+    if let Some(job) = jobs::find_stored(app, job).await? {
         return stored_job(app, job.id).await;
     }
     let posting = boards::posting_at(app, job).await.map_err(|problem| {

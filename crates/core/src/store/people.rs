@@ -155,13 +155,14 @@ impl Store {
     }
 
     /// Forgets a person.
-    pub fn delete_person(&mut self, id: i64) -> Result<()> {
-        let deleted = self
-            .connection
-            .execute("DELETE FROM people WHERE id = ?1", [id])?;
-        if deleted == 0 {
-            return Err(StoreError::NotFound("person"));
-        }
+    ///
+    /// `based_on` is the [`Person::updated_at`] that the user was looking at, so
+    /// that notes added in another window are not lost unseen.
+    pub fn delete_person(&mut self, id: i64, based_on: Timestamp) -> Result<()> {
+        let transaction = self.write()?;
+        check_based_on(find(&transaction, id)?.updated_at, based_on)?;
+        transaction.execute("DELETE FROM people WHERE id = ?1", [id])?;
+        transaction.commit()?;
         Ok(())
     }
 

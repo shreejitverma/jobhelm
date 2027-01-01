@@ -231,6 +231,15 @@ describe("remembering achievements", () => {
 });
 
 describe("a word the user knows", () => {
+  it("is only called kept when that worked", async () => {
+    const server = useServer();
+    server.failNext("/cv/words", 500, { error: "JobHelm could not save that." });
+    const { user } = open("#/cv");
+    await user.click(await screen.findByRole("button", { name: m.cv.wordRight("rota") }));
+    expect(await screen.findByText("JobHelm could not save that.")).toBeVisible();
+    expect(screen.queryByText(m.cv.wordKept("rota"))).toBeNull();
+  });
+
   it("is not asked about again, and can be removed in Settings", async () => {
     useServer();
     const { user } = open("#/cv");

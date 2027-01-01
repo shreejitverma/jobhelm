@@ -25,6 +25,10 @@ is_main: boolean,
  */
 updated_at: string, 
 /**
+ * When its text or one of its notes last changed.
+ */
+changed_at: string, 
+/**
  * Applications it was sent with.
  */
 applications: number, };

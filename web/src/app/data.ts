@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate, peekResource, setResource, useResource } from "../api/store.ts";
-import type { Application, ApplicationDraft, Job, Stage } from "../api/types.ts";
+import type { Application, ApplicationDraft, BoardStatus, Job, Stage } from "../api/types.ts";
 import { navigate } from "../lib/router.ts";
 import { draftFromJob, draftOf, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
@@ -33,6 +33,10 @@ export const useHistory = (id: number) =>
     `history?${id}`,
     useCallback(() => api.history(id), [id]),
   );
+
+/** "Nothing found" is only true of boards that were read. */
+export const someUnread = (boards: BoardStatus[] | undefined): boolean =>
+  !boards || boards.some((board) => board.error !== null || board.last_read === null);
 
 /** Everything that depends on an application. */
 export function applicationsChanged(): Promise<void> {
@@ -177,7 +181,7 @@ export function useTracker() {
       /** Only for jobs the user added. The text comes back with Undo. */
       removeJob: async (job: Job): Promise<void> => {
         try {
-          await api.removeJob(job.id);
+          await api.removeJob(job);
           navigate("jobs");
           await invalidate("jobs");
           notify.say(m.jobs.removedToast(job.title), {
@@ -185,7 +189,8 @@ export function useTracker() {
             run: async () => {
               try {
                 const { title, company, location, url, description: text } = job;
-                const { job: back } = await api.addJob({ title, company, location, url, text });
+                const again = { title, company, location, url, text, must_be_new: true };
+                const { job: back } = await api.addJob(again);
                 await invalidate("jobs");
                 navigate("jobs", { job: back.id });
               } catch (error) {
@@ -195,6 +200,7 @@ export function useTracker() {
           });
         } catch (error) {
           notify.problem(messageOf(error));
+          if (isConflict(error)) await invalidate("jobs");
         }
       },
 

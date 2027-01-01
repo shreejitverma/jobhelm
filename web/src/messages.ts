@@ -215,6 +215,10 @@ export const m = {
     seeAllJobs: "See all new jobs",
     noNewJobs: "No new matches this week",
     noNewJobsBody: "Try fewer filters, or watch more job boards.",
+    notAllRead: "No new matches in what JobHelm has read",
+    notAllReadBody:
+      "Some of your job boards are not read yet, or could not be read, so there may be more. Settings shows how each one is doing.",
+    seeBoards: "See your job boards",
     changeLookingFor: "Change what you are looking for",
     addBoards: "Add job boards",
     noBoardsTitle: "No job boards yet",
@@ -289,6 +293,8 @@ export const m = {
     descriptionTitle: "About the job",
     noneTitle: "No jobs match",
     noneBody: "Try a shorter search, or clear the filters.",
+    noneUnread:
+      "Try a shorter search, or clear the filters. Some of your job boards are not read yet, or could not be read, so there may be more.",
     emptyTitle: "No jobs yet",
     emptyBody: "Choose the employers you want to watch. JobHelm reads their job pages for you.",
     chooseBoards: "Choose job boards",

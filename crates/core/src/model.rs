@@ -127,7 +127,7 @@ pub struct Job {
     /// Hidden by the user.
     pub hidden: bool,
     /// When the description was fetched on its own, for boards whose list
-    /// leaves it out.
+    /// leaves it out, or given by the user.
     #[ts(type = "string | null")]
     pub described_at: Option<Timestamp>,
     /// The application made for it, if any.

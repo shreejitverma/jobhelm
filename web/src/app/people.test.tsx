@@ -73,6 +73,26 @@ describe("people", () => {
     await waitFor(() => expect(server.state.people[0]?.role).toBe("Site manager, north"));
   });
 
+  it("does not remove someone who changed in another window without saying so", async () => {
+    const server = useServer();
+    const { user } = open("#/people");
+    await user.click(await screen.findByRole("button", { name: "Imani Clarke" }));
+    Object.assign(server.state.people[0] ?? {}, {
+      notes: "New number",
+      updated_at: "2030-01-01T00:00:00Z",
+    });
+    const remove = async () => {
+      await user.click(screen.getByRole("button", { name: m.common.remove }));
+      const question = within(screen.getByRole("alertdialog"));
+      await user.click(question.getByRole("button", { name: m.common.remove }));
+    };
+    await remove();
+    expect(await screen.findByText(/changed in another window/)).toBeVisible();
+    expect(server.state.people[0]?.notes).toBe("New number");
+    await remove();
+    await waitFor(() => expect(server.state.people[0]?.name).not.toBe("Imani Clarke"));
+  });
+
   it("reminds once on Today", async () => {
     const server = useServer();
     const person = server.state.people[0];

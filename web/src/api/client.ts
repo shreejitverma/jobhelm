@@ -165,6 +165,8 @@ export type CvContent = File | string;
 const sent = (content: CvContent): Options =>
   typeof content === "string" ? { body: { text: content } } : { file: content };
 
+const basedOn = (seen: string | null) => `?${new URLSearchParams({ based_on: seen ?? "" })}`;
+
 export const api = {
   jobs: (query: Partial<JobSearch>, signal?: AbortSignal) =>
     json<JobList>("GET", `/jobs${jobQueryString(query)}`, { signal }),
@@ -172,7 +174,8 @@ export const api = {
   job: (id: number) => json<Job>("GET", `/jobs/${id}`),
   addJob: (job: NewJob) => json<AddedJob>("POST", "/jobs", { body: job }),
   /** Only for jobs the user added. */
-  removeJob: (id: number) => empty("DELETE", `/jobs/${id}`),
+  // Removing something fails with status 409 when it changed after the version the user saw.
+  removeJob: (job: Job) => empty("DELETE", `/jobs/${job.id}${basedOn(job.described_at)}`),
   setHidden: (jobId: number, hidden: boolean) =>
     empty("POST", `/jobs/${jobId}/hidden`, { body: { hidden } }),
 
@@ -200,7 +203,7 @@ export const api = {
   addPerson: (draft: PersonDraft) => json<Person>("POST", "/people", { body: draft }),
   updatePerson: (id: number, change: PersonChange) =>
     json<Person>("PUT", `/people/${id}`, { body: change }),
-  deletePerson: (id: number) => empty("DELETE", `/people/${id}`),
+  deletePerson: (id: number, seen: string) => empty("DELETE", `/people/${id}${basedOn(seen)}`),
   linkPerson: (application: number, person: number) =>
     json<Person>("PUT", `/applications/${application}/people/${person}`, { body: {} }),
   unlinkPerson: (application: number, person: number) =>
@@ -240,7 +243,7 @@ export const api = {
   acceptedWords: () => json<string[]>("GET", "/cv/words"),
   acceptWord: (word: string) => empty("POST", "/cv/words", { body: { word } }),
   forgetWord: (word: string) => empty("DELETE", `/cv/words/${segment(word)}`),
-  deleteCv: (id: number) => empty("DELETE", `/cvs/${id}`),
+  deleteCv: (cv: CvInfo) => empty("DELETE", `/cvs/${cv.id}${basedOn(cv.changed_at)}`),
   reviewCv: (job: JobChoice) => json<CvReview>("POST", "/cv/review", { body: job }),
 
   ai: () => json<AiStatus>("GET", "/ai"),

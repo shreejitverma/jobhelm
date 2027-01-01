@@ -72,3 +72,5 @@ CREATE TABLE application_people (
 CREATE INDEX application_people_by_person ON application_people (person_id);
 
 ALTER TABLE jobs ADD COLUMN described_at INTEGER;
+-- The last time its service was asked for the description, whether that worked or not.
+ALTER TABLE jobs ADD COLUMN description_asked_at INTEGER;

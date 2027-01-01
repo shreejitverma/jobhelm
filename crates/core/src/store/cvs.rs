@@ -23,6 +23,9 @@ pub struct CvInfo {
     /// When its text was last replaced.
     #[ts(type = "string")]
     pub updated_at: Timestamp,
+    /// When its text or one of its notes last changed.
+    #[ts(type = "string")]
+    pub changed_at: Timestamp,
     /// Applications it was sent with.
     pub applications: u32,
 }
@@ -41,7 +44,9 @@ pub struct CvAnswer {
 }
 
 const COLUMNS: &str = "c.id, c.name, c.file_name, c.is_main, c.updated_at, \
-     (SELECT count(*) FROM applications a WHERE a.cv_id = c.id)";
+     (SELECT count(*) FROM applications a WHERE a.cv_id = c.id), \
+     max(c.updated_at, \
+         ifnull((SELECT max(n.updated_at) FROM cv_answers n WHERE n.cv_id = c.id), 0))";
 
 impl Store {
     /// Every saved CV, the main one first and then by name.
@@ -65,7 +70,7 @@ impl Store {
                      WHERE CASE WHEN ?1 IS NULL THEN c.is_main = 1 ELSE c.id = ?1 END"
                 ),
                 [id],
-                |row| Ok((info_from_row(row)?, row.get(6)?)),
+                |row| Ok((info_from_row(row)?, row.get(7)?)),
             )
             .optional()?;
         let Some((info, content)) = found else {
@@ -222,9 +227,12 @@ impl Store {
 
     /// Removes a CV. Applications keep its name. When it was the main one, the
     /// one changed last takes its place.
-    pub fn delete_cv(&mut self, id: i64) -> Result<()> {
+    ///
+    /// `based_on` is the [`CvInfo::changed_at`] that the user was looking at,
+    /// since the notes go with the CV.
+    pub fn delete_cv(&mut self, id: i64, based_on: Timestamp) -> Result<()> {
         let transaction = self.write()?;
-        find(&transaction, id)?;
+        check_based_on(find(&transaction, id)?.changed_at, based_on)?;
         transaction.execute("DELETE FROM cvs WHERE id = ?1", [id])?;
         transaction.execute(
             "UPDATE cvs SET is_main = 1
@@ -291,5 +299,6 @@ fn info_from_row(row: &Row<'_>) -> rusqlite::Result<CvInfo> {
         is_main: row.get(3)?,
         updated_at: row.get::<_, At>(4)?.0,
         applications: row.get(5)?,
+        changed_at: row.get::<_, At>(6)?.0,
     })
 }

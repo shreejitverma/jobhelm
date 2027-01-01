@@ -2,13 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::{Span, Timestamp};
+use jiff::{SignedDuration, Span, Timestamp};
 use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    Result, Store, StoreError,
+    Result, Store, StoreError, check_based_on,
     sql::{At, Code, Day, local_day},
 };
 use crate::{Job, Level, Posting, Workplace, pay::stated_pay};
@@ -190,44 +190,89 @@ impl Store {
     }
 
     /// Stores one posting the user added, and returns it with whether it is new.
-    /// One that is already there is brought up to date and opened again.
-    pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {
+    /// One that is already there is brought up to date and opened again, or
+    /// refused when it `must_be_new`.
+    pub fn add_job(
+        &mut self,
+        posting: &Posting,
+        must_be_new: bool,
+        now: Timestamp,
+    ) -> Result<(Job, bool)> {
         let posting = &with_pay(posting);
         let transaction = self.write()?;
         let before = stored(&transaction, posting)?;
         match &before {
             None => insert(&transaction, posting, now)?,
+            Some(_) if must_be_new => {
+                return Err(StoreError::Conflict(
+                    "This job was added again in the meantime, so nothing was changed.".into(),
+                ));
+            }
             Some(job) => update(&transaction, job, posting)?,
         }
+        transaction.execute(
+            "UPDATE jobs SET described_at = ?3 WHERE source = ?1 AND external_id = ?2",
+            params![posting.source, posting.external_id, At(now)],
+        )?;
         let job = stored(&transaction, posting)?.ok_or(StoreError::NotFound("job"))?;
         transaction.commit()?;
         Ok((job, before.is_none()))
     }
 
     /// Removes a posting the user added. One with an application stays, since
-    /// its text is part of what the user applied to.
-    pub fn delete_job(&mut self, job_id: i64, source: &str) -> Result<()> {
+    /// its text is part of what the user applied to. `based_on` is the
+    /// [`Job::described_at`] that the user was looking at.
+    pub fn delete_job(
+        &mut self,
+        job_id: i64,
+        source: &str,
+        based_on: Option<Timestamp>,
+    ) -> Result<()> {
+        let never = Timestamp::UNIX_EPOCH;
         let transaction = self.write()?;
-        let found: Option<Option<i64>> = transaction
+        let found: Option<(Option<i64>, Option<At>)> = transaction
             .query_row(
-                "SELECT a.id FROM jobs j LEFT JOIN applications a ON a.job_id = j.id
+                "SELECT a.id, j.described_at FROM jobs j LEFT JOIN applications a ON a.job_id = j.id
                  WHERE j.id = ?1 AND j.source = ?2",
                 params![job_id, source],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         match found {
             None => return Err(StoreError::NotFound("job")),
-            Some(Some(_)) => {
+            Some((Some(_), _)) => {
                 return Err(StoreError::Conflict(
                     "You have an application for this job. Delete that first.".into(),
                 ));
             }
-            Some(None) => {}
+            Some((None, described_at)) => check_based_on(
+                described_at.map_or(never, |at| at.0),
+                based_on.unwrap_or(never),
+            )?,
         }
         transaction.execute("DELETE FROM jobs WHERE id = ?1", [job_id])?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Notes that a service is asked for a description. False when it was asked
+    /// less than `pause` ago. Writing that down first means that a second click,
+    /// or a second copy of JobHelm, does not ask again.
+    pub fn claim_description(
+        &mut self,
+        job_id: i64,
+        pause: SignedDuration,
+        now: Timestamp,
+    ) -> Result<bool> {
+        let since = now.checked_sub(pause).unwrap_or(Timestamp::MIN);
+        // A time in the future means the clock was wrong then.
+        let claimed = self.connection.execute(
+            "UPDATE jobs SET description_asked_at = ?2
+             WHERE id = ?1 AND (description_asked_at IS NULL
+                 OR description_asked_at NOT BETWEEN ?3 AND ?2)",
+            params![job_id, At(now), At(since)],
+        )?;
+        Ok(claimed > 0)
     }
 
     /// The id and link of every posting from a source.

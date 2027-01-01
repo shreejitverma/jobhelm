@@ -195,6 +195,7 @@ function CvCard({ info }: { info: CvInfo }) {
       return true;
     } catch (error) {
       notify.problem(messageOf(error));
+      if (isConflict(error)) void invalidate("cvs", "cv");
       return false;
     }
   };
@@ -258,7 +259,7 @@ function CvCard({ info }: { info: CvInfo }) {
           body={info.applications > 0 ? m.cv.removeUsed(info.applications) : m.cv.removeBody}
           confirm={m.common.remove}
           onConfirm={async () => {
-            await run(() => api.deleteCv(info.id), m.cv.removed(info.name));
+            await run(() => api.deleteCv(info), m.cv.removed(info.name));
             setRemoving(false);
           }}
           onCancel={() => setRemoving(false)}
@@ -388,12 +389,14 @@ function Question({
       setBased(saved?.updated_at ?? null);
       setKept(saved?.answer ?? "");
       setText(saved?.answer ?? "");
+      void invalidate("cvs");
     } catch (failure) {
       setError(messageOf(failure));
       if (isConflict(failure)) {
         // What was typed stays here. Saving again replaces the other version, if the user wants.
-        const now = (await api.cvAnswers(cv.id)).find((each) => each.question === question.ask);
-        setBased(now?.updated_at ?? null);
+        const all = await api.cvAnswers(cv.id).catch(() => null);
+        const now = all?.find((each) => each.question === question.ask);
+        if (all) setBased(now?.updated_at ?? null);
       }
     } finally {
       setBusy(false);
@@ -569,8 +572,10 @@ function AcceptWords({ words }: { words: string[] }) {
     try {
       await (right ? api.acceptWord(word) : api.forgetWord(word));
       await invalidate("review", "cv-words");
+      return true;
     } catch (error) {
       notify.problem(messageOf(error));
+      return false;
     }
   };
   return (
@@ -581,10 +586,10 @@ function AcceptWords({ words }: { words: string[] }) {
           size="small"
           icon="check"
           onClick={async () => {
-            await change(word, true);
+            if (!(await change(word, true))) return;
             notify.say(m.cv.wordKept(word), {
               label: m.common.undo,
-              run: () => change(word, false),
+              run: () => void change(word, false),
             });
           }}
         >

@@ -31,7 +31,6 @@ import type {
   PersonChange,
   PersonDraft,
   RefreshStatus,
-  SavedCv,
   Stage,
   StarterBoard,
   SuggestedModel,
@@ -47,6 +46,7 @@ import {
   fullState,
   SAMPLE_CV,
   type State,
+  type StoredCv,
 } from "./data.ts";
 import { EMPLOYERS, type Employer, makeJobs, rulesOf } from "./jobs.ts";
 
@@ -262,14 +262,19 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     };
   };
 
-  const cvOf = (id: number): SavedCv => {
+  const cvOf = (id: number): StoredCv => {
     const found = state.cvs.find((each) => each.id === id);
     if (!found) throw new Refusal("That CV is not here any more.", 404);
     return found;
   };
-  const infoOf = ({ text, ...info }: SavedCv): CvInfo => ({
+  const infoOf = ({ text, ...info }: StoredCv): CvInfo => ({
     ...info,
     applications: state.applications.filter((each) => each.cv_id === info.id).length,
+    changed_at:
+      [info, ...(state.answers.get(info.id) ?? [])]
+        .map((each) => each.updated_at)
+        .sort()
+        .at(-1) ?? info.updated_at,
   });
 
   const watch = (key: string, company: string) => {
@@ -307,6 +312,12 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     const named = ["mail", "cv", "ai", "restore"].includes(area) || path === "/import/preview";
     const pattern = named ? [area, first, second && "*"] : [area, first && "*", second];
     const at = `${method} /${pattern.filter(Boolean).join("/")}`;
+    /** Refuses to remove something that is newer than what the page showed. */
+    const unchanged = (stored: string | null | undefined) => {
+      if (stored !== undefined && query.get("based_on") !== (stored ?? "")) {
+        throw new Refusal(CHANGED, 409);
+      }
+    };
 
     switch (at) {
       case "GET /jobs":
@@ -315,8 +326,14 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         }
         return reply(findJobs(state.jobs, query));
       case "POST /jobs": {
-        const { url, text, title, company, location } = body as NewJob;
+        const { url, text, title, company, location, must_be_new } = body as NewJob;
         const known = state.jobs.find((each) => url && each.url === url);
+        if (known && must_be_new) {
+          throw new Refusal(
+            "This job was added again in the meantime, so nothing was changed.",
+            409,
+          );
+        }
         if (known) return reply({ job: known, is_new: false, can_follow: null });
         if (!text) {
           throw new Refusal(
@@ -342,7 +359,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
           first_seen: now,
           closed_at: null,
           hidden: false,
-          described_at: null,
+          described_at: now,
           application_id: null,
           service: "",
           from_feed: false,
@@ -354,6 +371,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply({ job, is_new: true, can_follow: null });
       }
       case "DELETE /jobs/*":
+        unchanged(state.jobs.find((each) => each.id === id)?.described_at);
         state.jobs = state.jobs.filter((each) => each.id !== id);
         return done();
       case "GET /jobs/*": {
@@ -488,6 +506,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(person);
       }
       case "DELETE /people/*":
+        unchanged(state.people.find((each) => each.id === id)?.updated_at);
         state.people = state.people.filter((each) => each.id !== id);
         return done();
 
@@ -557,7 +576,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         );
       case "POST /cvs": {
         const { file_name, text } = await arrived(body);
-        const cv: SavedCv = {
+        const cv: StoredCv = {
           id: nextId++,
           name: file_name.replace(/\.\w+$/, "") || "My CV",
           file_name,
@@ -570,7 +589,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(cv, 201);
       }
       case "GET /cvs/*":
-        return reply(cvOf(id));
+        return reply({ ...infoOf(cvOf(id)), text: cvOf(id).text });
       case "PUT /cvs/*": {
         const cv = cvOf(id);
         if (query.get("based_on") !== cv.updated_at) throw new Refusal(CHANGED, 409);
@@ -579,6 +598,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
       }
       case "DELETE /cvs/*": {
         const cv = cvOf(id);
+        unchanged(infoOf(cv).changed_at);
         state.cvs = state.cvs.filter((each) => each !== cv);
         const [next] = state.cvs;
         if (cv.is_main && next) next.is_main = true;

@@ -823,7 +823,15 @@ async fn several_cvs_have_names_and_one_is_the_main_one() {
     let mut sent = application("Acme", "applied");
     sent["cv_id"] = clinic["id"].clone();
     desk.post("/api/applications", sent).await;
-    assert_eq!(desk.delete(&path).await.status, StatusCode::NO_CONTENT);
+    let note = json!({ "question": "What went well?", "answer": "Triage", "based_on": null });
+    desk.put(&format!("{path}/answers"), note).await;
+    removed_only_as_seen(
+        &desk,
+        &path,
+        &clinic["changed_at"],
+        &desk.get(&path).await.json()["changed_at"],
+    )
+    .await;
     let applications = desk.get("/api/applications").await.json();
     assert_eq!(applications[0]["cv_name"], "Clinic");
     assert_eq!(desk.get(&path).await.status, StatusCode::NOT_FOUND);
@@ -1158,9 +1166,70 @@ async fn a_job_from_anywhere_else_is_kept_as_text() {
     );
 
     let path = format!("/api/jobs/{}", job["id"]);
-    assert_eq!(desk.get(&path).await.json()["title"], "Senior Nurse");
-    assert_eq!(desk.delete(&path).await.status, StatusCode::NO_CONTENT);
+    let now = desk.get(&path).await.json();
+    assert_eq!(now["title"], "Senior Nurse");
+    removed_only_as_seen(&desk, &path, &job["described_at"], &now["described_at"]).await;
+    let mut undo = new.clone();
+    undo["must_be_new"] = true.into();
+    let refused = desk.post("/api/jobs", undo).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "it is there already");
     assert_eq!(desk.get(&path).await.status, StatusCode::NOT_FOUND);
+}
+
+/// Removing something needs the version the user saw, so that nothing newer is
+/// lost unseen.
+async fn removed_only_as_seen(desk: &Desk, path: &str, old: &Value, now: &Value) {
+    assert_eq!(desk.delete(path).await.status, StatusCode::BAD_REQUEST);
+    let based = |at: &Value| format!("{path}?based_on={}", at.as_str().unwrap());
+    assert_eq!(desk.delete(&based(old)).await.status, StatusCode::CONFLICT);
+    let removed = desk.delete(&based(now)).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn an_employer_that_is_gone_is_asked_about_once() {
+    let desk = Desk::new();
+    *desk.services.min_interval.lock().unwrap() = Duration::from_hours(1);
+    desk.board(
+        "greenhouse:acme",
+        Err(SourceError::NotFound {
+            board: "greenhouse:acme".into(),
+        }),
+    );
+    for _ in 0..2 {
+        let refused = desk
+            .post("/api/boards", json!({ "url": "greenhouse:acme" }))
+            .await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(desk.services.board_reads.lock().unwrap().len(), 1);
+    assert_eq!(desk.get("/api/boards").await.json(), json!([]));
+}
+
+#[tokio::test]
+async fn a_description_is_not_asked_for_again_at_once() {
+    let desk = Desk::new();
+    *desk.services.min_interval.lock().unwrap() = Duration::from_hours(1);
+    let listed = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    desk.board("greenhouse:acme", Ok(board_read(&[listed], true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    let path = format!("/api/jobs/{id}");
+    desk.get(&path).await;
+    let text = Ok(Some("You must know Excel.".into()));
+    desk.services
+        .descriptions
+        .lock()
+        .unwrap()
+        .insert("1".into(), text);
+    let job = desk.get(&path).await.json();
+    assert_eq!(job["description"], "", "its service was not asked");
+    let error = job["description_error"].as_str().unwrap();
+    assert!(error.contains("a moment ago"));
 }
 
 #[tokio::test]
@@ -1322,7 +1391,7 @@ async fn an_old_description_is_fetched_again_and_kept_when_that_fails() {
         .app
         .with_store(move |store| {
             let ago = |days: i64| Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
-            let (job, _) = store.add_job(&listed, ago(20))?;
+            let (job, _) = store.add_job(&listed, false, ago(20))?;
             store.set_description(job.id, "Old text", ago(8))?;
             Ok(job.id)
         })
@@ -1391,8 +1460,10 @@ async fn people_can_be_added_changed_found_and_removed() {
         names(&desk.get("/api/people").await.json(), "name"),
         ["Ana Ruiz"]
     );
-    assert_eq!(desk.delete(&path).await.status, StatusCode::NO_CONTENT);
-    assert_eq!(desk.delete(&path).await.status, StatusCode::NOT_FOUND);
+    let now = desk.get("/api/people").await.json()[0]["updated_at"].clone();
+    removed_only_as_seen(&desk, &path, &json!("2026-01-01T00:00:00Z"), &now).await;
+    let again = format!("{path}?based_on={}", now.as_str().unwrap());
+    assert_eq!(desk.delete(&again).await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1707,7 +1778,8 @@ async fn questions_and_their_answers_stay_with_a_cv() {
         StatusCode::BAD_REQUEST
     );
     let after = desk.get(&format!("/api/cvs/{}", cv["id"])).await.json();
-    assert_eq!(after, cv, "nothing is added to the CV");
+    assert_eq!(after["text"], cv["text"], "nothing is added to the CV");
+    assert_eq!(after["updated_at"], cv["updated_at"]);
 }
 
 #[tokio::test]

@@ -15,6 +15,9 @@ pub const ADDED: &str = "added";
 
 /// How long a description that was fetched on its own is good for.
 const DESCRIPTION_LIFE: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// How long to leave a posting alone after asking for its description, unless
+/// its service allows more.
+const ASK_AGAIN: SignedDuration = SignedDuration::from_mins(1);
 
 /// A stored job and what to say about where it comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -73,6 +76,11 @@ pub struct NewJob {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub location: Option<String>,
+    /// Refuse when it is there already, instead of bringing it up to date. Undo
+    /// uses this, so that it never replaces something newer.
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub must_be_new: bool,
 }
 
 /// What adding a job did.
@@ -150,8 +158,8 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
     let job = app
         .with_store(move |store| store.job(id)?.ok_or(StoreError::NotFound("job")))
         .await?;
-    let posting = &job.posting;
     let now = Timestamp::now();
+    let posting = &job.posting;
     let is_old = job
         .described_at
         .is_some_and(|at| now.duration_since(at) > DESCRIPTION_LIFE);
@@ -159,6 +167,22 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
     let fetch = job.closed_at.is_none() && (posting.description.is_empty() || is_old);
     if !fetch || posting.source == ADDED {
         return Ok(listed(app, job));
+    }
+    let rules = app.services().board_rules(&posting.source);
+    let pause = rules
+        .and_then(|rules| SignedDuration::try_from(rules.min_interval).ok())
+        .map_or(ASK_AGAIN, |interval| interval.min(ASK_AGAIN));
+    let claimed = app
+        .with_store(move |store| store.claim_description(id, pause, now))
+        .await?;
+    if !claimed {
+        let missing = posting.description.is_empty();
+        return Ok(ListedJob {
+            description_error: missing.then(|| {
+                "JobHelm asked for this text a moment ago. Try again in a minute.".to_owned()
+            }),
+            ..listed(app, job)
+        });
     }
     let fetched = app
         .services()
@@ -190,27 +214,9 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
         ));
     }
     if !url.is_empty() {
-        let link = url.clone();
-        let known = app.with_store(move |store| store.job_by_url(&link)).await?;
+        let known = find_stored(app, &url).await?;
         if let Some(job) = known.filter(|job| job.posting.source != ADDED || text.is_empty()) {
             return finish(app, job, false).await;
-        }
-        // A shared link can have extra parts that the stored one does not.
-        if let Some(source) = app.services().board_key(&url) {
-            let link = url.clone();
-            let known = app
-                .with_store(move |store| {
-                    let links = store.links(&source)?;
-                    let all = links.iter().map(|(_, link)| link.as_str());
-                    match boards::find_by_link(all, &link) {
-                        Some(index) => store.job(links[index].0),
-                        None => Ok(None),
-                    }
-                })
-                .await?;
-            if let Some(job) = known {
-                return finish(app, job, false).await;
-            }
         }
     }
     let posting = if text.is_empty() {
@@ -243,9 +249,31 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
         }
     };
     let (job, is_new) = app
-        .with_store(move |store| store.add_job(&posting, Timestamp::now()))
+        .with_store(move |store| store.add_job(&posting, new.must_be_new, Timestamp::now()))
         .await?;
     finish(app, job, is_new).await
+}
+
+/// The stored job behind a link. A shared link can have extra parts that the
+/// stored one does not.
+pub(crate) async fn find_stored(app: &App, url: &str) -> Result<Option<Job>, Problem> {
+    let source = app.services().board_key(url);
+    let url = url.to_owned();
+    app.with_store(move |store| {
+        if let Some(job) = store.job_by_url(&url)? {
+            return Ok(Some(job));
+        }
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let links = store.links(&source)?;
+        let all = links.iter().map(|(_, link)| link.as_str());
+        match boards::find_by_link(all, &url) {
+            Some(index) => store.job(links[index].0),
+            None => Ok(None),
+        }
+    })
+    .await
 }
 
 async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> {
@@ -258,9 +286,10 @@ async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> 
     })
 }
 
-/// Removes a job the user added as text.
-pub async fn remove(app: &App, id: i64) -> Result<(), Problem> {
-    app.with_store(move |store| store.delete_job(id, ADDED))
+/// Removes a job the user added as text. `based_on` is its `described_at` when
+/// the user looked at it.
+pub async fn remove(app: &App, id: i64, based_on: Option<Timestamp>) -> Result<(), Problem> {
+    app.with_store(move |store| store.delete_job(id, ADDED, based_on))
         .await
 }
 

@@ -24,7 +24,7 @@ closed_at: string | null,
 hidden: boolean, 
 /**
  * When the description was fetched on its own, for boards whose list
- * leaves it out.
+ * leaves it out, or given by the user.
  */
 described_at: string | null, 
 /**
