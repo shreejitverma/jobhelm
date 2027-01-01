@@ -356,6 +356,7 @@ function NewJobs() {
     text: lookingFor?.text,
     place: lookingFor?.place,
     levels: lookingFor?.levels.join(","),
+    unstated: (lookingFor?.levels.length ?? 0) > 0,
     workplaces: lookingFor?.workplaces.join(","),
     posted: 7,
   });
@@ -384,7 +385,11 @@ function NewJobs() {
                 <BoardsAge boards={boards.data} />
                 <RowList label={m.today.newJobsTitle}>
                   {fresh.slice(0, NEW_JOBS_SHOWN).map((job) => (
-                    <NewJob key={job.id} job={job} />
+                    <NewJob
+                      key={job.id}
+                      job={job}
+                      levelAsked={(lookingFor?.levels.length ?? 0) > 0}
+                    />
                   ))}
                 </RowList>
                 <LinkButton look="quiet" size="small" className="mt-3" href={allJobs}>
@@ -428,7 +433,7 @@ function NewJobs() {
   );
 }
 
-function NewJob({ job }: { job: Job }) {
+function NewJob({ job, levelAsked }: { job: Job; levelAsked: boolean }) {
   const tracker = useTracker();
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -446,7 +451,7 @@ function NewJob({ job }: { job: Job }) {
           {job.title}
         </a>
         <p className="text-sm">{job.company}</p>
-        <JobFacts job={job} />
+        <JobFacts job={job} levelAsked={levelAsked} />
         <JobDate job={job} />
       </div>
       <Button

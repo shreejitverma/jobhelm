@@ -6,14 +6,15 @@ import { m } from "../messages.ts";
 import { Facts, StageTag, Tag } from "../ui/layout.tsx";
 import { useApplications } from "./data.ts";
 
-export function JobFacts({ job }: { job: Job }) {
+/** `levelAsked` is for a list by level, where a job that states none needs to say so. */
+export function JobFacts({ job, levelAsked = false }: { job: Job; levelAsked?: boolean }) {
   return (
     <Facts
       items={[
         job.location,
         job.location_unclear && m.jobs.locationUnclear,
         job.workplace && m.workplaces[job.workplace],
-        job.level && m.levels[job.level],
+        job.level ? m.levels[job.level] : levelAsked && m.jobs.levelUnstated,
         job.pay && <span className="text-foreground">{job.pay}</span>,
       ]}
     />
@@ -58,6 +59,8 @@ export function queryFor(lookingFor: LookingFor | null): Partial<JobSearch> {
         text: lookingFor.text,
         place: lookingFor.place,
         levels: lookingFor.levels,
+        // More than half of all titles state no level. Those come after the sure ones.
+        unstated_level: lookingFor.levels.length > 0,
         workplaces: lookingFor.workplaces,
       }
     : {};

@@ -142,7 +142,9 @@ export function jobQueryString(query: Partial<JobSearch>): string {
   const params = new URLSearchParams();
   const text = query.text?.trim();
   if (text) params.set("text", text);
-  if (query.levels?.length) params.set("levels", query.levels.join(","));
+  // Jobs that state no level are asked for as if that were a level.
+  const levels = [...(query.levels ?? []), ...(query.unstated_level ? ["unstated"] : [])];
+  if (levels.length > 0) params.set("levels", levels.join(","));
   if (query.workplaces?.length) params.set("workplaces", query.workplaces.join(","));
   if (query.posted_within_days != null) {
     params.set("posted_within_days", String(query.posted_within_days));
@@ -265,7 +267,7 @@ export const api = {
   runImport: (request: ImportRequest) => json<ImportDone>("POST", "/import", { body: request }),
   lastImport: () => json<ImportRecord | null>("GET", "/import"),
   undoImport: (id: number) => json<ImportUndone>("DELETE", `/import/${id}`),
-  backupAddress: "/api/backup",
+  backup: async (): Promise<Blob> => (await send("GET", "/backup")).blob(),
   checkBackup: (file: File) => json<BackupSummary>("POST", "/restore/check", { raw: file }),
   restore: (file: File) => json<RestoreDone>("POST", "/restore", { raw: file }),
   quit: (anyway: boolean) => empty("POST", "/quit", { body: { anyway } }),

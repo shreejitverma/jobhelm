@@ -19,6 +19,7 @@ describe("filters in the address", () => {
       place: "",
       states_pay: false,
       levels: ["entry"],
+      unstated_level: false,
       workplaces: ["remote"],
       posted_within_days: 7,
       include_closed: false,
@@ -237,6 +238,32 @@ describe("the Jobs page", () => {
     expect(`${m.jobs.closed} ${m.jobs.closedHint}`).not.toMatch(/no longer on|has closed|is gone/);
     expect(m.jobs.closed).not.toBe("Closed");
     expect(detail.getByRole("link", { name: new RegExp(m.jobs.openPosting) })).toBeVisible();
+  });
+
+  it("says how many jobs state no level, and shows them after the others", async () => {
+    const server = useServer();
+    const silent = server.state.jobs.find((each) => each.title === "Home care assistant");
+    if (!silent) throw new Error("no job");
+    silent.level = null;
+    const { user } = open("#/jobs?levels=entry");
+    const before = await titles();
+    expect(before).not.toContain("Home care assistant");
+    expect(screen.getByText(m.jobs.unstated(1))).toBeVisible();
+    await user.click(screen.getByRole("button", { name: m.jobs.showUnstated }));
+    await waitFor(async () => expect((await titles()).at(-1)).toBe("Home care assistant"));
+    expect(window.location.hash).toContain("unstated=true");
+    const row = screen.getByRole("link", { name: "Home care assistant" }).closest("li");
+    expect(row).toHaveTextContent(m.jobs.levelUnstated);
+    await user.click(screen.getByRole("button", { name: m.jobs.hideUnstated }));
+    await waitFor(async () => expect(await titles()).not.toContain("Home care assistant"));
+  });
+
+  it("says so when every job that fits states no level", async () => {
+    const server = useServer();
+    for (const job of server.state.jobs) job.level = null;
+    const { user } = open("#/jobs?levels=lead");
+    await user.click(await screen.findByRole("button", { name: m.jobs.showUnstated }));
+    expect((await titles()).length).toBeGreaterThan(20);
   });
 
   it("calls the shortest date filter what it is", () => {

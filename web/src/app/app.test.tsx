@@ -238,6 +238,20 @@ describe("Today", () => {
     );
   });
 
+  it("shows jobs that state no level after the ones at the level asked for", async () => {
+    const server = useServer();
+    setPreference("lookingFor", { text: "", place: "", levels: ["senior"], workplaces: [] });
+    const silent = server.state.jobs.find((each) => each.title === "Home care assistant");
+    if (!silent) throw new Error("no job");
+    silent.level = null;
+    open("#/today");
+    const jobs = within(await screen.findByRole("list", { name: m.today.newJobsTitle }));
+    const rows = jobs.getAllByRole("listitem");
+    expect(rows.at(-1)).toHaveTextContent("Home care assistant");
+    expect(rows.at(-1)).toHaveTextContent(m.jobs.levelUnstated);
+    expect(rows[0]).not.toHaveTextContent(m.jobs.levelUnstated);
+  });
+
   it("leaves out jobs that are already in the pipeline", async () => {
     useServer();
     open("#/today");

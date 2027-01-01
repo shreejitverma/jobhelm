@@ -765,6 +765,8 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         state.lastImport = null;
         return reply({ removed, kept: 0 });
       }
+      case "GET /backup":
+        return new Response("a backup");
       case "POST /restore/check":
       case "POST /restore": {
         const name = body instanceof File ? body.name : "";

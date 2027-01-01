@@ -247,6 +247,17 @@ export const m = {
     placeUnknown: (place: string) =>
       `JobHelm does not know "${place}", so it shows jobs everywhere. Try a city, region, or country.`,
     locationUnclear: "location unclear",
+    levelUnstated: "level not stated",
+    unstated: (n: number) =>
+      n === 1
+        ? "1 more job does not state a level."
+        : `${figure.format(n)} more jobs do not state a level.`,
+    unstatedShown: (n: number) =>
+      n === 1
+        ? "1 job that does not state a level is shown after the others."
+        : `${figure.format(n)} jobs that do not state a level are shown after the others.`,
+    showUnstated: "Show them",
+    hideUnstated: "Hide them",
     statesPay: "Says what it pays",
     upFor: (days: number) =>
       days > 365 ? "Up for more than a year" : `Up for ${count(days, "day", "days")}`,
@@ -491,6 +502,9 @@ export const m = {
     title: "Save a backup",
     body: "One file with everything in JobHelm, except passwords and keys. Keep it somewhere else, such as a USB stick.",
     save: "Save a backup",
+    saving: "Saving...",
+    saved: "Your backup is ready in Downloads.",
+    fileName: (date: string) => `jobhelm-backup-${date}.db`,
     restoreTitle: "Go back to a backup",
     restoreBody: "JobHelm checks the file first, and keeps a copy of what you have now.",
     chooseFile: "Choose a backup",
@@ -506,7 +520,13 @@ export const m = {
     restore: "Go back to it",
     doneTitle: "Your backup is back",
     previous: "What you had before is in this file:",
-    passwords: "You may need to enter your email password and AI key again.",
+    reconnectTitle: "To connect again",
+    reconnectWhy:
+      "A backup never holds passwords or keys, and JobHelm only sends them to the place they were entered for. So these need to be connected again. Everything else is back.",
+    ai: "AI help",
+    connect: "Connect",
+    connectLabel: (what: string) => `Connect ${what}`,
+    reconnectNote: "After going back to a backup, these need their password or key again:",
     carryOn: "Carry on",
   },
 

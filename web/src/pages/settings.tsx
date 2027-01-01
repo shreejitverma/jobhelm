@@ -3,7 +3,7 @@ import { api, messageOf } from "../api/client.ts";
 import { setResource } from "../api/store.ts";
 import type { AiStatus, AiUpdate, SuggestedModel } from "../api/types.ts";
 import { AcceptedWords } from "../app/accepted-words.tsx";
-import { RestoreBackup, SaveBackup } from "../app/backup.tsx";
+import { Reconnect, RestoreBackup, SaveBackup } from "../app/backup.tsx";
 import { FindEmployers, WatchedBoards } from "../app/boards.tsx";
 import { useAi, useAiModels } from "../app/data.ts";
 import { ImportLinks } from "../app/imports.tsx";
@@ -16,6 +16,7 @@ import { today } from "../lib/format.ts";
 import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { ANYTHING, setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
 import { href, navigate, useRoute } from "../lib/router.ts";
+import { saveFile } from "../lib/save-file.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
@@ -46,7 +47,7 @@ export function SettingsPage() {
             {SECTIONS.map((name) => (
               <li key={name}>
                 <a
-                  href={href("settings", { section: name })}
+                  href={href("settings", { section: name, again: params.get("again") })}
                   aria-current={name === section ? "true" : undefined}
                   className="flex min-h-11 items-center rounded-card border px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground aria-[current=true]:border-accent/50 aria-[current=true]:bg-accent/10 aria-[current=true]:text-accent nav:min-h-10 nav:border-transparent nav:aria-[current=true]:border-transparent"
                 >
@@ -60,6 +61,7 @@ export function SettingsPage() {
           </div>
         </nav>
         <section aria-label={m.settings.sections[section]} className="max-w-3xl min-w-0 space-y-6">
+          <Reconnect again={params.get("again")} />
           <Content />
         </section>
       </div>
@@ -398,13 +400,7 @@ function Data() {
   const download = async () => {
     setBusy(true);
     try {
-      const url = URL.createObjectURL(await api.exportCsv());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = m.data.fileName(today());
-      link.click();
-      // The browser needs the address until the download has started.
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      saveFile(await api.exportCsv(), m.data.fileName(today()));
       notify.say(m.data.exported);
     } catch (error) {
       notify.problem(messageOf(error));

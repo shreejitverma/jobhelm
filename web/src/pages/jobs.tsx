@@ -36,6 +36,8 @@ export type JobFilters = {
   place: string;
   pay: boolean;
   levels: Level[];
+  /** Also jobs that state no level. It says nothing while no level is chosen. */
+  unstated: boolean;
   workplaces: Workplace[];
   posted: (typeof POSTED)[number];
   closed: boolean;
@@ -55,6 +57,7 @@ export function readFilters(params: URLSearchParams): JobFilters {
     place: params.get("place") ?? "",
     pay: params.get("pay") === "true",
     levels: among("levels", LEVELS),
+    unstated: params.get("unstated") === "true",
     workplaces: among("workplaces", WORKPLACES),
     posted,
     closed: params.get("closed") === "true",
@@ -69,6 +72,7 @@ export function queryOf(filters: JobFilters): Partial<JobSearch> {
     place: filters.place,
     states_pay: filters.pay,
     levels: filters.levels,
+    unstated_level: filters.unstated && filters.levels.length > 0,
     workplaces: filters.workplaces,
     posted_within_days: filters.posted === "any" ? null : Number(filters.posted),
     include_closed: filters.closed,
@@ -84,6 +88,7 @@ function addressOf(filters: JobFilters, job?: number | null) {
     place: filters.place,
     pay: filters.pay,
     levels: filters.levels.join(","),
+    unstated: filters.unstated && filters.levels.length > 0,
     workplaces: filters.workplaces.join(","),
     posted: filters.posted === "any" ? null : filters.posted,
     closed: filters.closed,
@@ -176,6 +181,7 @@ export function JobsPage() {
                   <JobRow
                     key={job.id}
                     job={job}
+                    levelAsked={filters.levels.length > 0}
                     current={job.id === selectedId}
                     address={href("jobs", addressOf(filters, job.id))}
                   />
@@ -184,7 +190,27 @@ export function JobsPage() {
               <Pager filters={filters} total={page.total} />
             </>
           );
-          if (empty && selectedId === null && !page.place_unknown) return list;
+          const levelAsked = filters.levels.length > 0;
+          const unstated = levelAsked && page.unstated_level > 0 && (
+            <Unstated
+              count={page.unstated_level}
+              shown={filters.unstated}
+              onChange={(next) => {
+                // They come after the jobs that state a level, which can be some pages on.
+                const sure = page.total - page.unclear;
+                change({ unstated: next, page: next ? Math.floor(sure / PAGE_SIZE) + 1 : 1 });
+                window.scrollTo(0, 0);
+              }}
+            />
+          );
+          if (empty && selectedId === null && !page.place_unknown) {
+            return (
+              <>
+                {list}
+                {unstated}
+              </>
+            );
+          }
           return (
             <>
               {page.place_unknown && (
@@ -199,7 +225,10 @@ export function JobsPage() {
                 </p>
               )}
               <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-                <div className={beside}>{list}</div>
+                <div className={beside}>
+                  {list}
+                  {unstated}
+                </div>
                 {selectedId === null && (
                   <p className="sticky top-24 hidden rounded-card border border-dashed border-control/60 px-6 py-24 text-center text-sm text-muted-foreground lg:block">
                     {m.jobs.choose}
@@ -419,7 +448,37 @@ function SearchBox({
   );
 }
 
-function JobRow({ job, current, address }: { job: Job; current: boolean; address: string }) {
+/** Many titles state no level, and choosing one must not hide them in silence. */
+function Unstated({
+  count,
+  shown,
+  onChange,
+}: {
+  count: number;
+  shown: boolean;
+  onChange: (shown: boolean) => void;
+}) {
+  return (
+    <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+      {shown ? m.jobs.unstatedShown(count) : m.jobs.unstated(count)}
+      <Button size="small" onClick={() => onChange(!shown)}>
+        {shown ? m.jobs.hideUnstated : m.jobs.showUnstated}
+      </Button>
+    </p>
+  );
+}
+
+function JobRow({
+  job,
+  levelAsked,
+  current,
+  address,
+}: {
+  job: Job;
+  levelAsked: boolean;
+  current: boolean;
+  address: string;
+}) {
   return (
     <li
       className={`relative flex items-start gap-3 px-4 py-4 transition-colors first:rounded-t-card last:rounded-b-card hover:bg-muted sm:px-5 ${current ? "bg-muted shadow-[inset_2px_0_0_var(--accent)]" : ""}`}
@@ -434,7 +493,7 @@ function JobRow({ job, current, address }: { job: Job; current: boolean; address
           {job.title}
         </a>
         <p className="text-sm">{job.company}</p>
-        <JobFacts job={job} />
+        <JobFacts job={job} levelAsked={levelAsked} />
         <JobDate job={job} />
       </div>
       <JobState job={job} />
