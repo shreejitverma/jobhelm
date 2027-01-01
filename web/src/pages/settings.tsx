@@ -39,7 +39,7 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title={m.pages.settings} intro={m.settings.intro} />
-      <div className="grid items-start gap-8 nav:grid-cols-[12rem_minmax(0,1fr)] nav:gap-12">
+      <div className="grid grid-cols-1 items-start gap-8 nav:grid-cols-[12rem_minmax(0,1fr)] nav:gap-12">
         <nav aria-label={m.settings.nav}>
           <ul className="flex flex-wrap gap-2 nav:flex-col nav:gap-1">
             {SECTIONS.map((name) => (

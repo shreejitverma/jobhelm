@@ -17,7 +17,7 @@ window.matchMedia = (query: string) =>
   }) as unknown as MediaQueryList;
 
 // jsdom knows <dialog> but not how to open one as a modal. Like a browser, this moves the focus
-// into it, and gives it back after.
+// into it, and gives it back after, but only while the dialog is still on the page.
 const focusedBefore = new WeakMap<HTMLDialogElement, Element | null>();
 HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
   if (this.hasAttribute("open")) return;
@@ -26,8 +26,13 @@ HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogEle
   this.querySelector<HTMLElement>("button, input, select, textarea, a[href]")?.focus();
 };
 HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
+  if (!this.hasAttribute("open")) return;
   this.removeAttribute("open");
-  const before = focusedBefore.get(this);
+  if (!this.isConnected) return;
+  const before = focusedBefore.get(this) ?? null;
+  // Another modal that is still open keeps everything outside it from taking the focus.
+  const top = [...document.querySelectorAll("dialog[open]")].at(-1);
+  if (top && !top.contains(before)) return;
   if (before instanceof HTMLElement && before.isConnected) before.focus();
 };
 
