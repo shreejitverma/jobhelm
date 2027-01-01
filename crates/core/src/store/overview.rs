@@ -109,7 +109,8 @@ pub struct StageCount {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct Rates {
-    /// Got any answer, a rejection included.
+    /// Got any answer, a rejection included. One that came from a file as
+    /// withdrawn is left out, since the file did not say.
     pub response: Option<f64>,
     /// Reached an interview.
     pub interview: Option<f64>,
@@ -165,6 +166,12 @@ impl Store {
         let share_of = |part: u32, all: u32| (all > 0).then(|| f64::from(part) / f64::from(all));
         let left_out = count(&|track| track.path_unknown);
         let known = sent - left_out;
+        // It was withdrawn, and nothing says whether the employer had answered.
+        let answer_unknown = count(&|track| {
+            track.path_unknown
+                && track.furthest == Stage::Applied
+                && track.application.draft.stage == Stage::Withdrawn
+        });
 
         let mut due: Vec<&Application> = tracks
             .iter()
@@ -217,7 +224,7 @@ impl Store {
                         track.furthest as u8 > Stage::Applied as u8
                             || track.application.draft.stage == Stage::Rejected
                     }),
-                    sent,
+                    sent - answer_unknown,
                 ),
                 interview: share_of(reached(Stage::Interview), known),
                 offer: share_of(reached(Stage::Offer), known),

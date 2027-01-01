@@ -5,7 +5,8 @@
  */
 export type Rates = { 
 /**
- * Got any answer, a rejection included.
+ * Got any answer, a rejection included. One that came from a file as
+ * withdrawn is left out, since the file did not say.
  */
 response: number | null, 
 /**

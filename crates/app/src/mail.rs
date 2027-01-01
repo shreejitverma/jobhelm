@@ -1,14 +1,20 @@
 //! The user's mailboxes, and looking for employers' replies in them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use jiff::Timestamp;
+use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use jobhelm_core::{Store, StoreError};
 use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, live::sentence, secrets::Secret, state::lock};
+use crate::{
+    App, Kind, Problem,
+    live::sentence,
+    secrets::{Secret, forget},
+    state::lock,
+};
 
 /// An account, under its address.
 pub(crate) const ACCOUNT: &str = "mail_account:";
@@ -16,6 +22,9 @@ pub(crate) const ACCOUNT: &str = "mail_account:";
 pub(crate) const LOG: &str = "mail_sync:";
 /// Where to continue in each folder, under the account's address.
 pub(crate) const CHECKPOINTS: &str = "mail_checkpoints:";
+
+/// The day after which nobody has read the mail of an account, under its address.
+const UNREAD_SINCE: &str = "mail_unread_since:";
 
 /// The standard port for IMAP over TLS.
 const IMAPS: u16 = 993;
@@ -31,13 +40,49 @@ fn secret_name(account: &Account) -> String {
     format!("mail:{address} at {}:{port}", host.to_lowercase())
 }
 
-/// The names of the passwords that are saved now, by address.
-pub(crate) fn saved_passwords(store: &Store) -> Result<HashMap<String, String>, StoreError> {
-    let accounts = store.list::<Account>(ACCOUNT)?;
-    let named = accounts
-        .into_iter()
-        .map(|(address, account)| (address, secret_name(&account)));
+/// The accounts that are connected, by address, each with the name of its
+/// password. An account that cannot be read has no name, and is still one that
+/// the user has to connect again.
+pub(crate) fn connected(store: &Store) -> Result<HashMap<String, Option<String>>, StoreError> {
+    let accounts = store.list::<Value>(ACCOUNT)?;
+    let named = accounts.into_iter().map(|(address, account)| {
+        let account = serde_json::from_value(account).ok();
+        (address, account.as_ref().map(secret_name))
+    });
     Ok(named.collect())
+}
+
+/// Notes in a backup since when nobody has read the mail of its accounts, and of
+/// those that are connected now. What came after the backup was made is unknown
+/// to it, however long ago that was.
+pub(crate) fn note_unread<'a>(
+    backup: &mut Store,
+    connected: impl Iterator<Item = &'a String>,
+) -> Result<(), StoreError> {
+    let accounts = backup.list::<Value>(ACCOUNT)?.into_iter();
+    let addresses: BTreeSet<String> = accounts
+        .map(|(address, _)| address)
+        .chain(connected.cloned())
+        .collect();
+    let applications = backup.applications()?;
+    let last_change = applications.iter().map(|each| each.updated_at).max();
+    for address in addresses {
+        let log: Option<Value> = backup.get(&format!("{LOG}{address}"))?;
+        let last_sync = log.and_then(|log| serde_json::from_value(log["last_sync"].clone()).ok());
+        let noted: Option<Value> = backup.get(&format!("{UNREAD_SINCE}{address}"))?;
+        let is_noted = noted.is_some_and(|day| serde_json::from_value::<Date>(day).is_ok());
+        if last_sync.is_none() && is_noted {
+            continue;
+        }
+        if let Some(last) = last_sync.or(last_change) {
+            // A day earlier, for the time zones of everyone involved.
+            let day = last.to_zoned_datetime(TimeZone::UTC).date();
+            let day = day.saturating_sub(1.days());
+            backup.put(&format!("{UNREAD_SINCE}{address}"), &day)?;
+        }
+    }
+    backup.list::<Date>(UNREAD_SINCE)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +102,10 @@ pub struct MailStatus {
     pub last_sync: Option<Timestamp>,
     /// What could not be read the last time.
     pub failures: Vec<MailFailure>,
+    /// What to know about the change that was just made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub warning: Option<String>,
 }
 
 /// A mailbox.
@@ -122,29 +171,30 @@ pub async fn add_account(app: &App, new: NewMailAccount) -> Result<MailStatus, P
         .await
         .map_err(|error| Problem::invalid(error.0))?;
     let name = secret_name(&account);
-    app.with_secrets_and_store(move |secrets, store| {
-        let before = lock(store).get::<Account>(&format!("{ACCOUNT}{}", account.address))?;
-        let kept = secrets.get(&name)?;
-        secrets.set(&name, &new.password)?;
-        if let Err(error) = lock(store).at_once(|store| save_account(store, &account)) {
-            // The new password belongs to an account that was not saved.
-            match kept {
-                Some(password) => secrets.set(&name, &password)?,
-                None => secrets.delete(&name)?,
+    let warning = app
+        .with_secrets_and_store(move |secrets, store| {
+            let before = lock(store).get::<Account>(&format!("{ACCOUNT}{}", account.address))?;
+            let kept = secrets.get(&name)?;
+            secrets.set(&name, &new.password)?;
+            if let Err(error) = lock(store).at_once(|store| save_account(store, &account)) {
+                // The new password belongs to an account that was not saved.
+                match kept {
+                    Some(password) => secrets.set(&name, &password)?,
+                    None => secrets.delete(&name)?,
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
-        }
-        // The password for the server before is of no use any more. One that
-        // stays behind can only ever go to that server.
-        if let Some(before) = before.map(|before| secret_name(&before))
-            && before != name
-        {
-            let _ = secrets.delete(&before);
-        }
-        Ok(())
+            // The password for the server before is of no use any more. One that
+            // stays behind can only ever go to that server.
+            let old = before.map(|before| secret_name(&before));
+            let old = old.filter(|old| *old != name);
+            Ok(forget(secrets, old))
+        })
+        .await?;
+    Ok(MailStatus {
+        warning,
+        ..status(app).await?
     })
-    .await?;
-    status(app).await
 }
 
 fn save_account(store: &mut Store, account: &Account) -> Result<(), StoreError> {
@@ -235,14 +285,17 @@ async fn read_account(
         .map_err(|problem| problem.message)?
         .ok_or("Its password is missing. Connect this account again.")?;
     let setting = format!("{CHECKPOINTS}{}", account.address);
-    let checkpoints = app
-        .with_store(move |store| store.get::<HashMap<String, Checkpoint>>(&setting))
+    let since = format!("{UNREAD_SINCE}{}", account.address);
+    let (checkpoints, unread_since) = app
+        .with_store(move |store| {
+            let checkpoints = store.get::<HashMap<String, Checkpoint>>(&setting)?;
+            Ok((checkpoints.unwrap_or_default(), store.get::<Date>(&since)?))
+        })
         .await
-        .map_err(|problem| problem.message)?
-        .unwrap_or_default();
+        .map_err(|problem| problem.message)?;
     let read = app
         .services()
-        .read_mail(&account, &password, &checkpoints, &companies)
+        .read_mail(&account, &password, &checkpoints, &companies, unread_since)
         .await;
     match read {
         Ok(folders) => Ok(folders),
@@ -376,6 +429,7 @@ fn read_status(store: &Store) -> Result<MailStatus, StoreError> {
         accounts: Vec::new(),
         last_sync: None,
         failures: Vec::new(),
+        warning: None,
     };
     for (address, account) in store.list::<Account>(ACCOUNT)? {
         let log: Log = store.get(&format!("{LOG}{address}"))?.unwrap_or_default();
@@ -413,7 +467,7 @@ mod tests {
             }])
         };
         let kept = |store: &Store| {
-            let settings = store.list::<serde_json::Value>("").unwrap();
+            let settings = store.list::<Value>("").unwrap();
             let names = settings.into_iter().map(|(name, _)| name);
             names.filter(|name| !name.starts_with(ACCOUNT)).count()
         };

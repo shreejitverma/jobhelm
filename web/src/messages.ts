@@ -378,9 +378,9 @@ export const m = {
   },
 
   addJob: {
-    replaceTitle: "Replace the text?",
+    sameTitle: "Is this the same job?",
+    keepBoth: "Keep both",
     replace: "Replace it",
-    keepOld: "Keep the old text",
     open: "Add a job",
     title: "Add a job you found",
     intro: "JobHelm keeps the text, so you still have it when the posting is gone.",
@@ -440,6 +440,8 @@ export const m = {
     addedTitle: (n: number) => `${count(n, "application", "applications")} will be added`,
     addedHint: "This is how they will look. What has no place of its own goes into the notes.",
     emptyRow: "No company and no role",
+    found: (way: string) => `Found through: ${way}`,
+    notFound: "not clear, see the notes",
     line: (n: number) => `Line ${figure.format(n)}`,
     showAll: (n: number) => `Show all ${figure.format(n)}`,
     ready: (added: number, skipped: number) =>
@@ -448,7 +450,7 @@ export const m = {
         : `Ready. ${figure.format(added)} to add.`,
     add: (n: number) => `Add ${count(n, "application", "applications")}`,
     done: (n: number) => `Added ${count(n, "application", "applications")}`,
-    duplicates: (n: number) => `${count(n, "was", "were")} there already.`,
+    duplicates: (n: number) => `${count(n, "row", "rows")} left out as copies.`,
     see: "See them",
     undo: (n: string) => `Undo all ${n}`,
     undoLast: "Undo",

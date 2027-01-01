@@ -79,7 +79,7 @@ impl Store {
         let mut known = Known::read(&self.connection)?;
         let places = items.iter().enumerate();
         Ok(places
-            .map(|(place, item)| known.add(&item.draft, Duplicate::Earlier(place)))
+            .map(|(place, item)| known.add(&item.draft, item.anyway, Duplicate::Earlier(place)))
             .collect())
     }
 
@@ -101,7 +101,7 @@ impl Store {
         let (mut added, mut duplicates) = (0, 0);
         for (place, item) in items.iter().enumerate() {
             let draft = applications::checked(&item.draft)?;
-            let copy = known.add(&draft, Duplicate::Earlier(place));
+            let copy = known.add(&draft, item.anyway, Duplicate::Earlier(place));
             if copy.is_some() && !item.anyway {
                 duplicates += 1;
                 continue;
@@ -196,7 +196,7 @@ impl Known {
     fn read(connection: &Connection) -> Result<Self> {
         let mut known = Self(HashMap::new());
         for application in applications::all(connection)? {
-            known.add(&application.draft, Duplicate::Stored);
+            known.add(&application.draft, true, Duplicate::Stored);
         }
         Ok(known)
     }
@@ -204,8 +204,14 @@ impl Known {
     /// Adds an application, and says what it seems to be a copy of.
     ///
     /// The company and the role must be the same. Two different links are then
-    /// two applications, and so are two dates far apart.
-    fn add(&mut self, draft: &ApplicationDraft, origin: Duplicate) -> Option<Duplicate> {
+    /// two applications, and so are two dates far apart. One that is left out as
+    /// a copy is not compared with later ones: they would point to nothing.
+    fn add(
+        &mut self,
+        draft: &ApplicationDraft,
+        anyway: bool,
+        origin: Duplicate,
+    ) -> Option<Duplicate> {
         let new = Try {
             link: draft.url.trim().trim_end_matches('/').to_owned(),
             applied_on: draft.applied_on,
@@ -217,9 +223,11 @@ impl Known {
         );
         let tries = self.0.entry(key).or_default();
         let same = tries.iter().find(|before| before.is_same(&new));
-        let origin = same.map(|before| before.origin);
-        tries.push(new);
-        origin
+        let copy_of = same.map(|before| before.origin);
+        if copy_of.is_none() || anyway {
+            tries.push(new);
+        }
+        copy_of
     }
 }
 

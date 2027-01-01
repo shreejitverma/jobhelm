@@ -337,7 +337,7 @@ describe("adding a job", () => {
     expect(server.state.jobs.at(-1)).toMatchObject({ source: "added", company: "Initech Care" });
   });
 
-  it("asks before it replaces the text of a job that was applied to", async () => {
+  it("asks when a job like it is there, and can keep both", async () => {
     const server = useServer();
     const { user } = open("#/jobs");
     const [like] = server.state.jobs;
@@ -356,14 +356,28 @@ describe("adding a job", () => {
     await user.type(screen.getByLabelText(m.addJob.company), "Bakery");
     const add = screen.getByRole("button", { name: m.addJob.add });
     await user.click(add);
-    await user.click(await screen.findByRole("button", { name: m.addJob.keepOld }));
+    const question = within(await screen.findByRole("dialog", { name: m.addJob.sameTitle }));
+    expect(question.getByText(/Cashier at Bakery already/)).toBeVisible();
+    await user.click(question.getByRole("button", { name: m.common.cancel }));
     expect(text()).toBe("Old text");
     await user.click(add);
     await user.click(await screen.findByRole("button", { name: m.addJob.replace }));
     await waitFor(() => expect(text()).toBe("New text"));
+
+    const before = server.state.jobs.length;
+    await user.click(await screen.findByRole("button", { name: m.addJob.open }));
+    await user.click(screen.getByRole("button", { name: m.addJob.noLink }));
+    await user.type(screen.getByLabelText(new RegExp(m.addJob.url)), link);
+    await user.click(screen.getByLabelText(m.addJob.text));
+    await user.paste("Cashier\nWeekends");
+    await user.type(screen.getByLabelText(m.addJob.company), "Bakery");
+    await user.click(screen.getByRole("button", { name: m.addJob.add }));
+    await user.click(await screen.findByRole("button", { name: m.addJob.keepBoth }));
+    await waitFor(() => expect(server.state.jobs).toHaveLength(before + 1));
+    expect(text()).toBe("New text");
   });
 
-  it("removes one only as the user saw it, and Undo never replaces a newer one", async () => {
+  it("removes one only as the user saw it, and Undo puts it next to a newer one", async () => {
     const server = useServer();
     const { user } = open("#/jobs");
     await user.click(await screen.findByRole("button", { name: m.addJob.open }));
@@ -392,7 +406,8 @@ describe("adding a job", () => {
     });
     server.state.jobs.push({ ...added, id: 5_000, description: "Newer text" });
     await user.click(await screen.findByRole("button", { name: m.common.undo }));
-    expect(await screen.findByText(/added again in the meantime/)).toBeVisible();
-    expect(server.state.jobs.at(-1)?.description).toBe("Newer text");
+    await waitFor(() => expect(server.state.jobs.at(-1)?.description).toBe(added.description));
+    const newer = server.state.jobs.find((job) => job.id === 5_000);
+    expect(newer?.description).toBe("Newer text");
   });
 });

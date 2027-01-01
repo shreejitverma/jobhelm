@@ -462,10 +462,12 @@ async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> 
     })
 }
 
+/// The setting with the rule that stored levels were worked out with.
+const RULE: &str = "level_rule";
+
 /// Works out the levels of stored jobs again when the rule is newer than the one
 /// they were read with. It takes small steps, so that nobody waits for it.
 pub async fn renew_levels(app: &App) -> Result<(), Problem> {
-    const RULE: &str = "level_rule";
     const AT_ONCE: u32 = 200;
     const PAUSE: Duration = Duration::from_millis(20);
     let used: Option<u32> = app.with_store(|store| store.get(RULE)).await?;
@@ -583,6 +585,12 @@ pub(crate) fn needs_text(reason: &str) -> Problem {
 /// The problem with a board, as a sentence of its own.
 pub(crate) fn said(error: &jobhelm_sources::SourceError) -> String {
     sentence(&error.to_string())
+}
+
+/// Fails when what is stored about jobs is not what this module writes.
+pub(crate) fn check_settings(store: &Store) -> Result<(), StoreError> {
+    store.get::<u32>(RULE)?;
+    Ok(())
 }
 
 #[cfg(test)]

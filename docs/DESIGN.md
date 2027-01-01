@@ -193,7 +193,7 @@ pub struct Account { pub address: String, pub host: String, pub port: u16 }
 pub fn choose_host(address: &str, given: &str) -> Result<String, HostError>; // `given` can be empty for a well-known provider
 pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date, pub companies: Vec<String> }
 pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
-pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, companies: &[String]) -> Result<Vec<FolderRead>, MailError>; // the first read goes 30 days back
+pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, companies: &[String], unread_since: Option<Date>) -> Result<Vec<FolderRead>, MailError>; // the first read goes 30 days back, or to the day of a restored backup
 pub async fn test_login(account: &Account, password: &str) -> Result<Vec<String>, MailError>;
 pub fn is_job_mail(from_address: &str, from_name: &str, subject: &str, companies: &[String]) -> bool;
 pub fn classify(subject: &str, body: &str) -> Signal;

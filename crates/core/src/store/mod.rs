@@ -14,7 +14,7 @@ mod write;
 use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -57,6 +57,18 @@ pub enum StoreError {
         "This data was saved by a newer version of JobHelm. Update JobHelm, then open it again."
     )]
     TooNew,
+    /// A backup took the place of the data, and then something went wrong.
+    #[error(
+        "Your data was replaced with the backup, but JobHelm then found a problem with it ({why}). \
+         Everything from before is in {}. To go back, restore that file.",
+        previous.display()
+    )]
+    Replaced {
+        /// The copy of what the database held before.
+        previous: PathBuf,
+        /// What went wrong.
+        why: String,
+    },
     /// There is nothing with that id.
     #[error("That {0} is not here any more. Reload the page to see what is.")]
     NotFound(&'static str),

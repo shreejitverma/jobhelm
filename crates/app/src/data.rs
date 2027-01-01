@@ -3,12 +3,13 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt, stream};
 use jiff::{Timestamp, ZonedDateTime};
-use jobhelm_core::{BackupSummary, Store};
+use jobhelm_core::{BackupSummary, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use tokio::{
@@ -17,10 +18,15 @@ use tokio::{
 };
 use ts_rs::TS;
 
-use crate::{App, Kind, Problem, assistant, mail, state::blocking};
+use crate::{
+    App, Kind, Problem, assistant, boards, cv, jobs, mail, secrets::forget, state::blocking,
+};
 
 /// The settings that say where a password, a key, or a CV is sent.
 const CONNECTIONS: &[&str] = &[assistant::AI, mail::ACCOUNT, mail::CHECKPOINTS, mail::LOG];
+
+/// How long an upload may stand still. Quitting waits for it.
+const STANDSTILL: Duration = Duration::from_secs(30);
 
 /// The largest backup to take in: far more than a job search fills.
 const MAX_BACKUP: u64 = 4 * 1024 * 1024 * 1024;
@@ -38,6 +44,10 @@ pub struct RestoreDone {
     pub reconnect_ai: bool,
     /// Mail accounts to connect again, for the same reason.
     pub reconnect_mail: Vec<String>,
+    /// What to know about the passwords and keys from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub warning: Option<String>,
 }
 
 /// A backup on its way to the browser. The file goes away when it is sent.
@@ -80,7 +90,11 @@ pub async fn inspect<E>(
     upload: impl Stream<Item = Result<Bytes, E>> + Unpin,
 ) -> Result<BackupSummary, Problem> {
     let (scratch, file) = receive(app, upload).await?;
-    let summary = blocking(move || Store::inspect_backup(&file, scratch.path())).await?;
+    let summary = blocking(move || {
+        let mut check = |copy: &mut Store| prepare(copy, &[]).map(drop);
+        Store::inspect_backup(&file, scratch.path(), &mut check)
+    })
+    .await?;
     Ok(summary?)
 }
 
@@ -96,6 +110,25 @@ pub async fn restore<E>(
     done
 }
 
+/// Leaves out of a copy of a backup what must not come from it, and refuses one
+/// whose settings this version cannot read. `connected` are the addresses of the
+/// mail accounts from before. Returns the names of the settings left out.
+fn prepare(copy: &mut Store, connected: &[String]) -> Result<Vec<String>, StoreError> {
+    mail::note_unread(copy, connected.iter())?;
+    let mut left_out = Vec::new();
+    for prefix in CONNECTIONS {
+        for (rest, _) in copy.list::<serde_json::Value>(prefix)? {
+            let name = format!("{prefix}{rest}");
+            copy.remove(&name)?;
+            left_out.push(name);
+        }
+    }
+    boards::check_settings(copy)?;
+    cv::check_settings(copy)?;
+    jobs::check_settings(copy)?;
+    Ok(left_out)
+}
+
 /// Goes back to a backup. Checking mail waits, so that nothing it read before
 /// is written after.
 pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Problem> {
@@ -104,45 +137,55 @@ pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Probl
     let _ai_turn = app.ai_turn().lock().await;
     let folder = app.folder().to_owned();
     let _in_use = use_scratch(&folder).map_err(|error| no_room(&error))?;
-    let (key, passwords) = app
+    let (key, had_ai, accounts) = app
         .with_store(|store| {
             Ok((
                 assistant::saved_key_name(store)?,
-                mail::saved_passwords(store)?,
+                store.get::<serde_json::Value>(assistant::AI)?.is_some(),
+                mail::connected(store)?,
             ))
         })
         .await?;
-    let done = app
-        .with_store(move |store| store.restore(&file, &folder, CONNECTIONS, Timestamp::now()))
+    let mut reconnect_mail: Vec<String> = accounts.keys().cloned().collect();
+    let connected = reconnect_mail.clone();
+    let (done, left_out) = app
+        .with_store(move |store| {
+            let mut left_out = Vec::new();
+            let mut prepare = |copy: &mut Store| {
+                left_out = prepare(copy, &connected)?;
+                Ok(())
+            };
+            let done = store.restore(&file, &folder, &mut prepare, Timestamp::now());
+            Ok((done, left_out))
+        })
         .await?;
-    let left_out = |prefix: &str| {
-        let names = done.left_out.iter();
-        names
-            .filter_map(|name| name.strip_prefix(prefix))
-            .map(str::to_owned)
-            .collect()
-    };
-    let mut reconnect_mail: Vec<String> = left_out(mail::ACCOUNT);
-    reconnect_mail.extend(passwords.keys().cloned());
-    reconnect_mail.sort();
-    reconnect_mail.dedup();
-    let connected_ai: Vec<String> = left_out(assistant::AI);
-    let reconnect_ai = key.is_some() || !connected_ai.is_empty();
+    let replaced = matches!(done, Ok(_) | Err(StoreError::Replaced { .. }));
     // What is saved now belongs to connections that are gone. An entry that
     // cannot be removed can still only go to the place in its name.
-    let _ = app
-        .with_secrets(move |secrets| {
-            let names = passwords.into_values().chain(key);
-            names
-                .map(|name| secrets.delete(&name))
-                .fold(Ok(()), Result::and)
+    let warning = if replaced {
+        app.with_secrets_and_store(move |secrets, _| {
+            let passwords = accounts.into_values().flatten();
+            Ok(forget(secrets, passwords.chain(key)))
         })
-        .await;
+        .await?
+    } else {
+        None
+    };
+    let done = done?;
+    let names = left_out.iter();
+    reconnect_mail.extend(
+        names
+            .filter_map(|name| name.strip_prefix(mail::ACCOUNT))
+            .map(str::to_owned),
+    );
+    reconnect_mail.sort();
+    reconnect_mail.dedup();
     Ok(RestoreDone {
         now: done.summary,
         previous: done.previous.display().to_string(),
-        reconnect_ai,
+        reconnect_ai: had_ai || left_out.iter().any(|name| name == assistant::AI),
         reconnect_mail,
+        warning,
     })
 }
 
@@ -156,10 +199,13 @@ async fn receive<E>(
     let path = scratch.path().join("upload.db");
     let mut file = File::create(&path).await.map_err(|error| no_room(&error))?;
     let mut size = 0;
-    while let Some(part) = upload.next().await {
-        let part = part.map_err(|_| {
-            Problem::invalid("The file did not arrive completely. Choose it again.")
-        })?;
+    let incomplete = || Problem::invalid("The file did not arrive completely. Choose it again.");
+    loop {
+        let part = tokio::time::timeout(STANDSTILL, upload.next()).await;
+        let Some(part) = part.map_err(|_| incomplete())? else {
+            break;
+        };
+        let part = part.map_err(|_| incomplete())?;
         size += part.len() as u64;
         if size > MAX_BACKUP {
             return Err(Problem::new(

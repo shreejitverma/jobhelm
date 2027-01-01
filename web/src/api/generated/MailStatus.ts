@@ -17,4 +17,8 @@ last_sync: string | null,
 /**
  * What could not be read the last time.
  */
-failures: Array<MailFailure>, };
+failures: Array<MailFailure>, 
+/**
+ * What to know about the change that was just made.
+ */
+warning?: string, };

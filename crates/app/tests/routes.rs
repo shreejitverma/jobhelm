@@ -14,6 +14,7 @@ use common::{
     Answer, BOARD_FAILED, CV, Desk, KEY, MailRead, PASSWORD, application, board_failed, board_read,
     posting, reply,
 };
+use futures_util::StreamExt;
 use jiff::Timestamp;
 use jobhelm_app::{App, server};
 use jobhelm_core::{Level, Posting, Signal, Workplace};
@@ -758,6 +759,7 @@ async fn replies_become_suggestions_and_reading_continues_where_it_stopped() {
         checkpoints,
         companies,
         password,
+        unread_since: _,
     } = &reads[1];
     assert_eq!(reads[0].checkpoints.len(), 0);
     assert_eq!(
@@ -1787,7 +1789,10 @@ async fn an_import_shows_everything_before_it_happens() {
             )
         })
         .collect();
-    assert_eq!(skipped, [(4, "It has no company."), (7, "Same as line 2.")]);
+    assert_eq!(
+        skipped,
+        [(4, "It has no company."), (7, "Looks like line 2.")]
+    );
     assert!(preview["blocked"].as_str().unwrap().contains("stage"));
     let refused = desk.post("/api/import", request.clone()).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
@@ -2366,7 +2371,7 @@ async fn a_row_that_looks_like_a_copy_can_be_added_anyway() {
     let copy = &preview["rows"][1];
     assert_eq!(
         (&copy["skipped"], &copy["is_copy"]),
-        (&json!("Same as line 2."), &json!(true))
+        (&json!("Looks like line 2."), &json!(true))
     );
     request["add_anyway"] = json!([3]);
     let preview = desk
@@ -2705,4 +2710,211 @@ async fn two_openings_with_one_title_and_link_can_both_be_kept() {
         texts().await,
         "Leeds Nights., York Days and weekends., York Evenings."
     );
+}
+
+#[tokio::test]
+async fn a_file_without_names_does_not_lose_its_first_application() {
+    let desk = Desk::new();
+    let text = "Acme,Nurse,Applied\nBeta,Cook,Applied\nGamma,Driver,Applied\n";
+    let mut request = json!({ "file_name": "a.csv", "text": text });
+    let preview = async |request: &Value| {
+        let answer = desk.post("/api/import/preview", request.clone()).await;
+        answer.json()
+    };
+    // "Applied" is a name for a column, too, and says nothing about this row.
+    let asked = preview(&request).await;
+    assert_eq!(asked["names_needed"], true);
+    assert!(asked["blocked"].as_str().unwrap().contains("first row"));
+    request["has_names"] = false.into();
+    request["columns"] = json!(["company", "role", "stage"]);
+    let all = preview(&request).await;
+    assert_eq!(names(&all["rows"], "company"), ["Acme", "Beta", "Gamma"]);
+    // One row is an application as well.
+    let one = json!({ "file_name": "a.csv", "text": "Acme,Nurse\n" });
+    let one = preview(&one).await;
+    assert_eq!(
+        (&one["names_needed"], &one["has_names"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+#[tokio::test]
+async fn a_row_is_compared_only_with_rows_that_are_added() {
+    let desk = Desk::new();
+    let text = "Company,Role,Applied on,Notes,Link\n\n\
+        Zed,Cook,2026-03-01,,\n\
+        Zed,Cook,2026-03-25,\"called Anna, offered 30k\",zed.example/7\n\
+        Zed,Cook,2026-04-20,,\n";
+    let request = json!({ "file_name": "a.csv", "text": text });
+    let preview = desk.post("/api/import/preview", request).await.json();
+    let rows = &preview["rows"];
+    assert_eq!(rows[1]["skipped"], "Looks like line 3.");
+    assert_eq!(rows[1]["notes"], "called Anna, offered 30k");
+    assert_eq!(rows[1]["url"], "https://zed.example/7");
+    assert_eq!(rows[1]["applied_on"], "2026-03-25");
+    assert_eq!(rows[2]["skipped"], json!(null), "fifty days later");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_stands_still_does_not_hold_up_quitting() {
+    let desk = Desk::new();
+    let body = futures_util::stream::iter([Ok::<_, std::io::Error>("SQLite")])
+        .chain(futures_util::stream::pending());
+    let request = common::change(Method::POST, "/api/restore")
+        .body(axum::body::Body::from_stream(body))
+        .unwrap();
+    let quitting = async {
+        desk.post("/api/quit", json!({ "anyway": true })).await;
+        let soon = tokio::time::timeout(Duration::from_mins(1), desk.app.until_restored());
+        soon.await.unwrap();
+    };
+    let (answer, ()) = tokio::join!(desk.send(request), quitting);
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert!(answer.error().contains("did not arrive completely"));
+}
+
+#[tokio::test]
+async fn a_backup_with_settings_that_cannot_be_read_is_refused() {
+    for (name, value) in [
+        ("board:greenhouse:acme", json!(5)),
+        ("board_read:greenhouse:acme", json!({ "read_at": "soon" })),
+        ("cv_word:acmeo", json!("yes")),
+        ("level_rule", json!("two")),
+        ("mail_unread_since:sam@mail.example", json!("soon")),
+    ] {
+        let desk = Desk::new();
+        desk.post("/api/applications", application("Now", "applied"))
+            .await;
+        let backup = forged_backup(&[(name, value)]).await;
+        for path in ["/api/restore/check", "/api/restore"] {
+            let request = common::change(Method::POST, path)
+                .body(backup.clone().into())
+                .unwrap();
+            let refused = desk.send(request).await;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{name}");
+            assert!(refused.error().contains("damaged"), "{}", refused.error());
+        }
+        let left = desk.get("/api/applications").await.json();
+        assert_eq!(names(&left, "company"), ["Now"]);
+        assert_eq!(desk.get("/api/boards").await.status, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn connections_that_cannot_be_read_do_not_stand_in_the_way_of_a_backup() {
+    let desk = with_account().await;
+    desk.app
+        .with_store(|store| {
+            store.put("mail_account:old@mail.example", &json!({ "host": 7 }))?;
+            store.put("ai", &json!("?"))
+        })
+        .await
+        .unwrap();
+    let done = restore(&desk, forged_backup(&[]).await).await;
+    assert_eq!(
+        done["reconnect_mail"],
+        json!(["old@mail.example", "sam@mail.example"])
+    );
+    assert_eq!(done["reconnect_ai"], true);
+    assert_eq!(done["warning"], json!(null));
+    assert_eq!(desk.get("/api/mail").await.json()["accounts"], json!([]));
+    assert_eq!(desk.secrets.only("mail:"), None);
+}
+
+#[tokio::test]
+async fn an_old_password_or_key_that_stays_behind_is_mentioned() {
+    let said = |answer: Value| {
+        let warning = answer["warning"].as_str().unwrap_or_default().to_owned();
+        warning.contains("could not remove an old password or key")
+    };
+    let local = json!({
+        "provider": "open_ai_compatible", "model": "m", "base_url": "http://127.0.0.1:1/v1",
+        "key": KEY,
+    });
+    let desk = with_account().await;
+    let connect = json!({ "provider": "anthropic", "model": "m", "key": KEY });
+    let connected = desk.put("/api/ai", connect.clone()).await.json();
+    assert!(!said(connected));
+    *desk.secrets.stuck.lock().unwrap() = true;
+    assert!(said(desk.put("/api/ai", local).await.json()));
+    let moved = json!({
+        "address": "sam@mail.example", "host": "new.mail.example", "password": PASSWORD,
+    });
+    assert!(said(desk.post("/api/mail/accounts", moved).await.json()));
+    assert!(said(restore(&desk, forged_backup(&[]).await).await));
+}
+
+#[tokio::test]
+async fn disconnecting_ai_removes_a_key_that_was_left_behind() {
+    let desk = Desk::new();
+    let connect = json!({ "provider": "anthropic", "model": "m", "key": KEY });
+    desk.put("/api/ai", connect).await;
+    // What a change that stopped halfway leaves: a key, and settings without one.
+    let halfway =
+        json!({ "provider": "anthropic", "model": "m", "base_url": null, "has_key": false });
+    desk.app
+        .with_store(move |store| store.put("ai", &halfway))
+        .await
+        .unwrap();
+    *desk.secrets.stuck.lock().unwrap() = true;
+    let status = desk
+        .put("/api/ai", json!({ "provider": null }))
+        .await
+        .json();
+    assert!(status["warning"].is_string());
+    assert!(desk.secrets.only("ai:").is_some());
+
+    *desk.secrets.stuck.lock().unwrap() = false;
+    let halfway =
+        json!({ "provider": "anthropic", "model": "m", "base_url": null, "has_key": false });
+    desk.app
+        .with_store(move |store| store.put("ai", &halfway))
+        .await
+        .unwrap();
+    let status = desk
+        .put("/api/ai", json!({ "provider": null }))
+        .await
+        .json();
+    assert_eq!(status["warning"], json!(null));
+    assert_eq!(desk.secrets.only("ai:"), None);
+}
+
+#[tokio::test]
+async fn after_a_restore_mail_is_read_from_the_day_of_the_backup() {
+    let account = json!({ "address": "sam@mail.example", "password": PASSWORD });
+    let read_since = async |settings: &[(&str, Value)]| {
+        let desk = with_account().await;
+        restore(&desk, forged_backup(settings).await).await;
+        desk.post("/api/mail/accounts", account.clone()).await;
+        desk.post("/api/mail/sync", json!({})).await;
+        let reads = desk.services.mail_reads.lock().unwrap();
+        reads
+            .last()
+            .unwrap()
+            .unread_since
+            .map(|day| day.to_string())
+    };
+    // The last check of this account before the backup.
+    let log = json!({ "last_sync": "2026-03-05T08:00:00Z", "failures": [] });
+    let checked = read_since(&[("mail_sync:sam@mail.example", log.clone())]).await;
+    assert_eq!(checked.as_deref(), Some("2026-03-04"));
+    assert_eq!(
+        read_since(&[("mail_sync:eve@mail.example", log)]).await,
+        None
+    );
+    // One that was restored before, and not read since.
+    let noted = ("mail_unread_since:sam@mail.example", json!("2026-02-01"));
+    assert_eq!(read_since(&[noted]).await.as_deref(), Some("2026-02-01"));
+
+    // Without an account in it, the last change says how old the backup is.
+    let then = Desk::new();
+    then.post("/api/applications", application("Then", "applied"))
+        .await;
+    let backup = then.get("/api/backup").await.body;
+    let desk = with_account().await;
+    restore(&desk, backup).await;
+    desk.post("/api/mail/accounts", account.clone()).await;
+    desk.post("/api/mail/sync", json!({})).await;
+    let reads = desk.services.mail_reads.lock().unwrap();
+    assert!(reads.last().unwrap().unread_since.is_some());
 }

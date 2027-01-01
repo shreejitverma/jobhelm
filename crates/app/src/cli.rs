@@ -268,6 +268,9 @@ async fn perform(command: Command, app: &App, out: &mut dyn Write) -> Result<Exi
                 out,
                 &format!("Your data from before is in {}\n", done.previous),
             )?;
+            if let Some(warning) = done.warning {
+                print(out, &format!("{warning}\n"))?;
+            }
             if done.reconnect_ai || !done.reconnect_mail.is_empty() {
                 print(
                     out,

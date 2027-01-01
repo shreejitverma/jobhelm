@@ -121,22 +121,20 @@ export function ImportPage() {
         )}
         {preview && request && (
           <>
-            {(preview.names_needed || request.has_names !== undefined) && (
-              <Card>
-                <RadioChips
-                  label={m.importing.hasNames}
-                  options={[
-                    { value: "yes", label: m.common.yes },
-                    { value: "no", label: m.common.no },
-                  ]}
-                  value={request.has_names === undefined ? "" : request.has_names ? "yes" : "no"}
-                  onChange={(answer) => void look({ ...request, has_names: answer === "yes" })}
-                />
-                <p className="mt-3 text-sm break-words text-muted-foreground">
-                  {m.importing.firstRow(firstRow(preview))}
-                </p>
-              </Card>
-            )}
+            <Card>
+              <RadioChips
+                label={m.importing.hasNames}
+                options={[
+                  { value: "yes", label: m.common.yes },
+                  { value: "no", label: m.common.no },
+                ]}
+                value={preview.names_needed ? "" : preview.has_names ? "yes" : "no"}
+                onChange={(answer) => void look({ ...request, has_names: answer === "yes" })}
+              />
+              <p className="mt-3 text-sm break-words text-muted-foreground">
+                {m.importing.firstRow(firstRow(preview))}
+              </p>
+            </Card>
             <Columns preview={preview} onChange={(columns) => void look({ ...request, columns })} />
             {preview.stage_words.length > 0 && (
               <Stages
@@ -329,12 +327,16 @@ function Stages({
 }
 
 type Choice = {
+  /** The file has a column with the way a job was found. */
+  asksWay: boolean;
   /** Lines to add although they look like copies. */
   chosen: number[];
   onChoose: (line: number, anyway: boolean) => void;
 };
 
-function Rows({ preview, ...choice }: { preview: ImportPreview } & Choice) {
+function Rows({ preview, ...given }: { preview: ImportPreview } & Omit<Choice, "asksWay">) {
+  const asksWay = preview.columns.some((column) => column.field === "found_through");
+  const choice = { ...given, asksWay };
   const skipped = preview.rows.filter((row) => row.skipped !== null);
   const added = preview.rows.filter((row) => row.skipped === null);
   return (
@@ -356,6 +358,7 @@ function Rows({ preview, ...choice }: { preview: ImportPreview } & Choice) {
 function RowItems({
   rows,
   label,
+  asksWay,
   chosen,
   onChoose,
 }: { rows: ImportRow[]; label: string } & Choice) {
@@ -374,11 +377,15 @@ function RowItems({
             <Facts
               items={[
                 m.importing.line(row.line),
-                row.skipped === null && row.stage && m.stages[row.stage],
-                row.skipped === null && row.applied_on && formatDate(row.applied_on),
+                row.stage && m.stages[row.stage],
+                row.applied_on && formatDate(row.applied_on),
+                row.found_through
+                  ? m.importing.found(m.foundThrough[row.found_through])
+                  : asksWay && m.importing.found(m.importing.notFound),
               ]}
             />
-            {row.skipped === null && (row.next_action || row.next_action_on) && (
+            {row.url && <p className="mt-1 text-sm break-all text-muted-foreground">{row.url}</p>}
+            {(row.next_action || row.next_action_on) && (
               <p className="mt-1 text-sm break-words">
                 {m.importing.next(
                   [row.next_action, row.next_action_on && formatDate(row.next_action_on)]
@@ -387,7 +394,7 @@ function RowItems({
                 )}
               </p>
             )}
-            {row.skipped === null && row.notes && (
+            {row.notes && (
               <p className="mt-1 max-h-40 overflow-y-auto text-sm break-words whitespace-pre-line text-muted-foreground">
                 {row.notes}
               </p>

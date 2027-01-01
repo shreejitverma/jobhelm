@@ -12,8 +12,10 @@ use std::{
     sync::LazyLock,
 };
 
-use jiff::{Timestamp, ToSpan, civil::Date};
-use jobhelm_core::{ApplicationDraft, Duplicate, FoundThrough, ImportDone, Imported, Stage};
+use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date};
+use jobhelm_core::{
+    ApplicationDraft, Duplicate, FoundThrough, ImportDone, Imported, Stage, Store, StoreError,
+};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -117,8 +119,8 @@ pub struct ImportPreview {
     /// True when the file does not show which number comes first, so the user
     /// has to say.
     pub date_order_needed: bool,
-    /// True when no name in the first row is one JobHelm knows, so the user has
-    /// to say whether it has names at all.
+    /// True when the first row has no name for the company or the role that
+    /// JobHelm knows, so the user has to say whether it has names at all.
     pub names_needed: bool,
     /// Whether the first row is read as names.
     pub has_names: bool,
@@ -171,6 +173,10 @@ pub struct ImportRow {
     /// The day it was sent.
     #[ts(type = "string | null")]
     pub applied_on: Option<Date>,
+    /// The link to the job.
+    pub url: String,
+    /// How the job was found. `None` when the file does not say, or not clearly.
+    pub found_through: Option<FoundThrough>,
     /// What to do next, and when.
     pub next_action: String,
     /// When to do it.
@@ -211,24 +217,27 @@ struct Plan {
 
 async fn plan(app: &App, request: ImportRequest) -> Result<Plan, Problem> {
     // A large file takes a while, and other requests must not wait for it.
-    let (preview, items) = blocking(move || read(&request)).await??;
-    let (items, duplicates) = app
-        .with_store(move |store| {
-            let complete: Vec<&Imported> = items.iter().flatten().collect();
-            let duplicates = store.duplicates(&complete)?;
-            Ok((items, duplicates))
-        })
-        .await?;
-    let mut plan = Plan { preview, items };
-    let lines: Vec<u32> = plan
-        .preview
+    let today = ZonedDateTime::now().date();
+    let (preview, items) = blocking(move || read(&request, today)).await??;
+    app.with_store(move |store| settle(store, preview, items))
+        .await
+}
+
+/// Leaves out what looks like a copy, unless the user wants it, and counts.
+fn settle(
+    store: &Store,
+    mut preview: ImportPreview,
+    mut items: Vec<Option<Imported>>,
+) -> Result<Plan, StoreError> {
+    let complete: Vec<&Imported> = items.iter().flatten().collect();
+    let mut duplicates = store.duplicates(&complete)?.into_iter();
+    let lines: Vec<u32> = preview
         .rows
         .iter()
         .filter(|row| row.skipped.is_none())
         .map(|row| row.line)
         .collect();
-    let mut duplicates = duplicates.into_iter();
-    for (row, item) in plan.preview.rows.iter_mut().zip(&mut plan.items) {
+    for (row, item) in preview.rows.iter_mut().zip(&mut items) {
         let Some(imported) = item else {
             continue;
         };
@@ -236,8 +245,8 @@ async fn plan(app: &App, request: ImportRequest) -> Result<Plan, Problem> {
             continue;
         };
         let reason = match copy_of {
-            Duplicate::Stored => "You already have this application.".to_owned(),
-            Duplicate::Earlier(place) => format!("Same as line {}.", lines[place]),
+            Duplicate::Stored => "Looks like an application you already have.".to_owned(),
+            Duplicate::Earlier(place) => format!("Looks like line {}.", lines[place]),
         };
         row.is_copy = true;
         if imported.anyway {
@@ -248,21 +257,24 @@ async fn plan(app: &App, request: ImportRequest) -> Result<Plan, Problem> {
         }
     }
     let count = |skipped: bool| {
-        let rows = plan.preview.rows.iter();
+        let rows = preview.rows.iter();
         let count = rows.filter(|row| row.skipped.is_some() == skipped).count();
         u32::try_from(count).unwrap_or(u32::MAX)
     };
-    (plan.preview.to_add, plan.preview.to_skip) = (count(false), count(true));
-    if plan.preview.blocked.is_none() && plan.preview.to_add == 0 {
-        plan.preview.blocked = Some("There is nothing new to add from this file.".into());
+    (preview.to_add, preview.to_skip) = (count(false), count(true));
+    if preview.blocked.is_none() && preview.to_add == 0 {
+        preview.blocked = Some("There is nothing new to add from this file.".into());
     }
-    Ok(plan)
+    Ok(Plan { preview, items })
 }
 
 /// A row of cells and the line it is on.
 type Row = (u32, Vec<String>);
 
-fn read(request: &ImportRequest) -> Result<(ImportPreview, Vec<Option<Imported>>), Problem> {
+fn read(
+    request: &ImportRequest,
+    today: Date,
+) -> Result<(ImportPreview, Vec<Option<Imported>>), Problem> {
     let Table {
         names,
         first_width,
@@ -295,6 +307,7 @@ fn read(request: &ImportRequest) -> Result<(ImportPreview, Vec<Option<Imported>>
         fields: &fields,
         meaning: &meaning,
         order,
+        today,
     };
     let (mut previews, mut items) = (Vec::new(), Vec::new());
     let mut notes = 0;
@@ -439,6 +452,11 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
         .delimiter(delimiter)
         .from_reader(text.as_bytes());
     let mut rows: Vec<Row> = Vec::new();
+    let mut lines = Lines {
+        text,
+        at: 0,
+        line: 1,
+    };
     for record in reader.records() {
         let record = record.map_err(|_| {
             Problem::invalid(
@@ -456,8 +474,9 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
         if cells.iter().all(String::is_empty) {
             continue;
         }
-        let line = record.position().map_or(0, csv::Position::line);
-        rows.push((u32::try_from(line).unwrap_or(u32::MAX), cells));
+        let start = record.position().map_or(0, csv::Position::byte);
+        let line = lines.line_of(usize::try_from(start).unwrap_or(usize::MAX));
+        rows.push((line, cells));
         if rows.len() > MAX_ROWS + 1 {
             return Err(Problem::invalid(format!(
                 "This file has more than {MAX_ROWS} rows. Split it into smaller files."
@@ -469,13 +488,16 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
     let first_width = first.len();
     let is_known = |name: &String| {
         let name = fold(name);
-        NAMES
-            .iter()
-            .any(|(_, known)| known.contains(&name.as_str()))
+        NAMES.iter().any(|(field, known)| {
+            matches!(field, ImportField::Company | ImportField::Role)
+                && known.contains(&name.as_str())
+        })
     };
+    // "Applied" is a name for a column, and also what people write in one. A name
+    // for the company or the role leaves no doubt.
     let knows_one = first.iter().any(is_known);
-    let names_needed = has_names.is_none() && !knows_one && rows.len() > 1;
-    let has_names = has_names.unwrap_or(true);
+    let names_needed = has_names.is_none() && !knows_one && !rows.is_empty();
+    let has_names = has_names.unwrap_or(knows_one || rows.len() != 1);
     let long = |name: &String| name.chars().nth(MAX_NAME).is_some();
     if has_names && let Some(column) = first.iter().position(long) {
         return Err(Problem::invalid(format!(
@@ -518,6 +540,27 @@ fn table(text: &str, has_names: Option<bool>) -> Result<Table, Problem> {
     })
 }
 
+/// Counts lines as an editor shows them. The reader of the file passes over empty
+/// ones without counting them.
+struct Lines<'a> {
+    text: &'a str,
+    at: usize,
+    line: u32,
+}
+
+impl Lines<'_> {
+    /// The line of a row, by where the reader found it. Rows come in order.
+    fn line_of(&mut self, start: usize) -> u32 {
+        let rest = self.text.get(start..).unwrap_or_default();
+        let start = start + (rest.len() - rest.trim_start_matches('\n').len());
+        let passed = self.text.get(self.at..start).unwrap_or_default();
+        let lines = u32::try_from(passed.matches('\n').count()).unwrap_or(u32::MAX);
+        self.line = self.line.saturating_add(lines);
+        self.at = start;
+        self.line
+    }
+}
+
 /// The line of the first cell that starts with a quote and does not end with
 /// one. What follows would be read into that cell, or the quote would be lost.
 fn loose_quote(text: &str, delimiter: u8) -> Option<u32> {
@@ -548,25 +591,26 @@ fn loose_quote(text: &str, delimiter: u8) -> Option<u32> {
     opened
 }
 
-/// What separates the cells: whatever splits the first row into most parts.
+/// What separates the cells: whatever splits the first row that has more than one
+/// into most parts. A cell in quotes can hold every mark, and the end of a line.
 fn delimiter(text: &str) -> u8 {
-    let first = text.lines().find(|line| !line.trim().is_empty());
-    let count = |mark: u8| {
-        let mut quoted = false;
-        let bytes = first.unwrap_or_default().bytes();
-        bytes
-            .filter(|byte| {
-                quoted ^= *byte == b'"';
-                !quoted && *byte == mark
-            })
-            .count()
-    };
-    b",;\t|"
-        .iter()
-        .copied()
-        .rev()
-        .max_by_key(|mark| count(*mark))
-        .unwrap_or(b',')
+    const MARKS: [u8; 4] = *b"|\t;,";
+    let mut counts = [0_usize; MARKS.len()];
+    let mut quoted = false;
+    for byte in text.bytes() {
+        quoted ^= byte == b'"';
+        if quoted {
+            continue;
+        }
+        if byte == b'\n' && counts.iter().any(|count| *count > 0) {
+            break;
+        }
+        for (count, mark) in counts.iter_mut().zip(MARKS) {
+            *count += usize::from(byte == mark);
+        }
+    }
+    let best = counts.iter().zip(MARKS).max_by_key(|(count, _)| **count);
+    best.map_or(b',', |(_, mark)| mark)
 }
 
 /// Lowercase words with single spaces.
@@ -779,6 +823,7 @@ const NEGATIONS: &[&str] = &[
     "isnt",
     "wont",
     "nor",
+    "non",
     "neither",
 ];
 
@@ -796,7 +841,23 @@ fn plain_interview(cell: &str) -> bool {
         .ok()
     });
     let words = fold(cell);
-    let unsure = ["before", "until", "awaiting", "waiting", "pending"];
+    let unsure = [
+        "before",
+        "until",
+        "awaiting",
+        "waiting",
+        "pending",
+        // Someone else had the interview.
+        "they",
+        "someone",
+        "somebody",
+        "other",
+        "others",
+        "another",
+        "else",
+        "candidate",
+        "candidates",
+    ];
     !is_negated(&words)
         && !words.split(' ').any(|word| unsure.contains(&word))
         && PLAIN.as_ref().is_some_and(|plain| plain.is_match(&words))
@@ -830,112 +891,129 @@ fn stage_words(
     words
 }
 
+/// What people write for a stage. The first that fits is taken.
+const STAGE_SIGNS: &[(Stage, &[&str])] = &[
+    (
+        Stage::Withdrawn,
+        &[
+            "withdr",
+            "offer declined",
+            "declined offer",
+            "turned down offer",
+            "i declined",
+            "not interested",
+        ],
+    ),
+    (
+        Stage::Rejected,
+        &[
+            "reject",
+            "unsuccessful",
+            "not selected",
+            "not moving forward",
+            "turned down",
+            "no longer considered",
+        ],
+    ),
+    (Stage::Accepted, &["accepted", "hired", "signed"]),
+    (Stage::Offer, &["offer"]),
+    (
+        Stage::Interview,
+        &[
+            "interview",
+            "phone screen",
+            "screening",
+            "recruiter screen",
+            "onsite",
+            "on site",
+            "final round",
+            "second round",
+            "first round",
+        ],
+    ),
+    (
+        Stage::Assessment,
+        &[
+            "assessment",
+            "test",
+            "take home",
+            "coding challenge",
+            "challenge",
+            "assignment",
+            "task",
+        ],
+    ),
+    (
+        Stage::Saved,
+        &[
+            "saved",
+            "wishlist",
+            "wish list",
+            "bookmarked",
+            "interested",
+            "to apply",
+            "not applied",
+            "not yet applied",
+            "planning",
+            "draft",
+            "want to apply",
+            "shortlist",
+        ],
+    ),
+    (
+        Stage::Applied,
+        &[
+            "applied",
+            "submitted",
+            "sent",
+            "awaiting",
+            "waiting",
+            "pending",
+            "in review",
+            "under review",
+            "no response",
+            "no reply",
+            "received",
+            "application complete",
+        ],
+    ),
+];
+
 /// What a word for a stage means. Words that could mean two things, such as
 /// "declined" or "closed", are left for the user.
 fn guess_stage(word: &str) -> Option<Stage> {
-    const SIGNS: &[(Stage, &[&str])] = &[
-        (
-            Stage::Withdrawn,
-            &[
-                "withdr",
-                "offer declined",
-                "declined offer",
-                "turned down offer",
-                "i declined",
-                "not interested",
-            ],
-        ),
-        (
-            Stage::Rejected,
-            &[
-                "reject",
-                "unsuccessful",
-                "not selected",
-                "not moving forward",
-                "turned down",
-                "no longer considered",
-            ],
-        ),
-        (Stage::Accepted, &["accepted", "hired", "signed"]),
-        (Stage::Offer, &["offer"]),
-        (
-            Stage::Interview,
-            &[
-                "interview",
-                "phone screen",
-                "screening",
-                "recruiter screen",
-                "onsite",
-                "on site",
-                "final round",
-                "second round",
-                "first round",
-            ],
-        ),
-        (
-            Stage::Assessment,
-            &[
-                "assessment",
-                "test",
-                "take home",
-                "coding challenge",
-                "challenge",
-                "assignment",
-                "task",
-            ],
-        ),
-        (
-            Stage::Saved,
-            &[
-                "saved",
-                "wishlist",
-                "wish list",
-                "bookmarked",
-                "interested",
-                "to apply",
-                "not applied",
-                "not yet applied",
-                "planning",
-                "draft",
-                "want to apply",
-                "shortlist",
-            ],
-        ),
-        (
-            Stage::Applied,
-            &[
-                "applied",
-                "submitted",
-                "sent",
-                "awaiting",
-                "waiting",
-                "pending",
-                "in review",
-                "under review",
-                "no response",
-                "no reply",
-                "received",
-                "application complete",
-            ],
-        ),
-    ];
     if word.is_empty() {
         return None;
     }
     let padded = format!(" {word}");
     let negated = is_negated(word);
-    let mut fitting = SIGNS.iter().filter(|(_, signs)| {
+    let mut fitting = STAGE_SIGNS.iter().filter(|(_, signs)| {
         signs.iter().any(|sign| {
             // "No offer" is not an offer. "No reply" is a sign of its own.
             padded.contains(&format!(" {sign}")) && (!negated || is_negated(sign))
         })
     });
     let stage = fitting.next().map(|(stage, _)| *stage)?;
-    // "Offer withdrawn" can be the employer's doing or the person's.
-    let unsure = stage == Stage::Withdrawn && word.contains("offer") && word.contains("withdr");
+    let says = |sign: &str| padded.contains(&format!(" {sign}"));
+    let unsure = match stage {
+        // "Offer withdrawn" can be the employer's doing or the person's.
+        Stage::Withdrawn => says("offer") && says("withdr"),
+        // "Accepted for interview" is no job yet.
+        Stage::Accepted => {
+            !says("offer")
+                && ["interview", "assessment", "test", "next", "screen"]
+                    .iter()
+                    .any(|step| says(step))
+        }
+        Stage::Rejected => false,
+        // "Failed interview" is the end for some, and one of several for others.
+        _ => says("fail"),
+    };
     (!unsure).then_some(stage)
 }
 
+/// How a job was found, when the words leave no doubt. Comparing ways of finding
+/// jobs is worth nothing when half of them are guessed wrongly.
 fn guess_found_through(text: &str) -> Option<FoundThrough> {
     const SIGNS: &[(FoundThrough, &[&str])] = &[
         (
@@ -945,14 +1023,20 @@ fn guess_found_through(text: &str) -> Option<FoundThrough> {
                 "referred",
                 "friend",
                 "colleague",
-                "network",
+                "my network",
                 "contact",
                 "word of mouth",
             ],
         ),
         (
             FoundThrough::Recruiter,
-            &["recruiter", "agency", "headhunter", "recruitment"],
+            &[
+                "recruiter",
+                "agency",
+                "agencies",
+                "headhunter",
+                "recruitment",
+            ],
         ),
         (
             FoundThrough::Event,
@@ -968,8 +1052,8 @@ fn guess_found_through(text: &str) -> Option<FoundThrough> {
                 "careers page",
                 "career page",
                 "careers site",
-                "website",
                 "direct",
+                "directly",
                 "their site",
             ],
         ),
@@ -996,15 +1080,18 @@ fn guess_found_through(text: &str) -> Option<FoundThrough> {
         ),
         (FoundThrough::Other, &["other"]),
     ];
-    let padded = format!(" {}", fold(text));
-    SIGNS
-        .iter()
-        .find(|(_, signs)| {
-            signs
-                .iter()
-                .any(|sign| padded.contains(&format!(" {sign}")))
+    let words = fold(text);
+    if is_negated(&words) {
+        return None;
+    }
+    let padded = format!(" {words} ");
+    let mut fitting = SIGNS.iter().filter(|(_, signs)| {
+        signs.iter().any(|sign| {
+            padded.contains(&format!(" {sign} ")) || padded.contains(&format!(" {sign}s "))
         })
-        .map(|(way, _)| *way)
+    });
+    let way = fitting.next().map(|(way, _)| *way)?;
+    fitting.next().is_none().then_some(way)
 }
 
 /// How the rows of a file are read.
@@ -1013,6 +1100,7 @@ struct Reading<'a> {
     fields: &'a [ImportField],
     meaning: &'a HashMap<String, Option<Stage>>,
     order: Option<DateOrder>,
+    today: Date,
 }
 
 /// A row while its cells are being read.
@@ -1085,6 +1173,8 @@ impl Reading<'_> {
             role: draft.role.clone(),
             stage,
             applied_on: draft.applied_on,
+            url: draft.url.clone(),
+            found_through: draft.found_through,
             next_action: draft.next_action.clone(),
             next_action_on: draft.next_action_on,
             notes: draft.notes.clone(),
@@ -1119,7 +1209,13 @@ impl Reading<'_> {
                 }
             }
             ImportField::AppliedOn | ImportField::NextActionOn => {
-                let found = parse_date(cell, self.order);
+                // Nobody sent an application in the future, and plans do not reach far.
+                let latest = if field == ImportField::AppliedOn {
+                    self.today
+                } else {
+                    self.today.saturating_add(10.years())
+                };
+                let found = parse_date(cell, self.order, latest);
                 let date = found.map(|found| found.date);
                 if field == ImportField::AppliedOn {
                     entry.draft.applied_on = date;
@@ -1191,7 +1287,7 @@ fn date_order<'a>(dates: impl Iterator<Item = &'a str>) -> Order {
     for date in dates {
         let weekday = FORMS.as_ref().and_then(|forms| forms.weekday.find(date));
         let date = &date[weekday.map_or(0, |found| found.end())..];
-        let Some((first, second, ..)) = numbers(date) else {
+        let Some((_, first, second, _)) = numbers(date) else {
             continue;
         };
         match (first > 12, second > 12) {
@@ -1247,12 +1343,13 @@ struct FoundDate {
     is_all: bool,
 }
 
-/// The three numbers of a date such as 03/04/2026 or 3.4.26, and its length.
-fn numbers(cell: &str) -> Option<(i8, i8, i16, usize)> {
+/// A date such as 03/04/2026 or 3.4.26, its first two numbers, and its length.
+fn numbers(cell: &str) -> Option<(Captures<'_>, i8, i8, usize)> {
     let found = FORMS.as_ref()?.numbers.captures(cell)?;
     let end = whole(cell, &found)?;
     let number = |name: &str| found[name].parse::<i8>().ok();
-    Some((number("first")?, number("second")?, year_of(&found)?, end))
+    let (first, second) = (number("first")?, number("second")?);
+    Some((found, first, second, end))
 }
 
 /// The end of a match, unless it stops in the middle of something: the "10" of
@@ -1269,16 +1366,23 @@ fn whole(cell: &str, found: &Captures<'_>) -> Option<usize> {
     (!goes_on && !joined).then_some(end)
 }
 
-fn year_of(found: &Captures<'_>) -> Option<i16> {
+/// The date with the year that was found. A year of two numbers is the last one
+/// that fits before `latest`: "98" is 1998. One that fits nowhere is no date.
+fn dated(found: &Captures<'_>, month: i8, day: i8, latest: Date) -> Option<Date> {
+    const EARLIEST: i16 = 1950;
     let year: i16 = found["year"].parse().ok()?;
-    Some(if found["year"].len() == 2 {
-        2000 + year
-    } else {
-        year
-    })
+    if found["year"].len() > 2 {
+        return Date::new(year, month, day).ok();
+    }
+    [2000, 1900]
+        .into_iter()
+        .map(|century| century + year)
+        .filter(|year| *year >= EARLIEST)
+        .filter_map(|year| Date::new(year, month, day).ok())
+        .find(|date| *date <= latest)
 }
 
-fn parse_date(cell: &str, order: Option<DateOrder>) -> Option<FoundDate> {
+fn parse_date(cell: &str, order: Option<DateOrder>, latest: Date) -> Option<FoundDate> {
     if let Ok(days) = cell.parse::<i32>() {
         // A spreadsheet's own number for a day, when it lost its format.
         let start = jiff::civil::date(1899, 12, 30);
@@ -1294,7 +1398,7 @@ fn parse_date(cell: &str, order: Option<DateOrder>) -> Option<FoundDate> {
         .and_then(|found| found.get(0))
         .map_or(0, |found| found.end());
     let text = &cell[start..];
-    let (date, end) = date_at_start(forms, text, order)?;
+    let (date, end) = date_at_start(forms, text, order, latest)?;
     let fits = weekday.is_none_or(|found| {
         let name = format!("{:?}", date.weekday()).to_lowercase();
         name.starts_with(&found["weekday"].to_lowercase())
@@ -1306,15 +1410,20 @@ fn parse_date(cell: &str, order: Option<DateOrder>) -> Option<FoundDate> {
     })
 }
 
-fn date_at_start(forms: &DateForms, text: &str, order: Option<DateOrder>) -> Option<(Date, usize)> {
+fn date_at_start(
+    forms: &DateForms,
+    text: &str,
+    order: Option<DateOrder>,
+    latest: Date,
+) -> Option<(Date, usize)> {
     let number = |found: &Captures<'_>, name: &str| found[name].parse::<i8>().ok();
     if let Some(found) = forms.iso.captures(text)
         && let Some(end) = whole(text, &found)
     {
         let (month, day) = (number(&found, "month")?, number(&found, "day")?);
-        return Some((Date::new(year_of(&found)?, month, day).ok()?, end));
+        return Some((dated(&found, month, day, latest)?, end));
     }
-    if let Some((first, second, year, end)) = numbers(text) {
+    if let Some((found, first, second, end)) = numbers(text) {
         let (day, month) = match (first > 12, second > 12, order) {
             (true, false, _) => (first, second),
             (false, true, _) => (second, first),
@@ -1323,7 +1432,7 @@ fn date_at_start(forms: &DateForms, text: &str, order: Option<DateOrder>) -> Opt
             (_, _, Some(DateOrder::MonthFirst)) => (second, first),
             (_, _, None) => return None,
         };
-        return Some((Date::new(year, month, day).ok()?, end));
+        return Some((dated(&found, month, day, latest)?, end));
     }
     [&forms.day_month, &forms.month_day]
         .into_iter()
@@ -1331,7 +1440,7 @@ fn date_at_start(forms: &DateForms, text: &str, order: Option<DateOrder>) -> Opt
             let found = form.captures(text)?;
             let end = whole(text, &found)?;
             let day = number(&found, "day")?;
-            let date = Date::new(year_of(&found)?, month_of(&found["name"])?, day).ok()?;
+            let date = dated(&found, month_of(&found["name"])?, day, latest)?;
             Some((date, end))
         })
 }
@@ -1362,7 +1471,51 @@ mod tests {
     use super::*;
 
     fn date(cell: &str, order: Option<DateOrder>) -> Option<(Date, bool)> {
-        parse_date(cell, order).map(|found| (found.date, found.is_all))
+        parse_date(cell, order, TODAY).map(|found| (found.date, found.is_all))
+    }
+
+    const TODAY: Date = jiff::civil::date(2026, 12, 1);
+
+    #[test]
+    fn a_year_of_two_numbers_is_never_in_the_future() {
+        let year =
+            |cell: &str, latest| parse_date(cell, None, latest).map(|found| found.date.year());
+        assert_eq!(year("4 Mar 98", TODAY), Some(1998));
+        assert_eq!(year("4 Mar 26", TODAY), Some(2026));
+        assert_eq!(
+            year("24 Dec 26", TODAY),
+            None,
+            "not this year, and not 1926"
+        );
+        assert_eq!(
+            year("4 Mar 27", TODAY.saturating_add(10.years())),
+            Some(2027)
+        );
+        assert_eq!(year("4 Mar 2098", TODAY), Some(2098), "it says so");
+    }
+
+    #[test]
+    fn how_a_job_was_found_is_said_only_when_it_is_clear() {
+        for (words, way) in [
+            ("LinkedIn", Some(FoundThrough::JobBoard)),
+            ("Two job boards", Some(FoundThrough::JobBoard)),
+            ("a friend", Some(FoundThrough::Referral)),
+            (
+                "Referred by my old colleagues",
+                Some(FoundThrough::Referral),
+            ),
+            ("Networking event", Some(FoundThrough::Event)),
+            ("Company website", Some(FoundThrough::EmployerSite)),
+            ("Recruitment agency", Some(FoundThrough::Recruiter)),
+            ("Not a referral", None),
+            ("LinkedIn - contacted by recruiter", None),
+            ("Facebook group (no contact)", None),
+            ("Director of Nursing", None),
+            ("A friend at Indeed", None),
+            ("Talking to people", None),
+        ] {
+            assert_eq!(guess_found_through(words), way, "{words}");
+        }
     }
 
     #[test]
@@ -1466,6 +1619,11 @@ mod tests {
             ("haven't applied", None),
             ("offer withdrawn", None),
             ("i withdrew", Some(Stage::Withdrawn)),
+            ("accepted for interview", None),
+            ("accepted offer after interview", Some(Stage::Accepted)),
+            ("failed interview", None),
+            ("failed the online test", None),
+            ("rejected, failed interview", Some(Stage::Rejected)),
         ] {
             assert_eq!(guess_stage(&fold(word)), stage, "{word}");
         }
@@ -1490,6 +1648,8 @@ mod tests {
             "Not interviewed",
             "Rejected, interview cancelled",
             "Awaiting news after interview",
+            "Rejected - they interviewed someone else",
+            "Rejected, interviewed other candidates",
         ] {
             assert!(!plain_interview(words), "{words}");
         }
@@ -1519,7 +1679,7 @@ mod tests {
             has_names: None,
             add_anyway: Vec::new(),
         };
-        read(&request).unwrap_err().message
+        read(&request, TODAY).unwrap_err().message
     }
 
     #[test]
@@ -1580,6 +1740,7 @@ mod tests {
         "4 May 2026 second interview in Leeds",
         "46085",
         "Mon 4 March 2026",
+        "4 Mar 98",
         "soon",
         "LinkedIn",
         "Job board",
@@ -1611,21 +1772,58 @@ mod tests {
         "Other",
     ];
 
-    /// A file with random cells, and its rows.
-    fn random_file(dice: &mut Dice) -> (String, Vec<Vec<String>>) {
+    /// Every date that the cells above start with, when the day comes first.
+    const DATES: &[(&str, Date)] = &[
+        ("2026-03-04", jiff::civil::date(2026, 3, 4)),
+        ("3/4/26", jiff::civil::date(2026, 4, 3)),
+        ("25/12/2026", jiff::civil::date(2026, 12, 25)),
+        ("4 May 2026", jiff::civil::date(2026, 5, 4)),
+        ("Mon 4 March 2026", jiff::civil::date(2026, 3, 4)),
+        ("4 Mar 98", jiff::civil::date(1998, 3, 4)),
+    ];
+
+    fn date_in(cell: &str) -> Option<Date> {
+        if cell == "46085" {
+            return Some(jiff::civil::date(2026, 3, 4));
+        }
+        let found = DATES.iter().find(|(text, _)| cell.starts_with(text));
+        found.map(|(_, date)| *date)
+    }
+
+    /// A file with random cells.
+    struct RandomFile {
+        text: String,
+        /// What its columns are called, when it says so.
+        heads: Option<Vec<String>>,
+        /// The line and the cells of each row that is not empty.
+        rows: Vec<(u32, Vec<String>)>,
+    }
+
+    fn random_file(dice: &mut Dice, is_named: bool) -> RandomFile {
         let width = 2 + dice.roll(8);
         let separator = dice.pick(&[",", ";", "\t"]);
-        let line = |cells: &[String]| {
+        let mut text = String::new();
+        let mut line = 1;
+        let mut write = |cells: &[String], empty_lines: usize| {
             let quoted: Vec<String> = cells
                 .iter()
                 .map(|cell| format!("\"{}\"", cell.replace('"', "\"\"")))
                 .collect();
-            quoted.join(separator)
+            text.push_str(&"\r\n".repeat(empty_lines));
+            let row = quoted.join(separator);
+            let at = line + empty_lines;
+            line = at + row.matches('\n').count() + 1;
+            text.push_str(&row);
+            text.push_str("\r\n");
+            u32::try_from(at).unwrap()
         };
-        let mut heads = vec!["Company".to_owned(), "Role".to_owned()];
-        heads.extend((2..width).map(|_| dice.pick(HEADS).to_owned()));
-        let mut text = vec![line(&heads)];
-        let mut rows = Vec::new();
+        let heads = is_named.then(|| {
+            let mut heads = vec!["Company".to_owned(), "Role".to_owned()];
+            heads.extend((2..width).map(|_| dice.pick(HEADS).to_owned()));
+            write(&heads, 0);
+            heads
+        });
+        let mut rows: Vec<(u32, Vec<String>)> = Vec::new();
         for _ in 0..=dice.roll(4) {
             // Some rows are shorter or longer than the first one.
             let length = (width + dice.roll(3)).saturating_sub(1);
@@ -1638,75 +1836,172 @@ mod tests {
                     one.to_owned()
                 });
             }
-            text.push(line(&cells));
-            rows.push(cells);
-        }
-        (text.join("\r\n"), rows)
-    }
-
-    /// True when the field of a cell says all that the cell does.
-    fn is_in_its_field(draft: &ApplicationDraft, field: ImportField, cell: &str) -> bool {
-        let only_a_date = ["2026-03-04", "3/4/26", "46085"].contains(&cell);
-        match field {
-            ImportField::Company => draft.company == cell,
-            ImportField::Role => draft.role == cell,
-            ImportField::NextAction => draft.next_action == cell,
-            ImportField::Url => draft.url.ends_with(cell),
-            ImportField::Stage => stage_name(draft.stage).eq_ignore_ascii_case(cell),
-            ImportField::FoundThrough => draft
-                .found_through
-                .is_some_and(|way| found_through_name(way).eq_ignore_ascii_case(cell)),
-            ImportField::AppliedOn => only_a_date && draft.applied_on.is_some(),
-            ImportField::NextActionOn => only_a_date && draft.next_action_on.is_some(),
-            // The user chose nothing here, so nothing may be left out.
-            ImportField::Notes | ImportField::Skip => false,
-        }
-    }
-
-    /// The one rule of an import, whatever the file looks like.
-    #[test]
-    fn every_cell_is_stored_in_full_or_kept_in_the_notes() {
-        let mut dice = Dice(0x2545_F491_4F6C_DD1D);
-        let mut added = 0;
-        for _ in 0..4_000 {
-            let (text, mut rows) = random_file(&mut dice);
-            let mut request = ImportRequest {
-                file_name: "a.csv".into(),
-                text,
-                columns: None,
-                stages: HashMap::new(),
-                date_order: Some(DateOrder::DayFirst),
-                has_names: Some(true),
-                add_anyway: Vec::new(),
-            };
-            rows.retain(|cells| cells.iter().any(|cell| !cell.trim().is_empty()));
-            let Ok((preview, _)) = read(&request) else {
-                assert_eq!(rows.len(), 0);
-                continue;
-            };
-            request.stages = preview
-                .stage_words
-                .iter()
-                .map(|word| (word.word.clone(), word.stage.unwrap_or(Stage::Rejected)))
-                .collect();
-            let (preview, items) = read(&request).unwrap();
-            assert_eq!(rows.len(), items.len());
-            for (cells, item) in rows.iter().zip(items) {
-                let Some(Imported { draft, .. }) = item else {
-                    continue;
-                };
-                added += 1;
-                for (cell, column) in cells.iter().zip(&preview.columns) {
-                    let cell = cell.trim();
-                    assert!(
-                        cell.is_empty()
-                            || is_in_its_field(&draft, column.field, cell)
-                            || draft.notes.contains(cell),
-                        "{cell:?} in {column:?} is lost: {draft:?}"
-                    );
+            if let Some((_, before)) = rows.last()
+                && before.len() > 1
+                && dice.roll(3) == 0
+            {
+                // The same company and role again.
+                cells.splice(0..1, before[..1].to_vec());
+                if cells.len() > 1 {
+                    cells[1].clone_from(&before[1]);
                 }
             }
+            let at = write(&cells, dice.roll(5) / 3);
+            if cells.iter().any(|cell| !cell.trim().is_empty()) {
+                rows.push((at, cells));
+            }
         }
-        assert!(added > 5_000, "{added}");
+        RandomFile { text, heads, rows }
+    }
+
+    /// True when the page shows all that a cell says.
+    fn is_shown(row: &ImportRow, field: ImportField, cell: &str) -> bool {
+        let only_a_date = ["2026-03-04", "3/4/26", "4 Mar 98", "46085"].contains(&cell);
+        let in_its_field = match field {
+            ImportField::Company => row.company == cell,
+            ImportField::Role => row.role == cell,
+            ImportField::NextAction => row.next_action == cell,
+            ImportField::Url => row.url.ends_with(cell),
+            ImportField::Stage => row
+                .stage
+                .is_some_and(|stage| stage_name(stage).eq_ignore_ascii_case(cell)),
+            ImportField::FoundThrough => row
+                .found_through
+                .is_some_and(|way| found_through_name(way).eq_ignore_ascii_case(cell)),
+            ImportField::AppliedOn => only_a_date && row.applied_on.is_some(),
+            ImportField::NextActionOn => only_a_date && row.next_action_on.is_some(),
+            // The user chose nothing here, so nothing may be left out.
+            ImportField::Notes | ImportField::Skip => false,
+        };
+        in_its_field || row.notes.contains(cell)
+    }
+
+    /// Fails when a row was left out as a copy of something that is not added, or
+    /// that is plainly another application.
+    fn check_copy(plan: &Plan, row: &ImportRow) {
+        let reason = row.skipped.as_deref().unwrap();
+        let line = reason.strip_prefix("Looks like line ").unwrap();
+        let line: u32 = line.trim_end_matches('.').parse().unwrap();
+        let rows = &plan.preview.rows;
+        let other = rows.iter().find(|other| other.line == line).unwrap();
+        assert!(line < row.line && other.skipped.is_none(), "{row:?}");
+        let name = |row: &ImportRow| (row.company.to_lowercase(), row.role.to_lowercase());
+        assert_eq!(name(row), name(other));
+        if let (Some(one), Some(two)) = (row.applied_on, other.applied_on) {
+            assert!((one - two).get_days().abs() <= 30, "{row:?} {other:?}");
+        }
+        assert!(row.url.is_empty() || other.url.is_empty() || row.url == other.url);
+    }
+
+    fn request(text: &str) -> ImportRequest {
+        ImportRequest {
+            file_name: "a.csv".into(),
+            text: text.into(),
+            columns: None,
+            stages: HashMap::new(),
+            date_order: Some(DateOrder::DayFirst),
+            has_names: None,
+            add_anyway: Vec::new(),
+        }
+    }
+
+    /// Answers the questions about a random file, as a person would.
+    fn answered(file: &RandomFile, dice: &mut Dice) -> ImportRequest {
+        let mut request = request(&file.text);
+        let (preview, _) = read(&request, TODAY).unwrap();
+        assert_eq!(preview.names_needed, file.heads.is_none(), "{}", file.text);
+        if file.heads.is_none() {
+            assert!(preview.blocked.is_some());
+            request.has_names = Some(false);
+            let (preview, _) = read(&request, TODAY).unwrap();
+            let mut free = vec![
+                ImportField::Stage,
+                ImportField::AppliedOn,
+                ImportField::NextAction,
+                ImportField::NextActionOn,
+                ImportField::Url,
+                ImportField::FoundThrough,
+            ];
+            let mut columns = vec![ImportField::Company, ImportField::Role];
+            while columns.len() < preview.columns.len() {
+                let notes = free.is_empty() || dice.roll(4) == 0;
+                columns.push(if notes {
+                    ImportField::Notes
+                } else {
+                    free.swap_remove(dice.roll(free.len()))
+                });
+            }
+            columns.truncate(preview.columns.len());
+            request.columns = Some(columns);
+        }
+        let (preview, _) = read(&request, TODAY).unwrap();
+        request.stages = preview
+            .stage_words
+            .iter()
+            .map(|word| (word.word.clone(), word.stage.unwrap_or(Stage::Rejected)))
+            .collect();
+        request
+    }
+
+    /// The one rule of an import, whatever the file looks like: every row is
+    /// there, with its line, and every cell of it is stored in full or kept in
+    /// the notes. What is added is what the page shows.
+    #[test]
+    fn nothing_in_a_file_is_lost() {
+        let mut dice = Dice(0x2545_F491_4F6C_DD1D);
+        let mut store = Store::in_memory().unwrap();
+        let (mut added, mut copies, mut dates) = (0, 0, 0);
+        for round in 0..4_000 {
+            let file = random_file(&mut dice, round % 2 == 0);
+            if file.rows.is_empty() {
+                continue;
+            }
+            let request = answered(&file, &mut dice);
+            let (preview, items) = read(&request, TODAY).unwrap();
+            let plan = settle(&store, preview, items).unwrap();
+            let rows = &plan.preview.rows;
+            let lines: Vec<u32> = rows.iter().map(|row| row.line).collect();
+            let expected: Vec<u32> = file.rows.iter().map(|(line, _)| *line).collect();
+            assert_eq!(lines, expected, "{:?}", file.text);
+            for (((_, cells), row), item) in file.rows.iter().zip(rows).zip(&plan.items) {
+                assert_eq!(row.skipped.is_none(), item.is_some());
+                for (cell, column) in cells.iter().zip(&plan.preview.columns) {
+                    let cell = cell.trim();
+                    let is_kept = cell.is_empty() || is_shown(row, column.field, cell);
+                    assert!(is_kept, "{cell:?} in {column:?} is lost: {row:?}");
+                    let date = match column.field {
+                        ImportField::AppliedOn => row.applied_on,
+                        ImportField::NextActionOn => row.next_action_on,
+                        _ => continue,
+                    };
+                    assert_eq!(date, date_in(cell), "{cell:?}");
+                    dates += u32::from(date.is_some());
+                }
+                if let Some(Imported { draft, .. }) = item {
+                    added += 1;
+                    let stored = (&draft.company, &draft.role, &draft.notes, &draft.url);
+                    assert_eq!(stored, (&row.company, &row.role, &row.notes, &row.url));
+                    let stored = (draft.applied_on, draft.next_action_on, draft.found_through);
+                    assert_eq!(
+                        stored,
+                        (row.applied_on, row.next_action_on, row.found_through)
+                    );
+                } else if row.is_copy {
+                    copies += 1;
+                    check_copy(&plan, row);
+                }
+            }
+            let to_add = plan.preview.to_add;
+            if round % 10 == 0 && to_add > 0 {
+                let items: Vec<Imported> = plan.items.into_iter().flatten().collect();
+                let done = store.import("a.csv", &items, Timestamp::now()).unwrap();
+                assert_eq!((done.added, done.duplicates), (to_add, 0));
+                store.undo_import(done.id.unwrap()).unwrap();
+            }
+        }
+        assert!(
+            added > 5_000 && copies > 300 && dates > 500,
+            "{added} {copies} {dates}"
+        );
     }
 }

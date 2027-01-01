@@ -2012,6 +2012,24 @@ fn closed_applications_from_a_file_do_not_claim_that_there_was_no_interview() {
 }
 
 #[test]
+fn a_withdrawn_application_from_a_file_is_not_one_without_an_answer() {
+    let mut store = Store::in_memory().unwrap();
+    let row = |role: &str, stage| {
+        let mut new = draft("Acme", role, stage);
+        new.applied_on = Some(day(40));
+        new
+    };
+    let rows = [
+        row("Nurse", Stage::Rejected),
+        row("Cook", Stage::Applied),
+        row("Driver", Stage::Withdrawn),
+    ];
+    store.import("a.csv", &items(&rows), days_ago(1)).unwrap();
+    let rates = store.overview(today()).unwrap().rates;
+    assert_eq!(rates.response, Some(0.5));
+}
+
+#[test]
 fn an_old_undo_never_reaches_a_newer_import() {
     let mut store = Store::in_memory().unwrap();
     let rows = items(&[draft("Acme", "Nurse", Stage::Applied)]);

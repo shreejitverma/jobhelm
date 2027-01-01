@@ -600,6 +600,13 @@ fn statuses(store: &Store, services: &dyn Services) -> Result<Vec<BoardStatus>, 
     Ok(boards)
 }
 
+/// Fails when what is stored about boards is not what this module writes.
+pub(crate) fn check_settings(store: &Store) -> Result<(), StoreError> {
+    store.list::<Watched>(WATCHED)?;
+    store.list::<Log>(LOG)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
