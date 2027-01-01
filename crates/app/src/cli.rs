@@ -1,0 +1,500 @@
+//! The command line.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
+
+use clap::{Parser, Subcommand};
+use jobhelm_core::Store;
+use serde_json::Value;
+use tokio::net::TcpListener;
+
+use crate::{
+    App, Kind, Problem, boards, cv, export, mail,
+    secrets::Secrets,
+    server::{self, AssetSource},
+    services::Services,
+    state::blocking,
+};
+
+const DATABASE: &str = "jobhelm.db";
+
+/// Your whole job search in one free, private app.
+///
+/// Without a command, JobHelm starts and opens in your browser.
+#[derive(Debug, Parser)]
+#[command(name = "jobhelm", version)]
+pub struct Cli {
+    /// Keep the data in this folder instead of the usual one.
+    #[arg(long, global = true, env = "JOBHELM_DATA_DIR", value_name = "FOLDER")]
+    pub data_dir: Option<PathBuf>,
+    /// The port to use on this computer.
+    #[arg(long, default_value_t = 4627)]
+    pub port: u16,
+    /// Do not open the browser.
+    #[arg(long)]
+    pub no_open: bool,
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// What JobHelm can do without the browser.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Read all your job boards.
+    Refresh,
+    /// Look for replies from employers.
+    Mail {
+        /// What to do with mail.
+        #[command(subcommand)]
+        command: MailCommand,
+    },
+    /// Check a CV.
+    Cv {
+        /// What to do with a CV.
+        #[command(subcommand)]
+        command: CvCommand,
+    },
+    /// Show your applications.
+    List,
+    /// Print your applications as CSV, for a spreadsheet.
+    Export,
+    /// Save a copy of all your data to a new file.
+    Backup {
+        /// The file to create.
+        file: PathBuf,
+    },
+    /// Show where your data is kept.
+    Where,
+}
+
+/// What JobHelm can do with mail.
+#[derive(Debug, Subcommand)]
+pub enum MailCommand {
+    /// Look for new replies in every mail account.
+    Sync,
+}
+
+/// What JobHelm can do with a CV.
+#[derive(Debug, Subcommand)]
+pub enum CvCommand {
+    /// Check a CV file, and compare it with a job if you like.
+    Check {
+        /// The CV: a PDF, Word, Markdown, or text file.
+        file: PathBuf,
+        /// The job: a link to it, or a file with its description.
+        #[arg(long, value_name = "LINK_OR_FILE")]
+        job: Option<String>,
+    },
+}
+
+/// What the program needs from outside itself.
+pub struct Parts {
+    /// Job boards, mail, CV checks, and AI.
+    pub services: Arc<dyn Services>,
+    /// The password store.
+    pub secrets: Arc<dyn Secrets>,
+    /// The web app.
+    pub assets: AssetSource,
+    /// Opens an address in the browser.
+    pub open_browser: fn(&str) -> io::Result<()>,
+}
+
+/// Does what the command line asks for. Results go to `out`.
+pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode, Problem> {
+    let folder = data_folder(cli.data_dir.as_deref())?;
+    if matches!(cli.command, Some(Command::Where)) {
+        print(out, &format!("{}\n", folder.join(DATABASE).display()))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Parts {
+        services,
+        secrets,
+        assets,
+        open_browser,
+    } = parts;
+    let Some(command) = cli.command else {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
+        let listener = match TcpListener::bind(address).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                let url = running_copy(address, &error).await?;
+                print(out, &format!("JobHelm is already running at {url}\n"))?;
+                if cli.data_dir.is_some() {
+                    print(out, "It may be using a different data folder.\n")?;
+                }
+                show(out, &url, cli.no_open, open_browser)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+        };
+        let app = App::new(open_store(&folder)?, services, secrets);
+        let url = address_of(&listener)?;
+        print(out, &format!("JobHelm is running at {url}\n"))?;
+        print(out, "Keep this window open. Press Ctrl+C to stop.\n")?;
+        show(out, &url, cli.no_open, open_browser)?;
+        let serving = server::serve(listener, server::router(app, assets));
+        // Every change is complete or not there at all, so stopping at once is safe.
+        tokio::select! {
+            result = serving => result.map_err(|error| internal("JobHelm had to stop", &error))?,
+            result = tokio::signal::ctrl_c() => {
+                result.map_err(|error| internal("JobHelm cannot listen for Ctrl+C", &error))?;
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let app = App::new(open_store(&folder)?, services, secrets);
+    match command {
+        Command::Refresh => refresh(&app, out).await,
+        Command::Mail {
+            command: MailCommand::Sync,
+        } => sync_mail(&app, out).await,
+        Command::Cv {
+            command: CvCommand::Check { file, job },
+        } => check_cv(&app, &file, job.as_deref(), out).await,
+        Command::List => list(&app, out).await,
+        Command::Export => {
+            let applications = app.with_store(|store| store.applications()).await?;
+            let csv = export::csv(&applications)
+                .map_err(|error| Problem::new(Kind::Internal, format!("Export failed: {error}")))?;
+            write(out, &csv)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Backup { file } => {
+            let to = file.clone();
+            app.with_store(move |store| store.backup(&to)).await?;
+            print(out, &format!("Saved a copy to {}\n", file.display()))?;
+            print(out, "Passwords and keys are not in it.\n")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        // Answered before anything was opened.
+        Command::Where => Ok(ExitCode::SUCCESS),
+    }
+}
+
+// Starting
+
+fn data_folder(chosen: Option<&Path>) -> Result<PathBuf, Problem> {
+    if let Some(folder) = chosen {
+        return Ok(folder.to_owned());
+    }
+    directories::ProjectDirs::from("", "", "JobHelm")
+        .map(|folders| folders.data_dir().to_owned())
+        .ok_or_else(|| {
+            Problem::new(
+                Kind::Internal,
+                "JobHelm cannot find your home folder. Choose a folder with --data-dir.",
+            )
+        })
+}
+
+/// Opens the database, which only this user of the computer can read.
+fn open_store(folder: &Path) -> Result<Store, Problem> {
+    let failed = |error: io::Error| {
+        Problem::new(
+            Kind::Internal,
+            format!(
+                "JobHelm cannot use the folder {} ({error}).",
+                folder.display()
+            ),
+        )
+    };
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    builder.create(folder).map_err(failed)?;
+    let database = folder.join(DATABASE);
+    options.open(&database).map_err(failed)?;
+    Ok(Store::open(&database)?)
+}
+
+fn address_of(listener: &TcpListener) -> Result<String, Problem> {
+    let address = listener
+        .local_addr()
+        .map_err(|error| internal("JobHelm could not start", &error))?;
+    Ok(format!("http://{address}"))
+}
+
+fn show(
+    out: &mut dyn Write,
+    url: &str,
+    no_open: bool,
+    open_browser: fn(&str) -> io::Result<()>,
+) -> Result<(), Problem> {
+    if !no_open && open_browser(url).is_err() {
+        print(
+            out,
+            "JobHelm could not open your browser. Open the address above yourself.\n",
+        )?;
+    }
+    Ok(())
+}
+
+/// The address of the JobHelm that already has this port. Any other reason for
+/// not getting the port is a problem.
+async fn running_copy(address: SocketAddr, error: &io::Error) -> Result<String, Problem> {
+    if error.kind() != io::ErrorKind::AddrInUse {
+        return Err(internal("JobHelm could not start", error));
+    }
+    if blocking(move || is_jobhelm(address).unwrap_or(false)).await? {
+        return Ok(format!("http://{address}"));
+    }
+    let port = address.port();
+    let other = port.checked_add(1).unwrap_or(4627);
+    Err(Problem::new(
+        Kind::Conflict,
+        format!(
+            "Another program is using port {port}. Close it, or start JobHelm with --port {other}."
+        ),
+    ))
+}
+
+/// Asks whoever has the port what it is.
+fn is_jobhelm(address: SocketAddr) -> io::Result<bool> {
+    const PATIENCE: Duration = Duration::from_secs(2);
+    const ENOUGH: u64 = 8 * 1024;
+    let mut stream = TcpStream::connect_timeout(&address, PATIENCE)?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_write_timeout(Some(PATIENCE))?;
+    let request =
+        format!("GET /api/health HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
+    let mut answer = Vec::new();
+    stream.take(ENOUGH).read_to_end(&mut answer)?;
+    let answer = String::from_utf8_lossy(&answer);
+    Ok(answer.starts_with("HTTP/1.1 200") && answer.contains(r#""app":"jobhelm""#))
+}
+
+// Commands
+
+async fn refresh(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
+    let status = boards::refresh(app).await?;
+    if status.total == 0 {
+        print(
+            out,
+            "You have no job boards yet. Start jobhelm and add one.\n",
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (boards, jobs) = (
+        count(status.total, "board", "boards"),
+        count(status.added, "new job", "new jobs"),
+    );
+    print(out, &format!("Read {boards}. Found {jobs}.\n"))?;
+    for failure in &status.failures {
+        print(out, &format!("{}: {}\n", failure.company, failure.error))?;
+    }
+    Ok(success_if(status.failures.is_empty()))
+}
+
+async fn sync_mail(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
+    let added = mail::sync(app).await?;
+    let added = u32::try_from(added).unwrap_or(u32::MAX);
+    let messages = count(added, "new message", "new messages");
+    print(out, &format!("Found {messages} about your applications.\n"))?;
+    if added > 0 {
+        print(out, "Start jobhelm to look at them.\n")?;
+    }
+    let failures = mail::status(app).await?.failures;
+    for failure in &failures {
+        let folder = failure.folder.as_deref().unwrap_or("all folders");
+        print(
+            out,
+            &format!("{}, {folder}: {}\n", failure.address, failure.error),
+        )?;
+    }
+    Ok(success_if(failures.is_empty()))
+}
+
+async fn list(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
+    let applications = app.with_store(|store| store.applications()).await?;
+    if applications.is_empty() {
+        print(out, "You have no applications yet.\n")?;
+    }
+    for application in &applications {
+        let draft = &application.draft;
+        let mut line = format!(
+            "{:<10}  {}, {}",
+            export::stage_name(draft.stage),
+            draft.company,
+            draft.role
+        );
+        if !draft.next_action.is_empty() {
+            line.push_str("  Next: ");
+            line.push_str(&draft.next_action);
+        }
+        if let Some(on) = draft.next_action_on {
+            line = format!("{line} ({on})");
+        }
+        line = line.replace('\n', " ");
+        line.push('\n');
+        print(out, &line)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn check_cv(
+    app: &App,
+    file: &Path,
+    job: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<ExitCode, Problem> {
+    let job = match job {
+        Some(job) => Some(job_description(app, job).await?),
+        None => None,
+    };
+    let cv = read_document(app, file).await?;
+    let review = cv::review_document(app, cv.document, job).await?;
+    print(out, &describe_review(&review))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn read_document(app: &App, file: &Path) -> Result<crate::services::ReadCv, Problem> {
+    let bytes = fs::read(file).map_err(|error| unreadable(file, &error))?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    cv::read(app, name.into_owned(), bytes).await
+}
+
+/// The description behind a link, or in a file.
+async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
+    if !job.starts_with("https://") && !job.starts_with("http://") {
+        let file = Path::new(job);
+        let is_document = file.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("pdf") || extension.eq_ignore_ascii_case("docx")
+        });
+        return if is_document {
+            Ok(read_document(app, file).await?.text)
+        } else {
+            fs::read_to_string(file).map_err(|error| unreadable(file, &error))
+        };
+    }
+    let url = job.to_owned();
+    if let Some(job) = app.with_store(move |store| store.job_by_url(&url)).await? {
+        return Ok(cv::describe(&job.posting));
+    }
+    // JobHelm only visits job boards, so a link elsewhere is not followed.
+    let missing = || {
+        Problem::invalid(
+            "JobHelm could not find that job. Save its description to a text file, and use that \
+             file instead of the link.",
+        )
+    };
+    let key = app.services().board_key(job).ok_or_else(missing)?;
+    let postings = app.services().read_board(&key, None).await?.postings;
+    let exact = postings.iter().find(|posting| posting.url == job);
+    exact
+        .or_else(|| {
+            // A shared link often has extra parts at its end. They only count as
+            // extra when one job fits without them: some boards put its id there.
+            let mut close = postings
+                .iter()
+                .filter(|posting| same_page(&posting.url, job));
+            close.next().filter(|_| close.next().is_none())
+        })
+        .map(cv::describe)
+        .ok_or_else(missing)
+}
+
+/// True when two links differ only in what follows the page's address.
+fn same_page(one: &str, other: &str) -> bool {
+    fn page(url: &str) -> &str {
+        let end = url.find(['?', '#']).unwrap_or(url.len());
+        url[..end].trim_end_matches('/')
+    }
+    page(one) == page(other)
+}
+
+/// A `CvReview` as text. The names are those in `docs/DESIGN.md`.
+fn describe_review(review: &Value) -> String {
+    let Some(score) = review.get("score").and_then(Value::as_f64) else {
+        // Showing it as it is beats hiding what it says.
+        return format!("{review:#}\n");
+    };
+    let mut text = vec![format!("Score: {score:.0} out of 100\n")];
+    text.push("This is JobHelm's own guide. Employers' systems differ.\n".to_owned());
+    let word = |value: &Value, name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let findings = review.get("findings").and_then(Value::as_array);
+    for finding in findings.into_iter().flatten() {
+        text.push(format!("\n- {}\n", word(finding, "message")));
+        for (name, label) in [("where", "Where"), ("fix", "What to do")] {
+            let detail = word(finding, name);
+            if !detail.is_empty() {
+                text.push(format!("  {label}: {detail}\n"));
+            }
+        }
+    }
+    for (name, label) in [("matched", "In your CV"), ("missing", "Not in your CV")] {
+        let keywords: Vec<&str> = review
+            .get(name)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !keywords.is_empty() {
+            text.push(format!("\n{label}: {}\n", keywords.join(", ")));
+        }
+    }
+    text.concat()
+}
+
+// Printing
+
+/// Writes text that may come from a website or an email. Control characters are
+/// left out, since a terminal can obey them.
+fn print(out: &mut dyn Write, text: &str) -> Result<(), Problem> {
+    let text: String = text
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    write(out, text.as_bytes())
+}
+
+fn write(out: &mut dyn Write, bytes: &[u8]) -> Result<(), Problem> {
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        // The reader has seen enough, as with `jobhelm list | head`.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.map_err(|error| internal("JobHelm could not write its answer", &error)),
+    }
+}
+
+fn count(number: u32, one: &str, many: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+const fn success_if(good: bool) -> ExitCode {
+    if good {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn internal(what: &str, error: &io::Error) -> Problem {
+    Problem::new(Kind::Internal, format!("{what} ({error})."))
+}
+
+fn unreadable(file: &Path, error: &io::Error) -> Problem {
+    Problem::invalid(format!(
+        "JobHelm could not read {} ({error}).",
+        file.display()
+    ))
+}
