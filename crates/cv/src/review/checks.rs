@@ -119,6 +119,8 @@ pub(super) struct Found {
     pub message: String,
     pub fix: String,
     pub places: Vec<CvPlace>,
+    /// The words it asks about, when it does.
+    pub words: Vec<String>,
 }
 
 impl Found {
@@ -129,6 +131,7 @@ impl Found {
             message: message.into(),
             fix: fix.into(),
             places: Vec::new(),
+            words: Vec::new(),
         }
     }
 
@@ -153,7 +156,7 @@ impl Found {
 /// Fewer words than this cannot be judged as writing.
 const LITTLE_TEXT: usize = 50;
 
-pub(super) fn run(document: &Document<'_>) -> Vec<Found> {
+pub(super) fn run(document: &Document<'_>, accepted_words: &[String]) -> Vec<Found> {
     let mut found = Vec::new();
     contact(document, &mut found);
     readable(document, &mut found);
@@ -166,7 +169,7 @@ pub(super) fn run(document: &Document<'_>) -> Vec<Found> {
             "Add what you have done: work, study, projects, volunteering, or care for others, with a few points on each.",
         ));
     } else if document.english {
-        writing(document, &mut found);
+        writing(document, accepted_words, &mut found);
     }
     length(document, &mut found);
     privacy(document, &mut found);
@@ -595,7 +598,7 @@ fn shows_result(text: &str) -> bool {
             .any(|word| folded.contains(&format!(" {word} ")))
 }
 
-fn writing(document: &Document<'_>, found: &mut Vec<Found>) {
+fn writing(document: &Document<'_>, accepted_words: &[String], found: &mut Vec<Found>) {
     let points: Vec<&Item> = document
         .items
         .iter()
@@ -617,7 +620,7 @@ fn writing(document: &Document<'_>, found: &mut Vec<Found>) {
             .at(document, plain),
         );
     }
-    slips(document, found);
+    slips(document, accepted_words, found);
     capitals(document, found);
     weak_openings(document, found);
     long_text(document, found);
@@ -734,8 +737,8 @@ fn repeated(document: &Document<'_>, points: &[&Item], found: &mut Vec<Found>) {
     }
 }
 
-fn slips(document: &Document<'_>, found: &mut Vec<Found>) {
-    let slips = spelling::find(document);
+fn slips(document: &Document<'_>, accepted_words: &[String], found: &mut Vec<Found>) {
+    let slips = spelling::find(document, accepted_words);
     let list = |slips: &[Slip], ask: bool| {
         let shown = slips.iter().take(6).map(|slip| {
             if ask {
@@ -768,15 +771,20 @@ fn slips(document: &Document<'_>, found: &mut Vec<Found>) {
         } else {
             "these words"
         };
-        found.push(
+        let mut asks =
             Found::new(
                 CHECK_WORDS,
                 format!("Check {these}: {}.", list(&slips.unsure, true)),
                 "Correct it if it is a slip. If it is a name or a word of your trade, leave it as it is.",
             )
             .costing(2, 2, slips.unsure.len())
-            .at(document, lines(&slips.unsure)),
-        );
+            .at(document, lines(&slips.unsure));
+        asks.words = slips
+            .unsure
+            .iter()
+            .map(|slip| slip.written.clone())
+            .collect();
+        found.push(asks);
     }
     if !slips.grammar.is_empty() {
         found.push(

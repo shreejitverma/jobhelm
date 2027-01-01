@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const THIS_YEAR: i16 = 2026;
 
 fn review(cv: &CvText, job: Option<&str>) -> CvReview {
-    jobhelm_cv::review(cv, job, THIS_YEAR)
+    jobhelm_cv::review(cv, job, THIS_YEAR, &[])
 }
 
 fn fixtures(folder: &str) -> PathBuf {
@@ -876,7 +876,72 @@ fn present_is_the_year_the_caller_gives() {
         "Ana Ruiz\nana@example.org\n\nExperience\nNurse, Maplewood Care\n2024 - present\n{words}"
     ))
     .unwrap();
-    let is_long = |year| codes(&jobhelm_cv::review(&cv, None, year)).contains("long");
+    let is_long = |year| codes(&jobhelm_cv::review(&cv, None, year, &[])).contains("long");
     // About 1,000 words are many for one year of work, and usual for seven.
     assert!(is_long(2024) && !is_long(2030));
+}
+
+/// "It is right", said about a word JobHelm was not sure of.
+#[test]
+fn an_accepted_word_is_silent_and_free_and_nothing_else_changes() {
+    let cv = with_job_points(
+        "- Recieved 80 custoemrs a day\n- Cleaned the kitchin for custoemrship talks\n- We could of closed",
+    );
+    let with = |accepted: &[&str]| {
+        let accepted: Vec<String> = accepted.iter().map(|&word| word.to_owned()).collect();
+        jobhelm_cv::review(&cv, None, THIS_YEAR, &accepted)
+    };
+    let asked = |review: &CvReview| -> Vec<String> {
+        let finding = review
+            .findings
+            .iter()
+            .find(|finding| finding.code == "check_words");
+        finding.map_or_default(|finding| finding.words.clone())
+    };
+    let others = |review: &CvReview| -> Vec<jobhelm_cv::CvFinding> {
+        let findings = review.findings.iter();
+        findings
+            .filter(|finding| finding.code != "check_words")
+            .cloned()
+            .collect()
+    };
+
+    let before = with(&[]);
+    assert_eq!(before, review(&cv, None));
+    assert_eq!(asked(&before), ["custoemrs", "kitchin"]);
+
+    for spelling in ["kitchin", "KITCHIN", "Kitch\u{ed}n", " kitchin "] {
+        let after = with(&[spelling]);
+        assert_eq!(asked(&after), ["custoemrs"], "{spelling}");
+        assert_eq!(after.score, before.score + 2, "{spelling}");
+        assert_eq!(others(&after), others(&before), "{spelling}");
+    }
+    let all = with(&["kitchin", "custoemrs"]);
+    assert_eq!((asked(&all).len(), all.score), (0, before.score + 4));
+    assert!(!codes(&all).contains("check_words"));
+
+    // Only whole words count, and a sure slip stays one even when it is in the list.
+    for part in [
+        "kitch",
+        "kitchins",
+        "custoemr",
+        "the kitchin",
+        "",
+        "recieved",
+    ] {
+        assert_eq!(with(&[part]), before, "{part}");
+    }
+}
+
+#[test]
+fn only_the_question_about_words_names_words() {
+    for (code, cv) in examples() {
+        for finding in review(&cv, None).findings {
+            assert_eq!(
+                finding.words.is_empty(),
+                finding.code != "check_words",
+                "{code}"
+            );
+        }
+    }
 }

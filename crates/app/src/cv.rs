@@ -166,7 +166,7 @@ pub async fn review(app: &App, choice: JobChoice) -> Result<CvReview, Problem> {
 /// Checks a CV as of this year.
 pub(crate) async fn check(cv: CvText, job: Option<String>) -> Result<CvReview, Problem> {
     let this_year = ZonedDateTime::now().year();
-    blocking(move || jobhelm_cv::review(&cv, job.as_deref(), this_year)).await
+    blocking(move || jobhelm_cv::review(&cv, job.as_deref(), this_year, &[])).await
 }
 
 /// The text of a CV, or a request to add one.

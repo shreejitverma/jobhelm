@@ -36,6 +36,10 @@ where: string,
  */
 places: Array<CvPlace>, 
 /**
+ * The words a `check_words` finding asks about, as the CV writes them; empty for others.
+ */
+words: Array<string>, 
+/**
  * Points it took off the score.
  */
 points: number, };
