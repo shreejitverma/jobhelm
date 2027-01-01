@@ -12,6 +12,7 @@ export type { CatalogEntry } from "./generated/CatalogEntry.ts";
 export type { CvAdvice } from "./generated/CvAdvice.ts";
 export type { CvEdit } from "./generated/CvEdit.ts";
 export type { CvFinding } from "./generated/CvFinding.ts";
+export type { CvKeyword } from "./generated/CvKeyword.ts";
 export type { CvPlace } from "./generated/CvPlace.ts";
 export type { CvReview } from "./generated/CvReview.ts";
 export type { CvSeverity } from "./generated/CvSeverity.ts";

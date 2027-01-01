@@ -752,6 +752,26 @@ async fn a_cv_is_read_kept_and_checked() {
 }
 
 #[tokio::test]
+async fn the_employer_is_not_a_term_that_a_cv_lacks() {
+    let desk = Desk::new();
+    desk.put("/api/cv", json!({ "text": CV })).await;
+    let asks = Posting {
+        company: "ACME".into(),
+        description: "Requirements: experience with ACME and Excel.".into(),
+        ..posting("1", "Nurse")
+    };
+    desk.app
+        .with_store(move |store| {
+            store.record_board("greenhouse:acme", &[asks], true, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
+    assert_eq!(review.json()["missing"], json!(["Excel"]));
+}
+
+#[tokio::test]
 async fn a_cv_can_be_pasted_as_text() {
     let desk = Desk::new();
     let saved = desk.put("/api/cv", json!({ "text": CV })).await.json();

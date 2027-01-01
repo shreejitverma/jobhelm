@@ -5,6 +5,7 @@ import type {
   ApplicationDraft,
   CatalogEntry,
   CvFinding,
+  CvKeyword,
   CvReview,
   Decision,
   Job,
@@ -572,14 +573,17 @@ function review(state: State, choice: JobChoice): CvReview {
   const text = (state.cv?.text ?? "").toLowerCase();
   const job = state.jobs.find((each) => each.id === choice.job_id);
   const wanted = choice.job_description ?? job?.description;
-  const needed = wanted?.split(/what we need/i)[1] ?? "";
+  const asked = (wanted?.split(/what we need/i)[1] ?? "").toLowerCase().split("\n");
+  const importance = (term: string): CvKeyword["importance"] => {
+    const line = asked.find((each) => each.includes(term.toLowerCase()));
+    if (line === undefined) return "mentioned";
+    return line.includes("helpful") ? "preferred" : "required";
+  };
   const keywords = KEYWORDS.filter((word) =>
     wanted?.toLowerCase().includes(word.toLowerCase()),
   ).map((term) => ({
     term,
-    importance: needed.toLowerCase().includes(term.toLowerCase())
-      ? ("required" as const)
-      : ("mentioned" as const),
+    importance: importance(term),
     in_cv: text.includes(term.toLowerCase()),
     alternatives: [],
   }));

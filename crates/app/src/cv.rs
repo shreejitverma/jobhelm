@@ -61,6 +61,17 @@ pub(crate) struct ChosenJob {
     pub company: String,
 }
 
+impl ChosenJob {
+    /// The text with the employer's name left out, since a CV does not need it
+    /// and a comparison would call it a missing term.
+    fn without_company(&self) -> String {
+        if self.company.is_empty() {
+            return self.text.clone();
+        }
+        self.text.replace(&self.company, "")
+    }
+}
+
 /// The saved CV, if there is one.
 pub async fn saved(app: &App) -> Result<Option<SavedCv>, Problem> {
     let cv = app.with_store(|store| store.get::<CvText>(CV)).await?;
@@ -100,7 +111,7 @@ pub(crate) async fn read(file_name: String, bytes: Vec<u8>) -> Result<CvText, Pr
 pub async fn review(app: &App, choice: JobChoice) -> Result<CvReview, Problem> {
     let cv = kept(app).await?;
     let job = chosen_job(app, choice).await?;
-    check(cv, job.map(|job| job.text)).await
+    check(cv, job.map(|job| job.without_company())).await
 }
 
 /// Checks a CV as of this year.

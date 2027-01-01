@@ -54,7 +54,8 @@ describe("the CV check", () => {
     const server = useServer();
     open("#/cv?job=19&name=Senior%20data%20analyst%20at%20Tallgrass%20Insights");
     await screen.findByRole("list", { name: m.cv.missing });
-    expect(words(m.cv.missing)).toContain(`Python ${m.cv.required}`);
+    expect(words(m.cv.matched)).toContain(`SQL ${m.cv.required}`);
+    expect(words(m.cv.missing)).toContain("Python");
     expect(screen.getByText(/If you have one of these, show it/)).toBeVisible();
     expect(screen.getByLabelText(m.cv.matchSource)).toHaveDisplayValue(
       "Senior data analyst at Tallgrass Insights",

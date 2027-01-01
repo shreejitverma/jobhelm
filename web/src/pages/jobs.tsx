@@ -296,6 +296,7 @@ function SearchBox({ text, onSearch }: { text: string; onSearch: (text: string) 
       />
       <input
         type="search"
+        name="search"
         aria-label={m.jobs.search}
         placeholder={m.jobs.searchPlaceholder}
         value={typed}
@@ -432,7 +433,7 @@ function JobDetail({
         <JobFacts job={job} />
       </div>
       <p className="label-mono mt-3">
-        {jobDate(job)}. {m.jobs.from(job.service)}.
+        {jobDate(job)}.{!job.from_feed && ` ${m.jobs.from(job.service)}.`}
       </p>
       {job.from_feed && (
         <p className="mt-2 text-sm">

@@ -302,12 +302,14 @@ async fn refresh(app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
         count(status.total - status.skipped, "board", "boards"),
         count(status.added, "new job", "new jobs"),
     );
-    print(out, &format!("Read {boards}. Found {jobs}.\n"))?;
+    if status.skipped < status.total {
+        print(out, &format!("Read {boards}. Found {jobs}.\n"))?;
+    }
     if status.skipped > 0 {
         let skipped = count(status.skipped, "board was", "boards were");
         print(
             out,
-            &format!("{skipped} left alone, because JobHelm read it a short while ago.\n"),
+            &format!("{skipped} read a short while ago. Try again in an hour or so.\n"),
         )?;
     }
     for failure in &status.failures {

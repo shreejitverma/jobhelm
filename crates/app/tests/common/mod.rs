@@ -6,6 +6,8 @@
     reason = "a panic in a test helper is the failure report, and no test file uses all of it"
 )]
 
+pub mod rehearsal;
+
 use std::{
     borrow::Cow,
     collections::HashMap,
