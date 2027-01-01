@@ -32,7 +32,9 @@ pub(super) struct Ask {
     /// How often the job text names it.
     pub mentions: u32,
     /// Terms with the same number are alternatives: "Java or C#".
-    pub choice: Option<usize>,
+    pub choices: Vec<usize>,
+    /// It is also asked for by itself, so that an alternative is not enough.
+    pub alone: bool,
 }
 
 /// A line of the text, with what it is about.
@@ -83,6 +85,8 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
                         ask.importance = ask.importance.min(importance);
                         ask.confidence = ask.confidence.min(term.confidence);
                         ask.mentions = ask.mentions.saturating_add(1);
+                        ask.alone |= choice.is_none();
+                        ask.choices.extend(choice);
                     }
                     None if out.len() < MAX_TERMS => {
                         index.insert(id, out.len());
@@ -93,7 +97,8 @@ pub(super) fn asks(job: &str) -> Vec<Ask> {
                             importance,
                             confidence: term.confidence,
                             mentions: 1,
-                            choice,
+                            choices: choice.into_iter().collect(),
+                            alone: choice.is_none(),
                         });
                     }
                     None => {}
@@ -110,6 +115,7 @@ fn read_lines(job: &str) -> Vec<Line<'_>> {
     let mut part = Part::Opening;
     let mut lines = Vec::new();
     let mut bullet_alone = false;
+    let mut has_parts = false;
     for raw in job.lines() {
         let raw = raw.trim();
         let text = raw
@@ -126,20 +132,23 @@ fn read_lines(job: &str) -> Vec<Line<'_>> {
             || (raw.starts_with('*') && !raw.starts_with("**"));
         let listed = marked || bullet_alone;
         bullet_alone = false;
-        if !listed && let Some(named) = part_heading(text) {
-            part = named;
-            if text
-                .split_once(':')
-                .is_none_or(|(_, rest)| rest.trim().is_empty())
-            {
-                continue;
+        let named = if listed { None } else { part_heading(text) };
+        let has_content = text
+            .split_once(':')
+            .is_some_and(|(_, rest)| !rest.trim().is_empty());
+        match named {
+            Some(named) if !has_content => {
+                part = named;
+                has_parts |= matches!(part, Part::Required | Part::Work | Part::Preferred);
             }
+            // "Salary: 35,000" is about its own line, and the next one may ask for something.
+            named => lines.push(Line {
+                text,
+                part: named.unwrap_or(part),
+                listed,
+            }),
         }
-        lines.push(Line { text, part, listed });
     }
-    let has_parts = lines
-        .iter()
-        .any(|line| matches!(line.part, Part::Required | Part::Work | Part::Preferred));
     for line in &mut lines {
         if line.part == Part::Opening && !has_parts {
             line.part = Part::Work;
@@ -944,24 +953,25 @@ mod tests {
 
     #[test]
     fn only_neighbours_joined_by_or_are_alternatives() {
-        let groups = |job: &str| -> Vec<Option<usize>> {
-            asks(&format!("Requirements\n- {job}\n"))
-                .into_iter()
-                .map(|ask| ask.choice)
-                .collect()
-        };
-        assert_eq!(groups("Python, Java or Ruby"), [Some(1), Some(1), Some(1)]);
-        assert_eq!(groups("Python and Java"), [None, None]);
-        assert_eq!(groups("Python, Java"), [None, None]);
-        assert_eq!(groups("Python or similar"), [None]);
-        assert_eq!(
-            groups("Python or Java, and Docker or Terraform"),
-            [Some(1), Some(1), Some(2), Some(2)]
-        );
-        assert_eq!(
-            groups("Docker, and Python or Java"),
-            [None, Some(1), Some(1)]
-        );
+        for (line, groups) in [
+            ("Python, Java or Ruby", "1 1 1"),
+            ("Python and Java", "- -"),
+            ("Python, Java", "- -"),
+            ("Python or similar", "-"),
+            ("Python or Java, and Docker or Terraform", "1 1 2 2"),
+            ("Docker, and Python or Java", "- 1 1"),
+        ] {
+            let found: Vec<String> = asks(&format!("Requirements\n- {line}\n"))
+                .iter()
+                .map(|ask| {
+                    assert_eq!(ask.alone, ask.choices.is_empty());
+                    ask.choices
+                        .first()
+                        .map_or("-".to_owned(), ToString::to_string)
+                })
+                .collect();
+            assert_eq!(found.join(" "), groups, "{line}");
+        }
     }
 
     #[test]
@@ -989,5 +999,44 @@ mod tests {
         ] {
             assert_eq!(terms(&format!("Requirements\n- {line}\n")), found, "{line}");
         }
+    }
+
+    #[test]
+    fn a_label_with_content_is_only_about_its_line() {
+        assert_eq!(
+            terms("Electrician\nSalary: 35,000\nYou must have a CSCS card and 18th Edition."),
+            ["CSCS card", "18th Edition"]
+        );
+        for label in [
+            "Bonus: up to 10%",
+            "Benefits: first aid courses",
+            "Location: Leeds",
+            "Schedule: Monday to Friday",
+            "Equity: yes",
+        ] {
+            let job = format!("Requirements\n- Excel\n{label}\nYou need Figma\n");
+            let found = listed(&job);
+            let found: Vec<(&str, CvImportance)> = found
+                .iter()
+                .map(|(term, _, importance)| (term.as_str(), *importance))
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("Excel", CvImportance::Required),
+                    ("Figma", CvImportance::Required)
+                ],
+                "{label}"
+            );
+        }
+        // On a line of its own a label still starts a part.
+        assert_eq!(
+            terms("Requirements\n- Excel\nBenefits:\nFirst aid courses\n"),
+            ["Excel"]
+        );
+        assert_eq!(
+            terms("Requirements: Excel\nNice to have: Figma\n"),
+            ["Excel", "Figma"]
+        );
     }
 }

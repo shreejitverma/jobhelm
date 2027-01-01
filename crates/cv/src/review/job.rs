@@ -41,7 +41,7 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
     let chosen: HashSet<usize> = wanted
         .iter()
         .filter(|term| has(term))
-        .filter_map(|term| term.choice)
+        .flat_map(|term| term.choices.iter().copied())
         .collect();
 
     let mut keywords: Vec<CvKeyword> = wanted
@@ -55,14 +55,20 @@ pub(super) fn compare(cv: &CvText, job: &str) -> (CvJobMatch, Option<Found>) {
             alternatives: wanted
                 .iter()
                 .filter(|other| {
-                    term.choice.is_some() && other.choice == term.choice && other.key != term.key
+                    other.key != term.key
+                        && other
+                            .choices
+                            .iter()
+                            .any(|choice| term.choices.contains(choice))
                 })
                 .map(|other| other.term.clone())
                 .collect(),
         })
         .zip(&wanted)
         .filter(|(keyword, term)| {
-            keyword.in_cv || term.choice.is_none_or(|choice| !chosen.contains(&choice))
+            keyword.in_cv
+                || term.alone
+                || !term.choices.iter().any(|choice| chosen.contains(choice))
         })
         .map(|(keyword, _)| keyword)
         .collect();
@@ -288,5 +294,20 @@ mod tests {
         );
         assert_eq!(matched, Vec::<String>::new());
         assert_eq!(missing, ["MIG", "TIG welding", "OSHA 10", "OSHA 30"]);
+    }
+
+    #[test]
+    fn a_term_keeps_every_group_it_belongs_to() {
+        let job = "Requirements\n- Strong Python\n- Python or R\n- R or SAS\n";
+        assert_eq!(
+            lists("Python", job),
+            (vec!["Python".to_owned()], vec!["SAS".to_owned()])
+        );
+        // R is enough for both choices, and Python is also asked for by itself.
+        assert_eq!(
+            lists("R", job),
+            (vec!["R".to_owned()], vec!["Python".to_owned()])
+        );
+        assert_eq!(lists("Cook", job).1, ["Python", "R", "SAS"]);
     }
 }
