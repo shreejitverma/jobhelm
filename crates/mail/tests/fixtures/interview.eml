@@ -1,0 +1,30 @@
+From: =?ISO-8859-1?Q?J=F6rg_M=FCller?= <jobs@maplewood.example>
+To: me@example.test
+Subject: =?UTF-8?B?SW50ZXJ2aWV3IGbDvHIgZGllIFN0ZWxsZQ==?=
+Message-ID: <interview-1@maplewood.example>
+Date: Sat, 9 Jan 2027 10:00:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: multipart/alternative; boundary="inner"
+
+--inner
+Content-Type: text/plain; charset=ISO-8859-1
+Content-Transfer-Encoding: quoted-printable
+
+Dear Ana,
+
+Herr M=FCller and I would like to invite you to an interview on Tuesday at 1=
+0:00.
+--inner
+Content-Type: text/html; charset=UTF-8
+
+<p>Dear Ana,</p><p>HTML copy</p>
+--inner--
+--outer
+Content-Type: text/plain; name="directions.txt"
+Content-Disposition: attachment; filename="directions.txt"
+
+Turn left at the mill.
+--outer--
