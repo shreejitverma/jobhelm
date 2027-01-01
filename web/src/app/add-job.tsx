@@ -1,10 +1,10 @@
 import { type FormEvent, useId, useState } from "react";
-import { ApiError, api, messageOf } from "../api/client.ts";
+import { ApiError, api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import { href, navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
-import { Dialog, useUnsaved } from "../ui/dialog.tsx";
+import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
 import { TextArea, TextField } from "../ui/form.tsx";
 import { Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
@@ -35,14 +35,16 @@ export function AddJob({ onClose }: { onClose: () => void }) {
   const [withText, setWithText] = useState(false);
   const [reason, setReason] = useState<string>();
   const [failure, setFailure] = useState<string>();
+  /** Asked before the text of a job that the user applied to is replaced. */
+  const [question, setQuestion] = useState<string>();
   const [busy, setBusy] = useState(false);
   // The title follows the text until the user types one.
   const shownTitle = title ?? titleIn(text);
   const typed = [url, text, title ?? "", company, location].some((each) => each.trim());
   const unsaved = useUnsaved(typed, onClose);
 
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
+  const save = async (event: FormEvent | null, replace = false) => {
+    event?.preventDefault();
     setFailure(undefined);
     if (!withText && !url.trim()) {
       setFailure(m.addJob.needsSomething);
@@ -55,7 +57,7 @@ export function AddJob({ onClose }: { onClose: () => void }) {
     setBusy(true);
     try {
       const added = await api.addJob(
-        withText ? { url, text, title: shownTitle, company, location } : { url },
+        withText ? { url, text, title: shownTitle, company, location, replace } : { url },
       );
       void invalidate("jobs");
       const { job, can_follow: board } = added;
@@ -83,6 +85,8 @@ export function AddJob({ onClose }: { onClose: () => void }) {
       if (error instanceof ApiError && error.status === NEEDS_TEXT) {
         setReason(error.message);
         setWithText(true);
+      } else if (isConflict(error) && !replace) {
+        setQuestion(messageOf(error));
       } else {
         setFailure(messageOf(error));
       }
@@ -162,6 +166,19 @@ export function AddJob({ onClose }: { onClose: () => void }) {
         </fieldset>
       </form>
       {unsaved.question}
+      {question && (
+        <ConfirmDialog
+          title={m.addJob.replaceTitle}
+          body={question}
+          confirm={m.addJob.replace}
+          cancel={m.addJob.keepOld}
+          onConfirm={() => {
+            setQuestion(undefined);
+            void save(null, true);
+          }}
+          onCancel={() => setQuestion(undefined)}
+        />
+      )}
     </Dialog>
   );
 }

@@ -1,9 +1,11 @@
 -- Marks the file as JobHelm's: "JHLM".
 PRAGMA application_id = 1246252109;
 
+-- AUTOINCREMENT: a page left open must never mean something newer by an old id.
+
 -- Saved CVs. What a CV holds is up to the program; the store keeps it as JSON.
 CREATE TABLE cvs (
-    id         INTEGER PRIMARY KEY,
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL UNIQUE,
     file_name  TEXT    NOT NULL,
     content    TEXT    NOT NULL,
@@ -21,7 +23,8 @@ SELECT
     unixepoch() * 1000000,
     unixepoch() * 1000000
 FROM settings WHERE key = 'cv' AND json_valid(value) AND json_type(value) = 'object';
-DELETE FROM settings WHERE key = 'cv';
+-- One that could not be read stays where it is.
+DELETE FROM settings WHERE key = 'cv' AND EXISTS (SELECT 1 FROM cvs);
 
 -- What the user remembered when a question was put to them. Private notes: a
 -- CV never changes because of them.
@@ -34,7 +37,7 @@ CREATE TABLE cv_answers (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE imports (
-    id        INTEGER PRIMARY KEY,
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
     file_name TEXT    NOT NULL,
     at        INTEGER NOT NULL
 ) STRICT;
@@ -44,11 +47,13 @@ ALTER TABLE applications ADD COLUMN worked_there_before INTEGER NOT NULL DEFAULT
 ALTER TABLE applications ADD COLUMN cv_id INTEGER REFERENCES cvs (id) ON DELETE SET NULL;
 ALTER TABLE applications ADD COLUMN cv_name TEXT;
 ALTER TABLE applications ADD COLUMN import_id INTEGER REFERENCES imports (id) ON DELETE SET NULL;
+-- It came from a file as closed, and the file does not say how far it got before.
+ALTER TABLE applications ADD COLUMN path_unknown INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX applications_by_cv ON applications (cv_id);
 CREATE INDEX applications_by_import ON applications (import_id);
 
 CREATE TABLE people (
-    id          INTEGER PRIMARY KEY,
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT    NOT NULL,
     company     TEXT    NOT NULL,
     company_key TEXT    NOT NULL, -- the company's words without endings such as "Ltd"

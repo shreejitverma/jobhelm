@@ -11,4 +11,9 @@ application_id: number,
 /**
  * When the user asked them for a referral, if they did.
  */
-asked_on: string | null, };
+asked_on: string | null, 
+/**
+ * The day of the reminder about that. `None` when there will be none, as
+ * for an application that has moved on, or a request from long ago.
+ */
+reminder_on: string | null, };

@@ -27,6 +27,7 @@ jobhelm-core.workspace = true
 keyring.workspace = true
 mime_guess.workspace = true
 open.workspace = true
+regex.workspace = true
 rust-embed.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

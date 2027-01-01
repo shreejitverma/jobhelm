@@ -174,7 +174,7 @@ struct TemporaryFile(PathBuf);
 
 impl Drop for TemporaryFile {
     fn drop(&mut self) {
-        // What is left behind is only a copy, and the next restore replaces it.
+        // What is left behind is only a copy. The program removes it at its next start.
         let _ = fs::remove_file(&self.0);
     }
 }

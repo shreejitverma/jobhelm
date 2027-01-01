@@ -48,7 +48,9 @@ fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
 fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
 fn set_description(&mut self, job_id: i64, description: &str, now: Timestamp) -> Result<Job>; // fetched on its own; an empty one from a later read does not replace it
 fn claim_description(&mut self, job_id: i64, pause: SignedDuration, now: Timestamp) -> Result<bool>; // false when its service was asked less than `pause` ago
-fn add_job(&mut self, posting: &Posting, must_be_new: bool, now: Timestamp) -> Result<(Job, bool)>; // one the user added; no read of a board closes it
+fn add_job(&mut self, posting: &Posting, when_there: WhenThere, now: Timestamp) -> Result<(Job, bool)>; // one the user added; WhenThere: Update, Ask, or Refuse
+fn close_job(&mut self, job_id: i64, now: Timestamp) -> Result<Job>; // its employer closed it
+fn record_unwatched(&mut self, source: &str, postings: &[Posting], complete: bool, removed_at: Option<Timestamp>, now: Timestamp) -> Result<BoardOutcome>; // a board read for one job: its jobs are kept closed
 fn delete_job(&mut self, job_id: i64, source: &str, based_on: Option<Timestamp>) -> Result<()>; // refused while it has an application
 fn locations(&self) -> Result<Vec<String>>;              // every location as published, to compare with the place the user typed
 // Applications. Every stage change is recorded in history. An undone one is removed from it.
@@ -59,8 +61,8 @@ fn applications(&self) -> Result<Vec<Application>>;
 fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
 fn overview(&self, today: Date) -> Result<Overview>;     // count per stage, funnel (furthest stage ever reached), rates, due actions, stale applications, weekly counts
 // Importing applications. All of them or none; `undo_import` keeps those the user has touched since.
-fn duplicates(&self, drafts: &[ApplicationDraft]) -> Result<Vec<bool>>;
-fn import(&mut self, file_name: &str, drafts: &[ApplicationDraft], now: Timestamp) -> Result<ImportDone>;
+fn duplicates(&self, items: &[Imported]) -> Result<Vec<Option<Duplicate>>>; // the stored application, or the earlier row, that it seems to be a copy of
+fn import(&mut self, file_name: &str, items: &[Imported], now: Timestamp) -> Result<ImportDone>; // Imported: a draft, a stage it plainly went through before, and whether to add it although it looks like a copy
 fn last_import(&self) -> Result<Option<ImportRecord>>;
 fn undo_import(&mut self, id: i64) -> Result<ImportUndone>;
 // People the user knows. JobHelm never contacts them.
@@ -69,9 +71,9 @@ fn people_at(&self, company: &str) -> Result<Vec<Person>>;
 fn add_person(&mut self, draft: &PersonDraft, now: Timestamp) -> Result<Person>;
 fn update_person(&mut self, id: i64, draft: &PersonDraft, based_on: Timestamp, now: Timestamp) -> Result<Person>;
 fn delete_person(&mut self, id: i64, based_on: Timestamp) -> Result<()>;
-fn link_person(&mut self, person_id: i64, application_id: i64) -> Result<Person>;
-fn unlink_person(&mut self, person_id: i64, application_id: i64) -> Result<()>;
-fn set_asked(&mut self, person_id: i64, application_id: i64, asked_on: Option<Date>) -> Result<Person>; // asked for a referral
+fn link_person(&mut self, person_id: i64, application_id: i64, now: Timestamp) -> Result<Person>; // this and the next two change both
+fn unlink_person(&mut self, person_id: i64, application_id: i64, now: Timestamp) -> Result<()>;
+fn set_asked(&mut self, person_id: i64, application_id: i64, asked_on: Option<Date>, now: Timestamp) -> Result<Person>; // asked for a referral; PersonLink.reminder_on says whether a reminder comes
 fn finish_follow_up(&mut self, person_id: i64, application_id: i64) -> Result<()>; // the reminder does not come back
 // CVs. One is the main one. What a CV holds is the app's business; the store keeps it as JSON.
 fn cvs(&self) -> Result<Vec<CvInfo>>;
@@ -303,7 +305,16 @@ A feed job closes when no read has listed it for 30 days.
 
 A pasted link is read only when it is on a board JobHelm may read.
 For any other site, JobHelm says why and asks for the text, and the job is kept under the source `added`.
+A job is the same one only when its title and employer are the same too, since one page can have many jobs.
+The text of a job with an application is replaced only after the user is asked.
+
 A CSV import is worked out on the server and shown first; `crates/app/src/import.rs` guesses the columns, the stages, and the order of dates.
+One rule holds for every cell of a row that is added: it is stored in full in its field, or it is kept word for word in the notes.
+Only a column that the user leaves out is left out, and a test checks that on thousands of random files.
+A quote that is never closed is refused with its line, and a stage that is negated ("no offer") is left for the user.
+Two rows are the same application only with the same company and role, no two different links, and dates at most 30 days apart; the user can add a copy anyway.
+An application that comes in closed may have had an interview that the file does not mention.
+So it is left out of the interview and offer rates, and `left_out` says how many there are, unless its words say plainly that there was one.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:
 
@@ -311,7 +322,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version, data }`; `data` is a short code for the data folder |
 | `GET /jobs` | `JobQuery` fields; lists joined with commas; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
-| `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new? }` | `AddedJob`; 422 when JobHelm needs the text |
+| `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new?, replace? }` | `AddedJob`; 422 when JobHelm needs the text; 409 when it would replace the text of a job with an application |
 | `DELETE /jobs/{id}` | `based_on`, its `described_at` | 204; only for jobs the user added |
 | `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |
 | `POST /jobs/{id}/hidden` | `{ hidden }` | 204 |
@@ -358,7 +369,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `GET /backup` | | the database as one file |
 | `POST /restore/check`, `POST /restore` | the file as the body | `BackupSummary`, `RestoreDone` |
 | `GET /licenses` | | the notices of others' data, as text |
-| `POST /quit` | `{ anyway? }` | 204; 409 when something is being read |
+| `POST /quit` | `{ anyway? }` | 204; 409 when something is being read or brought back. A restore is always finished first |
 
 ### web
 

@@ -46,6 +46,52 @@ describe("bringing in a spreadsheet", () => {
     expect(changes(server)[0]?.body).toMatchObject({ text: "Company,Role\nCafé,Cook" });
   });
 
+  it("shows the notes, and adds a copy when the user wants it", async () => {
+    const server = useServer();
+    const before = server.state.applications.length;
+    const { user } = open("#/import");
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    const sheet = `Company,Role,Pay\nCopperline Electric,Electrician,30 an hour`;
+    await user.upload(input, new File([sheet], "jobs.csv"));
+    await user.click(
+      await screen.findByRole("button", { name: m.importing.anywayLabel(2, false) }),
+    );
+    const added = within(await screen.findByRole("list", { name: m.importing.addedTitle(1) }));
+    expect(added.getByText("30 an hour")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: m.importing.add(1) }));
+    await screen.findByText(m.importing.done(1));
+    expect(server.state.applications).toHaveLength(before + 1);
+  });
+
+  it("says when a file cannot be read", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    const file = new File(["Company,Role"], "jobs.csv");
+    file.arrayBuffer = () => Promise.reject(new DOMException("gone", "NotReadableError"));
+    await user.upload(input, file);
+    expect(await screen.findByText(m.importing.unreadable)).toBeVisible();
+    expect(changes(server)).toEqual([]);
+  });
+
+  it("asks whether the first row has names when it knows none of them", async () => {
+    const server = useServer();
+    const { user } = open("#/import");
+    const real = server.handle;
+    server.handle = async (url, init) => {
+      const answer = await real(url, init);
+      if (!url.pathname.endsWith("/import/preview")) return answer;
+      const asked = JSON.parse(String(init.body)).has_names === undefined;
+      return Response.json({ ...(await answer.json()), names_needed: asked });
+    };
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    await user.upload(input, new File(["Acme,Nurse\nBeta,Cook"], "jobs.csv"));
+    const question = await screen.findByRole("group", { name: m.importing.hasNames });
+    expect(screen.getByText(m.importing.firstRow("Acme, Nurse"))).toBeVisible();
+    await user.click(within(question).getByRole("radio", { name: m.common.no }));
+    await waitFor(() => expect(changes(server).at(-1)?.body).toMatchObject({ has_names: false }));
+  });
+
   it("says what to do with an Excel file", async () => {
     const server = useServer();
     const { user } = open("#/import");

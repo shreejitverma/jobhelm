@@ -209,6 +209,7 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
     let give_up = async {
         app.until_quit().await;
         tokio::time::sleep(LAST_REQUESTS).await;
+        app.until_restored().await;
     };
     // Every change is complete or not there at all, so stopping at once is safe.
     tokio::select! {
@@ -310,6 +311,7 @@ fn open_app(
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     builder.create(folder).map_err(failed)?;
+    data::clean_up(folder);
     let database = folder.join(DATABASE);
     options.open(&database).map_err(failed)?;
     let secrets = secrets(folder).map_err(failed)?;

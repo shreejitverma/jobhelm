@@ -64,12 +64,22 @@ export function ImportPage() {
     if (!file) return;
     setPreview(undefined);
     setDone(undefined);
+    setFailure(undefined);
     if (/\.(xlsx?|ods|numbers)$/i.test(file.name)) {
       setRequest(undefined);
       setFailure(m.importing.notCsv);
       return;
     }
-    await look({ file_name: file.name, text: await textOf(file) });
+    let text: string;
+    try {
+      text = await textOf(file);
+    } catch {
+      // It was moved, or it is only in the cloud.
+      setRequest(undefined);
+      setFailure(m.importing.unreadable);
+      return;
+    }
+    await look({ file_name: file.name, text });
   };
 
   const run = async () => {
@@ -111,6 +121,22 @@ export function ImportPage() {
         )}
         {preview && request && (
           <>
+            {(preview.names_needed || request.has_names !== undefined) && (
+              <Card>
+                <RadioChips
+                  label={m.importing.hasNames}
+                  options={[
+                    { value: "yes", label: m.common.yes },
+                    { value: "no", label: m.common.no },
+                  ]}
+                  value={request.has_names === undefined ? "" : request.has_names ? "yes" : "no"}
+                  onChange={(answer) => void look({ ...request, has_names: answer === "yes" })}
+                />
+                <p className="mt-3 text-sm break-words text-muted-foreground">
+                  {m.importing.firstRow(firstRow(preview))}
+                </p>
+              </Card>
+            )}
             <Columns preview={preview} onChange={(columns) => void look({ ...request, columns })} />
             {preview.stage_words.length > 0 && (
               <Stages
@@ -133,7 +159,14 @@ export function ImportPage() {
                 />
               </Card>
             )}
-            <Rows preview={preview} />
+            <Rows
+              preview={preview}
+              chosen={request.add_anyway ?? []}
+              onChoose={(line, anyway) => {
+                const others = (request.add_anyway ?? []).filter((each) => each !== line);
+                void look({ ...request, add_anyway: anyway ? [...others, line] : others });
+              }}
+            />
             <div className="sticky bottom-20 flex flex-wrap items-center gap-4 rounded-card border bg-card p-4 nav:bottom-4">
               <p role="status" className="min-w-0 flex-1 basis-52 text-sm">
                 {preview.blocked ?? m.importing.ready(preview.to_add, preview.to_skip)}
@@ -152,6 +185,14 @@ export function ImportPage() {
       </div>
     </>
   );
+}
+
+/** The first row, as it is in the file. Without names, it is the first application. */
+function firstRow(preview: ImportPreview): string {
+  const cells = preview.columns.map((column) =>
+    preview.has_names ? column.name : (column.samples[0] ?? ""),
+  );
+  return cells.filter(Boolean).join(", ");
 }
 
 export function ChooseFile({
@@ -287,26 +328,37 @@ function Stages({
   );
 }
 
-function Rows({ preview }: { preview: ImportPreview }) {
+type Choice = {
+  /** Lines to add although they look like copies. */
+  chosen: number[];
+  onChoose: (line: number, anyway: boolean) => void;
+};
+
+function Rows({ preview, ...choice }: { preview: ImportPreview } & Choice) {
   const skipped = preview.rows.filter((row) => row.skipped !== null);
   const added = preview.rows.filter((row) => row.skipped === null);
   return (
     <>
       {skipped.length > 0 && (
         <Part title={m.importing.skippedTitle(skipped.length)} hint={m.importing.skippedHint}>
-          <RowItems rows={skipped} label={m.importing.skippedTitle(skipped.length)} />
+          <RowItems rows={skipped} label={m.importing.skippedTitle(skipped.length)} {...choice} />
         </Part>
       )}
       {added.length > 0 && (
         <Part title={m.importing.addedTitle(added.length)} hint={m.importing.addedHint}>
-          <RowItems rows={added} label={m.importing.addedTitle(added.length)} />
+          <RowItems rows={added} label={m.importing.addedTitle(added.length)} {...choice} />
         </Part>
       )}
     </>
   );
 }
 
-function RowItems({ rows, label }: { rows: ImportRow[]; label: string }) {
+function RowItems({
+  rows,
+  label,
+  chosen,
+  onChoose,
+}: { rows: ImportRow[]; label: string } & Choice) {
   const [all, setAll] = useState(false);
   // Rows with something to read come first, so that a remark is not hidden behind a button.
   const sorted = [...rows].sort((a, b) => b.remarks.length - a.remarks.length || a.line - b.line);
@@ -326,12 +378,36 @@ function RowItems({ rows, label }: { rows: ImportRow[]; label: string }) {
                 row.skipped === null && row.applied_on && formatDate(row.applied_on),
               ]}
             />
+            {row.skipped === null && (row.next_action || row.next_action_on) && (
+              <p className="mt-1 text-sm break-words">
+                {m.importing.next(
+                  [row.next_action, row.next_action_on && formatDate(row.next_action_on)]
+                    .filter(Boolean)
+                    .join(", "),
+                )}
+              </p>
+            )}
+            {row.skipped === null && row.notes && (
+              <p className="mt-1 max-h-40 overflow-y-auto text-sm break-words whitespace-pre-line text-muted-foreground">
+                {row.notes}
+              </p>
+            )}
             {[...(row.skipped ? [row.skipped] : []), ...row.remarks].map((remark) => (
               <p key={remark} className="mt-1 flex gap-2 text-sm">
                 <Icon name="info" className="mt-0.5 size-4 text-muted-foreground" />
                 {remark}
               </p>
             ))}
+            {row.is_copy && (
+              <Button
+                size="small"
+                className="mt-2"
+                aria-label={m.importing.anywayLabel(row.line, chosen.includes(row.line))}
+                onClick={() => onChoose(row.line, !chosen.includes(row.line))}
+              >
+                {chosen.includes(row.line) ? m.importing.leaveOut : m.importing.addAnyway}
+              </Button>
+            )}
           </li>
         ))}
       </ul>

@@ -1666,6 +1666,7 @@ dependencies = [
  "keyring",
  "mime_guess",
  "open",
+ "regex",
  "rust-embed",
  "serde",
  "serde_json",

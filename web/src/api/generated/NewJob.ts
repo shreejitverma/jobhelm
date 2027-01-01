@@ -28,4 +28,9 @@ location?: string | null,
  * Refuse when it is there already, instead of bringing it up to date. Undo
  * uses this, so that it never replaces something newer.
  */
-must_be_new?: boolean, };
+must_be_new?: boolean, 
+/**
+ * Replace the text of a job that has an application. Without this, such a
+ * job is a conflict, so that the user is asked first.
+ */
+replace?: boolean, };

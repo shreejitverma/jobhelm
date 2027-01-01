@@ -485,3 +485,30 @@ async fn refresh_says_when_a_board_can_be_read_again() {
     assert!(out.starts_with("1 board was left alone"), "{out}");
     assert!(out.contains("The next one can be read on "), "{out}");
 }
+
+#[tokio::test]
+async fn copies_that_a_crash_left_behind_are_removed_at_the_next_start() {
+    let home = Home::new();
+    drop(home.store());
+    let left = home.data().join(".jobhelm-restoring-1.db");
+    let folder = home.data().join(".jobhelm-abc");
+    std::fs::write(&left, "a copy").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("upload.db"), "a copy").unwrap();
+
+    // Another copy of JobHelm is using such files now.
+    let options = || {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .to_owned()
+    };
+    let lock = options().open(home.data().join("jobhelm.lock")).unwrap();
+    lock.lock_shared().unwrap();
+    home.run(&["list"]).await.unwrap();
+    assert!(left.exists() && folder.exists());
+    drop(lock);
+    home.run(&["list"]).await.unwrap();
+    assert!(!left.exists() && !folder.exists());
+    assert!(home.data().join("jobhelm.db").exists());
+}

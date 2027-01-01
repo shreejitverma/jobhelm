@@ -66,6 +66,18 @@ pub struct Locations {
     pub unclear: Vec<String>,
 }
 
+/// What to do with a job that is added and is already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenThere {
+    /// Bring it up to date.
+    Update,
+    /// Bring it up to date, unless that changes the text of a job the user has
+    /// an application for. Then it is a conflict, with a question.
+    Ask,
+    /// Leave it alone. It is a conflict.
+    Refuse,
+}
+
 impl JobQuery {
     /// The most postings one page can hold.
     pub const MAX_LIMIT: u32 = 500;
@@ -192,26 +204,42 @@ impl Store {
     }
 
     /// Stores one posting the user added, and returns it with whether it is new.
-    /// One that is already there is brought up to date and opened again, or
-    /// refused when it `must_be_new`.
+    /// What happens to one that is already there is up to `when_there`; it also
+    /// opens again.
     pub fn add_job(
         &mut self,
         posting: &Posting,
-        must_be_new: bool,
+        when_there: WhenThere,
         now: Timestamp,
     ) -> Result<(Job, bool)> {
-        let posting = &with_pay(posting);
+        let mut posting = with_pay(posting);
         let transaction = self.write()?;
-        let before = stored(&transaction, posting)?;
-        match &before {
-            None => insert(&transaction, posting, now)?,
-            Some(_) if must_be_new => {
-                return Err(StoreError::Conflict(
-                    "This job was added again in the meantime, so nothing was changed.".into(),
-                ));
+        let before = stored(&transaction, &posting)?;
+        if let Some(job) = &before {
+            let text_changes = job.posting.description != posting.description;
+            match when_there {
+                WhenThere::Refuse => {
+                    return Err(StoreError::Conflict(
+                        "This job was added again in the meantime, so nothing was changed.".into(),
+                    ));
+                }
+                WhenThere::Ask if text_changes && job.application_id.is_some() => {
+                    return Err(StoreError::Conflict(
+                        "You have an application for this job, and its text is different. Replace \
+                         the text that JobHelm has? It is what you applied to."
+                            .into(),
+                    ));
+                }
+                WhenThere::Ask | WhenThere::Update => {}
             }
-            Some(job) => update(&transaction, job, posting)?,
+            if posting.location.is_empty() {
+                posting.location.clone_from(&job.posting.location);
+            }
+            update(&transaction, job, &posting)?;
+        } else {
+            insert(&transaction, &posting, now)?;
         }
+        let posting = &posting;
         transaction.execute(
             "UPDATE jobs SET described_at = ?3 WHERE source = ?1 AND external_id = ?2",
             params![posting.source, posting.external_id, At(now)],

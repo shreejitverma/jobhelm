@@ -26,6 +26,15 @@ date_order: DateOrder | null,
  */
 date_order_needed: boolean, 
 /**
+ * True when no name in the first row is one JobHelm knows, so the user has
+ * to say whether it has names at all.
+ */
+names_needed: boolean, 
+/**
+ * Whether the first row is read as names.
+ */
+has_names: boolean, 
+/**
  * Each row, in the order of the file.
  */
 rows: Array<ImportRow>, 

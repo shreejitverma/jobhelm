@@ -480,12 +480,13 @@ async fn link_person(
     State(app): State<App>,
     Part((application, person)): Part<Pair>,
 ) -> Answer<Person> {
-    let linked = app.with_store(move |store| store.link_person(person, application));
+    let linked =
+        app.with_store(move |store| store.link_person(person, application, Timestamp::now()));
     Ok(Json(linked.await?))
 }
 
 async fn unlink_person(State(app): State<App>, Part((application, person)): Part<Pair>) -> Done {
-    app.with_store(move |store| store.unlink_person(person, application))
+    app.with_store(move |store| store.unlink_person(person, application, Timestamp::now()))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -505,7 +506,8 @@ async fn set_asked(
     Part((application, person)): Part<Pair>,
     Body(Asked { asked_on }): Body<Asked>,
 ) -> Answer<Person> {
-    let asked = app.with_store(move |store| store.set_asked(person, application, asked_on));
+    let asked = app
+        .with_store(move |store| store.set_asked(person, application, asked_on, Timestamp::now()));
     Ok(Json(asked.await?))
 }
 

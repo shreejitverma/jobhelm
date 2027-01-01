@@ -29,6 +29,8 @@ struct Inner {
     mail: tokio::sync::Mutex<()>,
     places: Mutex<Places>,
     quitting: tokio::sync::watch::Sender<bool>,
+    /// How many backups are being brought back, from the start of the upload.
+    restoring: tokio::sync::watch::Sender<u32>,
     /// Held while the AI settings and their key are read or changed together.
     ai: tokio::sync::Mutex<()>,
 }
@@ -50,6 +52,7 @@ impl App {
             mail: tokio::sync::Mutex::default(),
             places: Mutex::default(),
             quitting: tokio::sync::watch::Sender::new(false),
+            restoring: tokio::sync::watch::Sender::new(0),
             ai: tokio::sync::Mutex::default(),
         }))
     }
@@ -97,18 +100,23 @@ impl App {
     /// Ends the program, unless it is in the middle of something and the user
     /// has not said to stop anyway.
     pub fn quit(&self, anyway: bool) -> Result<(), Problem> {
-        let busy = if self.refresh_state().running {
-            Some("JobHelm is still checking your job boards.")
+        let busy = if *self.0.restoring.borrow() > 0 {
+            Some("JobHelm is going back to your backup. If you quit now, it finishes that first.")
+        } else if self.refresh_state().running {
+            Some(
+                "JobHelm is still checking your job boards. Nothing is lost if you stop now: it \
+                 checks again next time.",
+            )
         } else if self.0.mail.try_lock().is_err() {
-            Some("JobHelm is still checking your email.")
+            Some(
+                "JobHelm is still checking your email. Nothing is lost if you stop now: it checks \
+                 again next time.",
+            )
         } else {
             None
         };
         if let Some(busy) = busy.filter(|_| !anyway) {
-            return Err(Problem::new(
-                Kind::Conflict,
-                format!("{busy} Nothing is lost if you stop now: it checks again next time."),
-            ));
+            return Err(Problem::new(Kind::Conflict, busy));
         }
         self.0.quitting.send_replace(true);
         Ok(())
@@ -121,12 +129,34 @@ impl App {
         let _ = quitting.wait_for(|quitting| *quitting).await;
     }
 
+    /// Notes that a backup is being brought back, for as long as the answer lives.
+    pub(crate) fn start_restoring(&self) -> Restoring {
+        self.0.restoring.send_modify(|running| *running += 1);
+        Restoring(self.clone())
+    }
+
+    /// Returns once no backup is being brought back.
+    pub async fn until_restored(&self) {
+        let mut restoring = self.0.restoring.subscribe();
+        // The sender lives as long as this app, so waiting cannot fail.
+        let _ = restoring.wait_for(|running| *running == 0).await;
+    }
+
     pub(crate) fn mail_turn(&self) -> &tokio::sync::Mutex<()> {
         &self.0.mail
     }
 
     pub(crate) fn ai_turn(&self) -> &tokio::sync::Mutex<()> {
         &self.0.ai
+    }
+}
+
+/// A backup is being brought back while this exists.
+pub(crate) struct Restoring(App);
+
+impl Drop for Restoring {
+    fn drop(&mut self) {
+        self.0.0.restoring.send_modify(|running| *running -= 1);
     }
 }
 

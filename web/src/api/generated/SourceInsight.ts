@@ -13,4 +13,9 @@ counts: Array<SourceCount>,
 /**
  * What can be said about them.
  */
-verdict: SourceVerdict, };
+verdict: SourceVerdict, 
+/**
+ * Applications with a way that do not count here. They came from a file as
+ * closed, and it did not say how far they got.
+ */
+left_out: number, };
