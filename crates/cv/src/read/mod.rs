@@ -100,7 +100,13 @@ fn parse(
     match format {
         CvFormat::Pdf => pdf::read(bytes, deadline),
         CvFormat::Docx => docx::read(&bytes, deadline),
-        CvFormat::Markdown => Ok(markdown::to_text(&plain::decode(&bytes)?)),
+        CvFormat::Markdown => {
+            let source = plain::decode(&bytes)?;
+            if source.chars().count() > MAX_TEXT_CHARS {
+                return Err(CvError::TooLarge);
+            }
+            Ok(markdown::to_text(&source))
+        }
         CvFormat::Text => Ok((plain::decode(&bytes)?, CvLayout::default())),
     }
 }

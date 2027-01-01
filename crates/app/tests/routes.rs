@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode, header};
 use common::{
-    BOARD_FAILED, CV, Desk, KEY, MailRead, PASSWORD, application, board_failed, board_read,
+    Answer, BOARD_FAILED, CV, Desk, KEY, MailRead, PASSWORD, application, board_failed, board_read,
     posting, reply,
 };
 use jiff::Timestamp;
@@ -38,6 +38,30 @@ async fn finished(desk: &Desk) -> Value {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the refresh never ended");
+}
+
+/// Sends a request, and hangs up before its answer, once `reached` is true.
+async fn hang_up(request: impl Future<Output = Answer>, reached: impl AsyncFn() -> bool) {
+    let waiting = async {
+        while !reached().await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        _ = request => panic!("it was answered"),
+        () = waiting => {}
+    }
+}
+
+/// Waits until something is true.
+async fn eventually(is_so: impl AsyncFn() -> bool) {
+    for _ in 0..500 {
+        if is_so().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never was");
 }
 
 // The web app
@@ -284,6 +308,24 @@ async fn a_board_removed_while_it_is_read_stays_removed() {
 }
 
 #[tokio::test]
+async fn a_board_is_read_to_the_end_when_the_page_is_reloaded() {
+    let desk = Desk::new();
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    let gate: &Semaphore = &desk.services.gate;
+    gate.forget_permits(gate.available_permits());
+    hang_up(
+        desk.post("/api/boards", json!({ "url": "greenhouse:acme" })),
+        async || !desk.services.board_reads.lock().unwrap().is_empty(),
+    )
+    .await;
+    gate.add_permits(1);
+    eventually(async || desk.get("/api/boards").await.json()[0]["open_jobs"] == 1).await;
+}
+
+#[tokio::test]
 async fn a_board_is_not_read_more_often_than_its_service_allows() {
     let desk = Desk::new();
     *desk.services.min_interval.lock().unwrap() = Duration::from_hours(1);
@@ -428,6 +470,35 @@ async fn the_catalog_is_passed_on() {
 }
 
 // Applications
+
+#[tokio::test]
+async fn an_undone_move_leaves_the_history_and_the_counts() {
+    let desk = Desk::new();
+    let added = desk
+        .post("/api/applications", application("Acme", "applied"))
+        .await
+        .json();
+    let path = format!("/api/applications/{}", added["id"]);
+    let overview = desk.get("/api/overview").await.json();
+
+    let mut update = application("Acme", "offer");
+    update["updated_at"] = added["updated_at"].clone();
+    let moved = desk.put(&path, update).await.json();
+    let mut undo = application("Acme", "applied");
+    undo["updated_at"] = moved["updated_at"].clone();
+    undo["undoes"] = added["updated_at"].clone();
+    let refused = desk.put(&path, undo.clone()).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    undo["undoes"] = moved["updated_at"].clone();
+    let undone = desk.put(&path, undo).await;
+    assert_eq!(undone.status, StatusCode::OK);
+
+    let history = desk.get(&format!("{path}/history")).await.json();
+    assert_eq!(names(&history, "to"), ["applied"]);
+    let after = desk.get("/api/overview").await.json();
+    assert_eq!(after["funnel"], overview["funnel"]);
+    assert_eq!(after["rates"], overview["rates"]);
+}
 
 #[tokio::test]
 async fn an_application_can_be_added_changed_and_deleted() {
@@ -1050,6 +1121,73 @@ async fn a_locked_password_store_changes_no_ai_settings() {
     }
     let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
     assert_eq!(kept.as_deref(), Some(KEY));
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the lock stands for a question from the system's password store"
+)]
+async fn ai_settings_are_saved_when_the_page_is_reloaded() {
+    let desk = Desk::new();
+    let connect = |key: &str| json!({ "provider": "anthropic", "model": "m", "key": key });
+    desk.put("/api/ai", connect(KEY)).await;
+    let question = desk.secrets.kept.lock().unwrap();
+    hang_up(desk.put("/api/ai", connect("another key")), async || {
+        desk.get("/api/ai").await.json()["connected"] == false
+    })
+    .await;
+    drop(question);
+    eventually(async || desk.get("/api/ai").await.json()["connected"] == true).await;
+    let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    assert_eq!(kept.as_deref(), Some("another key"));
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the lock stands for a question from the system's password store"
+)]
+async fn ai_changes_and_requests_take_turns_so_a_key_stays_with_its_address() {
+    let desk = Desk::new();
+    let id = job_id(&desk.app).await;
+    desk.upload("cv.txt", b"Sam Ruiz, nurse on 3 wards").await;
+    let connect = |url: &str, model: &str| json!({ "provider": "open_ai_compatible", "model": model, "base_url": url });
+    let mut first = connect("https://one.example/v1", "m");
+    first["key"] = json!("key one");
+    desk.put("/api/ai", first).await;
+
+    let mut moved = connect("https://two.example/v1", "m");
+    moved["key"] = json!("key two");
+    let renamed = connect("https://two.example/v1", "better");
+    let request = json!({ "job_id": id });
+    let question = desk.secrets.kept.lock().unwrap();
+    let mut changes = std::pin::pin!(async {
+        tokio::join!(desk.put("/api/ai", moved), async {
+            eventually(async || desk.get("/api/ai").await.json()["connected"] == false).await;
+            tokio::join!(
+                desk.put("/api/ai", renamed),
+                desk.post("/api/ai/cover-letter", request),
+            )
+        })
+    });
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut changes).await;
+    assert!(early.is_err(), "the password store has not answered yet");
+    drop(question);
+    let (moved, (renamed, letter)) = changes.await;
+
+    assert_eq!(moved.status, StatusCode::OK);
+    assert_eq!(renamed.json()["has_key"], true, "the key was kept");
+    assert_eq!(letter.status, StatusCode::OK, "{}", letter.text());
+    let status = desk.get("/api/ai").await.json();
+    assert_eq!(status["base_url"], "https://two.example/v1");
+    assert_eq!(status["model"], "better");
+    let kept = desk.secrets.kept.lock().unwrap().get("ai").cloned();
+    assert_eq!(kept.as_deref(), Some("key two"));
+    let asked = desk.services.asked.lock().unwrap();
+    let ai = &asked[0].0;
+    assert_eq!(ai.base_url.as_deref(), Some("https://two.example/v1"));
+    assert_eq!(ai.key.as_ref().unwrap().expose(), "key two");
 }
 
 #[tokio::test]

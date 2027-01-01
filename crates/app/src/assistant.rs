@@ -105,6 +105,7 @@ pub async fn status(app: &App) -> Result<AiStatus, Problem> {
 
 /// Connects an AI provider, changes it, or disconnects it.
 pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
+    let _turn = app.ai_turn().lock().await;
     let before = app.with_store(|store| store.get::<Settings>(AI)).await?;
     let Some(provider) = update.provider else {
         replace(app, before, None, KeyChange::Forget).await?;
@@ -260,6 +261,7 @@ impl Task {
 }
 
 async fn connection(app: &App) -> Result<AiConnection, Problem> {
+    let _turn = app.ai_turn().lock().await;
     let settings = app
         .with_store(|store| store.get::<Settings>(AI))
         .await?

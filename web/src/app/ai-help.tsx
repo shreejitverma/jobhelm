@@ -27,6 +27,11 @@ function privacyNote(ai: AiStatus): string {
 export function AiHelp({ job }: { job: JobChoice | null }) {
   const ai = useAi();
   const [tool, setTool] = useState<Tool>("improve");
+  const [notes, setNotes] = useState("");
+  const [question, setQuestion] = useState("");
+  // What was made for the last job waits while no job is chosen, and returns with that job.
+  const [last, setLast] = useState(job);
+  if (job && JSON.stringify(job) !== JSON.stringify(last)) setLast(job);
   return (
     <Section title={m.cv.aiTitle} actions={<Tag>{m.cv.aiOptional}</Tag>} className="border-t pt-10">
       <Loaded resource={ai} rows={1}>
@@ -41,42 +46,55 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
               </Card>
             );
           }
-          if (!job) return <p className="text-sm text-muted-foreground">{m.cv.aiNeedJob}</p>;
-          const jobKey = JSON.stringify(job);
+          const needsJob = <p className="text-sm text-muted-foreground">{m.cv.aiNeedJob}</p>;
+          if (!last) return needsJob;
+          const jobKey = JSON.stringify(last);
           return (
-            <div className="space-y-5">
-              <RadioChips
-                label={m.cv.aiTitle}
-                hideLabel
-                options={TOOLS}
-                value={tool}
-                onChange={setTool}
-              />
-              <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
-                {privacyNote(status)}
-              </p>
-              {/* A new job starts each tool again, so a draft never belongs to the wrong one. */}
-              {tool === "improve" && <Improve key={jobKey} job={job} />}
-              {tool === "letter" && (
-                <Writer
-                  key={`letter${jobKey}`}
-                  label={m.cv.letterNotes}
-                  placeholder={m.cv.letterNotesPlaceholder}
-                  button={m.cv.letterButton}
-                  optional
-                  write={(notes) => api.coverLetter(job, notes)}
+            <>
+              {!job && needsJob}
+              <div hidden={!job} className="space-y-5">
+                <RadioChips
+                  label={m.cv.aiTitle}
+                  hideLabel
+                  options={TOOLS}
+                  value={tool}
+                  onChange={setTool}
                 />
-              )}
-              {tool === "question" && (
-                <Writer
-                  key={`question${jobKey}`}
-                  label={m.cv.question}
-                  placeholder={m.cv.questionPlaceholder}
-                  button={m.cv.questionButton}
-                  write={(question) => api.answer(job, question)}
-                />
-              )}
-            </div>
+                <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+                  {privacyNote(status)}
+                </p>
+                {/*
+                A new job starts each tool again, so a draft never belongs to the wrong one. The
+                tools that are not shown keep their drafts.
+              */}
+                <div hidden={tool !== "improve"}>
+                  <Improve key={jobKey} job={last} />
+                </div>
+                <div hidden={tool !== "letter"}>
+                  <Writer
+                    key={jobKey}
+                    label={m.cv.letterNotes}
+                    placeholder={m.cv.letterNotesPlaceholder}
+                    button={m.cv.letterButton}
+                    optional
+                    input={notes}
+                    onInput={setNotes}
+                    write={(input) => api.coverLetter(last, input)}
+                  />
+                </div>
+                <div hidden={tool !== "question"}>
+                  <Writer
+                    key={jobKey}
+                    label={m.cv.question}
+                    placeholder={m.cv.questionPlaceholder}
+                    button={m.cv.questionButton}
+                    input={question}
+                    onInput={setQuestion}
+                    write={(input) => api.answer(last, input)}
+                  />
+                </div>
+              </div>
+            </>
           );
         }}
       </Loaded>
@@ -97,12 +115,16 @@ function useRequest<T>() {
     };
   }, []);
   const run = async (request: () => Promise<T>) => {
-    setState((before) => ({ busy: true, ...(before.result ? { result: before.result } : {}) }));
+    // The earlier result stays until there is a new one.
+    const keep = (before: { result?: T }) => (before.result ? { result: before.result } : {});
+    setState((before) => ({ busy: true, ...keep(before) }));
     try {
       const result = await request();
       if (open.current) setState({ busy: false, result });
     } catch (error) {
-      if (open.current) setState({ busy: false, error: messageOf(error) });
+      if (open.current) {
+        setState((before) => ({ busy: false, error: messageOf(error), ...keep(before) }));
+      }
     }
   };
   return { ...state, run };
@@ -186,7 +208,13 @@ export function Advice({ advice }: { advice: CvAdvice }) {
   return (
     <div className="space-y-5">
       {advice.summary && <PlainText text={advice.summary} className="text-sm" />}
-      {advice.edits.length === 0 && <p>{m.cv.improveNone}</p>}
+      {advice.edits.length === 0 && (
+        <p>
+          {advice.gaps.length === 0 && advice.left_out === 0
+            ? m.cv.improveNone
+            : m.cv.improveNoEdits}
+        </p>
+      )}
       <ol className="space-y-5">
         {advice.edits.map((edit, index) => (
           <li key={edit.original} className="rounded-card border bg-card">
@@ -262,15 +290,18 @@ function Writer({
   placeholder,
   button,
   optional = false,
+  input,
+  onInput,
   write,
 }: {
   label: string;
   placeholder: string;
   button: string;
   optional?: boolean;
+  input: string;
+  onInput: (input: string) => void;
   write: (input: string) => Promise<AiText>;
 }) {
-  const [input, setInput] = useState("");
   const [needed, setNeeded] = useState(false);
   const { busy, error, result, run } = useRequest<AiText>();
   return (
@@ -290,7 +321,7 @@ function Writer({
         value={input}
         placeholder={placeholder}
         error={needed ? m.cv.questionRequired : undefined}
-        onChange={(event) => setInput(event.target.value)}
+        onChange={(event) => onInput(event.target.value)}
       />
       <Button look={result ? "secondary" : "primary"} type="submit" busy={busy}>
         {button}

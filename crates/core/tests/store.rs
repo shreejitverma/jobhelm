@@ -80,6 +80,7 @@ fn change(
             .iter()
             .find(|each| each.id == id)
             .map_or(now, |each| each.updated_at),
+        undoes: None,
     };
     store.update_application(id, &update, now)
 }
@@ -511,6 +512,7 @@ fn a_change_made_from_an_old_version_is_refused_and_loses_nothing() {
     let mut moved = ApplicationUpdate {
         draft: old.draft.clone(),
         updated_at: old.updated_at,
+        undoes: None,
     };
     moved.draft.stage = Stage::Interview;
     let refused = store.update_application(old.id, &moved, days_ago(1));
@@ -530,6 +532,7 @@ fn a_change_made_from_an_old_version_is_refused_and_loses_nothing() {
     let stale = ApplicationUpdate {
         draft: old.draft,
         updated_at: newer.updated_at,
+        undoes: None,
     };
     let refused = store.update_application(old.id, &stale, days_ago(0));
     assert!(matches!(refused, Err(StoreError::Conflict(_))));
@@ -726,6 +729,69 @@ fn the_funnel_counts_the_furthest_stage_ever_reached() {
     assert_eq!(overview.rates.response, Some(0.75));
     assert_eq!(overview.rates.interview, Some(0.5));
     assert_eq!(overview.rates.offer, Some(0.25));
+}
+
+#[test]
+fn an_undone_move_never_happened_and_a_move_back_did() {
+    let mut store = Store::in_memory().unwrap();
+    let saved = draft("Acme", "Nurse", Stage::Saved);
+    let id = store.add_application(&saved, days_ago(4)).unwrap().id;
+    let before = store.overview(today()).unwrap();
+
+    let mut offer = saved.clone();
+    offer.stage = Stage::Offer;
+    let moved = change(&mut store, id, &offer, days_ago(3)).unwrap();
+    assert_eq!(store.overview(today()).unwrap().rates.offer, Some(1.0));
+    // Notes that were added since do not stand in the way.
+    offer.notes = "Ask about shifts".into();
+    let noted = change(&mut store, id, &offer, days_ago(2)).unwrap();
+    let mut undo = ApplicationUpdate {
+        draft: offer.clone(),
+        updated_at: noted.updated_at,
+        undoes: Some(moved.updated_at),
+    };
+    undo.draft.stage = Stage::Saved;
+    store.update_application(id, &undo, days_ago(1)).unwrap();
+
+    assert_eq!(store.history(id).unwrap().len(), 1);
+    let after = store.overview(today()).unwrap();
+    assert_eq!(after.funnel, before.funnel);
+    assert_eq!(after.rates, before.rates);
+    assert_eq!(after.weeks, before.weeks);
+
+    change(&mut store, id, &offer, days_ago(1)).unwrap();
+    change(&mut store, id, &undo.draft, days_ago(0)).unwrap();
+    assert_eq!(store.history(id).unwrap().len(), 3);
+    assert_eq!(store.overview(today()).unwrap().rates.offer, Some(1.0));
+}
+
+#[test]
+fn only_the_newest_move_can_be_undone() {
+    let mut store = Store::in_memory().unwrap();
+    let applied = draft("Acme", "Nurse", Stage::Applied);
+    let id = store.add_application(&applied, days_ago(5)).unwrap().id;
+    let mut offer = applied.clone();
+    offer.stage = Stage::Offer;
+    let first = change(&mut store, id, &offer, days_ago(4)).unwrap();
+    change(&mut store, id, &applied, days_ago(3)).unwrap();
+    let again = change(&mut store, id, &offer, days_ago(2)).unwrap();
+    let history = store.history(id).unwrap();
+
+    // The stages fit, but the move it means is not the newest.
+    let mut undo = ApplicationUpdate {
+        draft: applied,
+        updated_at: again.updated_at,
+        undoes: Some(first.updated_at),
+    };
+    let refused = store.update_application(id, &undo, days_ago(1));
+    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    // It is the newest, but the page was older than the application.
+    undo.undoes = Some(again.updated_at);
+    undo.updated_at = first.updated_at;
+    let refused = store.update_application(id, &undo, days_ago(1));
+    assert!(matches!(refused, Err(StoreError::Conflict(_))));
+    assert_eq!(store.applications().unwrap(), [again]);
+    assert_eq!(store.history(id).unwrap(), history);
 }
 
 #[test]

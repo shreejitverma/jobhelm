@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { m } from "../messages.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, holdBack, open, useServer } from "../test/render.tsx";
 import { queryOf, readFilters } from "./jobs.tsx";
 
 const titles = async () =>
@@ -67,19 +67,12 @@ describe("the Jobs page", () => {
   });
 
   it("says what to do when nothing matches", async () => {
-    useServer();
+    const server = useServer();
+    for (const board of server.state.boards) board.error = null;
     const { user } = open("#/jobs?text=astronaut");
     expect(await screen.findByText(m.jobs.noneTitle)).toBeVisible();
     await user.click(screen.getByRole("button", { name: m.jobs.clear }));
     expect((await titles()).length).toBeGreaterThan(20);
-  });
-
-  it("does not say there is nothing when a board could not be read", async () => {
-    const server = useServer();
-    const [board] = server.state.boards;
-    if (board) board.error = "It did not answer.";
-    open("#/jobs?text=astronaut");
-    expect(await screen.findByText(m.jobs.noneUnread)).toBeVisible();
   });
 
   it("saves a job to the pipeline, and can undo it", async () => {
@@ -118,6 +111,76 @@ describe("the Jobs page", () => {
       job_id: 5,
       notes: "Ask Imani about the team",
     });
+  });
+
+  it("does not wait for the job board after a change is saved", async () => {
+    const server = useServer();
+    const { user } = open("#/jobs?job=5");
+    const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+    await waitFor(() => expect(within(detail).queryByText(m.jobs.loadingDescription)).toBeNull());
+    const release = holdBack((path, method) => method === "GET" && path === "/api/jobs/5");
+
+    const save = within(detail).getByRole("button", { name: m.jobs.save });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    expect(await screen.findByText(m.jobs.savedToast("Software engineer"))).toBeVisible();
+    await user.click(await within(detail).findByRole("button", { name: m.jobs.viewApplication }));
+    expect(changes(server)).toHaveLength(1);
+
+    await user.type(await screen.findByLabelText(/^Notes/), "Ask about the team");
+    await user.click(screen.getByRole("button", { name: m.application.save }));
+    expect(await screen.findByText(m.application.saved)).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.state.applications.at(-1)?.notes).toBe("Ask about the team");
+    release();
+  });
+
+  it("goes to the last page that has jobs when a page becomes empty", async () => {
+    const server = useServer();
+    server.state.jobs = server.state.jobs.filter((job) => !job.closed_at && !job.hidden);
+    server.state.jobs.length = 25;
+    open("#/jobs?page=2");
+    await waitFor(() => expect(window.location.hash).toBe("#/jobs"));
+    expect(await titles()).toHaveLength(25);
+    expect(screen.queryByText(m.jobs.noneTitle)).toBeNull();
+  });
+
+  it.each([
+    ["was never read", null, /The site did not answer\. Not read yet\./],
+    ["fails since an earlier read", 3, /The site did not answer\. Last read 3 days ago\./],
+  ])("shows why there are no jobs when a board %s", async (_, days, reason) => {
+    const server = useServer();
+    server.state.jobs = [];
+    server.state.applications = [];
+    const last_read = days === null ? null : new Date(Date.now() - days * 86_400_000).toISOString();
+    server.state.boards = server.state.boards.slice(0, 1).map((board) => ({
+      ...board,
+      last_read,
+      error: "The site did not answer.",
+    }));
+    const { unmount } = open("#/jobs");
+    expect(await screen.findByText(m.boards.failingTitle)).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(screen.queryByText(m.jobs.noneTitle)).toBeNull();
+    unmount();
+    open("#/today");
+    expect(await screen.findByText(m.boards.failingTitle)).toBeVisible();
+    expect(screen.queryByText(m.today.noNewJobs)).toBeNull();
+  });
+
+  it("says when the job itself could not be read, and can try again", async () => {
+    const server = useServer();
+    const job = server.state.jobs.find((each) => each.id === 5);
+    if (!job) throw new Error("no job");
+    job.service = "SmartRecruiters";
+    server.failNext("/jobs/5", 500, { error: "Could not read the jobs." });
+    const { user } = open("#/jobs?job=5");
+    const detail = within(await screen.findByRole("article", { name: m.jobs.detailLabel }));
+    expect(await detail.findByText("Could not read the jobs.")).toBeVisible();
+    expect(detail.queryByText(m.jobs.noDescription)).toBeNull();
+    await user.click(detail.getByRole("button", { name: m.common.retry }));
+    await waitFor(() => expect(detail.queryByText("Could not read the jobs.")).toBeNull());
+    expect(job.description).not.toBe("");
   });
 
   it("hides a job, and can undo it", async () => {

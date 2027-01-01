@@ -376,6 +376,94 @@ fn traps() {
     ]);
 }
 
+/// Ordinary mail that once proposed a wrong stage. When it is not clear, none is.
+#[test]
+fn sentences_that_only_sound_like_news() {
+    check(&[
+        (
+            Other,
+            "Form",
+            "Once you have filled in the form, please send it back.",
+        ),
+        (
+            Other,
+            "Update",
+            "Applications have now closed and we are reviewing them.",
+        ),
+        (
+            Other,
+            "Update",
+            "Applications for this role have now closed.",
+        ),
+        (
+            Other,
+            "Update",
+            "The application window for this role has now closed.",
+        ),
+        (
+            Other,
+            "References",
+            "We cannot proceed with your application until we receive your references.",
+        ),
+        (
+            Other,
+            "References",
+            "We are unable to take your application further without a copy of your licence.",
+        ),
+        (
+            Other,
+            "Times",
+            "We are happy to offer you the following times.",
+        ),
+        (
+            Assessment,
+            "Analyst",
+            "You have been selected for the technical test for the Analyst role.",
+        ),
+        (
+            Other,
+            "Update",
+            "We will contact shortlisted candidates to arrange an interview.",
+        ),
+        (
+            Received,
+            "Thank you for applying",
+            "We will let you know whether we would like to invite you to an interview.",
+        ),
+        // They no longer hide what the rest of the message says.
+        (
+            Interview,
+            "Interview",
+            "We are happy to offer you the following times for an interview for the Analyst role: Monday or Tuesday.",
+        ),
+        (
+            Interview,
+            "Nurse",
+            "Applications have now closed. We would like to invite you to an interview on Tuesday.",
+        ),
+        (
+            Assessment,
+            "Nurse",
+            "We cannot proceed with your application until you complete the online assessment. Please complete the online assessment by Friday.",
+        ),
+        (
+            Interview,
+            "Nurse",
+            "Please let us know whether you are available for an interview on Tuesday.",
+        ),
+        (
+            Rejection,
+            "Nurse",
+            "Applications have now closed. Unfortunately, we will not be moving forward with your application.",
+        ),
+        (
+            Rejection,
+            "Nurse",
+            "We have now appointed someone to this role.",
+        ),
+    ]);
+}
+
 /// Written after the patterns, to measure them: 28 of these 40 were right at first.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one table")]
@@ -780,6 +868,79 @@ fn a_third_set() {
             Other,
             "Your application is incomplete",
             "Please finish your application before 20 January.",
+        ),
+    ]);
+}
+
+#[test]
+fn a_closed_vacancy_and_an_offered_date_are_not_news_by_themselves() {
+    check(&[
+        (
+            Received,
+            "Update",
+            "Thank you for applying. The vacancy has now closed and we are reviewing applications.",
+        ),
+        (
+            Other,
+            "Update",
+            "This role has now closed and we will be in touch with shortlisted candidates next week.",
+        ),
+        (
+            Other,
+            "Update",
+            "The role has closed for applications. We will contact you by Friday.",
+        ),
+        (
+            Other,
+            "Update",
+            "We have now closed the vacancy and will begin shortlisting this week.",
+        ),
+        (
+            Other,
+            "Update",
+            "The vacancy has now closed. We are reviewing every application.",
+        ),
+        (
+            Other,
+            "Update",
+            "This job is no longer open to new applicants.",
+        ),
+        (
+            Other,
+            "Update",
+            "We are pleased to offer you two dates for the next part of the process for the Analyst role.",
+        ),
+        (
+            Other,
+            "Update",
+            "We are pleased to offer you the opportunity to attend an open day about the nurse role.",
+        ),
+        (
+            Other,
+            "Update",
+            "We would like to offer you a place at our open day.",
+        ),
+        (Rejection, "Update", "Sorry, this vacancy has closed."),
+        (
+            Rejection,
+            "Update",
+            "We have closed this vacancy. Thank you for your interest in Maplewood.",
+        ),
+        (
+            Rejection,
+            "Update",
+            "Sorry, the position is no longer available.",
+        ),
+        (
+            Offer,
+            "Update",
+            "We are delighted to offer you the post of Chef, with a choice of start dates.",
+        ),
+        (Rejection, "Vacancy closed: Staff Nurse", ""),
+        (
+            Other,
+            "Vacancy closed: Staff Nurse",
+            "We will be in touch with everyone by Friday.",
         ),
     ]);
 }

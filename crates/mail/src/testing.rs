@@ -16,7 +16,7 @@ use crate::sync::{Tls, connect_error};
 use crate::sync::{sync_over, test_login_over};
 use crate::{Account, MailError};
 #[cfg(feature = "testing")]
-use crate::{Checkpoint, FolderRead, SyncOptions};
+use crate::{Checkpoint, FolderRead};
 
 #[cfg(all(feature = "testing", not(debug_assertions)))]
 compile_error!("the `testing` feature accepts any certificate, so a release build cannot have it");
@@ -28,11 +28,11 @@ pub async fn sync(
     account: &Account,
     password: &str,
     checkpoints: &HashMap<String, Checkpoint>,
-    options: &SyncOptions,
+    companies: &[String],
 ) -> Result<Vec<FolderRead>, MailError> {
     let tls = trusting_anything(account)?;
     let now = Timestamp::now();
-    sync_over(&tls, account, password, checkpoints, options, now).await
+    sync_over(&tls, account, password, checkpoints, companies, now).await
 }
 
 /// [`test_login`](crate::test_login) for a test server.

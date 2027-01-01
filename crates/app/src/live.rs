@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use jobhelm_ai::{AiError, ApiKey, Assistant, CvAdvice, Provider, SuggestedModel};
-use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError, SyncOptions};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError};
 use jobhelm_sources::{Board, BoardRead, Client, SourceError};
 
 use crate::{
@@ -122,9 +122,9 @@ impl Services for Live {
         account: &Account,
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
-        options: &SyncOptions,
+        companies: &[String],
     ) -> Result<Vec<FolderRead>, MailError> {
-        jobhelm_mail::sync(account, password.expose(), checkpoints, options).await
+        jobhelm_mail::sync(account, password.expose(), checkpoints, companies).await
     }
 
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {

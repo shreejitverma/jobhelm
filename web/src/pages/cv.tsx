@@ -123,7 +123,11 @@ function JobPicker({
   );
   const [choice, setChoice] = useState(asked.id ? String(asked.id) : "");
   const [pasted, setPasted] = useState("");
+  const [compared, setCompared] = useState("");
   const askedIsTracked = tracked.some((each) => each.job_id === asked.id);
+  // What is shown beside this must be about the text that stands here, so other text chooses nothing.
+  const choosePasted = (text: string) =>
+    onChoose(compared && text.trim() === compared ? { job_description: compared } : {});
 
   return (
     <Card>
@@ -135,7 +139,8 @@ function JobPicker({
         onChange={(event) => {
           const next = event.target.value;
           setChoice(next);
-          if (next !== PASTE) onChoose(next ? { job_id: Number(next) } : {});
+          if (next === PASTE) choosePasted(pasted);
+          else onChoose(next ? { job_id: Number(next) } : {});
         }}
       >
         <option value="">{m.cv.matchNone}</option>
@@ -160,6 +165,7 @@ function JobPicker({
           className="mt-5"
           onSubmit={(event) => {
             event.preventDefault();
+            setCompared(pasted.trim());
             onChoose({ job_description: pasted.trim() });
           }}
         >
@@ -168,7 +174,10 @@ function JobPicker({
             rows={8}
             value={pasted}
             placeholder={m.cv.pastePlaceholder}
-            onChange={(event) => setPasted(event.target.value)}
+            onChange={(event) => {
+              setPasted(event.target.value);
+              choosePasted(event.target.value);
+            }}
           />
           <Button look="primary" type="submit" className="mt-3" disabled={!pasted.trim()}>
             {m.cv.compare}
@@ -527,6 +536,9 @@ function Keywords({ review }: { review: CvReview }) {
       .filter((keyword) => keyword.importance === "required")
       .map((keyword) => keyword.term),
   );
+  if (review.matched.length + review.missing.length === 0) {
+    return <p className="text-sm text-muted-foreground">{m.cv.noKeywords}</p>;
+  }
   return (
     <div className="space-y-5">
       {review.job && <p className="text-sm">{m.cv.coverage(review.job.coverage)}</p>}

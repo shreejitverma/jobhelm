@@ -6,7 +6,7 @@ import { m } from "../messages.ts";
 import { MailFailures, useMailSync } from "../pages/inbox.tsx";
 import { Button, ExternalLink, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
-import { RadioChips, TextField } from "../ui/form.tsx";
+import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
 import { Loaded, Note, RowList } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { useMail } from "./data.ts";
@@ -155,9 +155,10 @@ export function ConnectMail({ onConnected }: { onConnected?: () => void }) {
       });
       setResource("mail", status);
       notify.say(m.mail.connected(address.trim()));
-      setAddress("");
-      setPassword("");
-      clearServer();
+      setAddress(clearIfSent(address));
+      setPassword(clearIfSent(password));
+      setHost(clearIfSent(host));
+      setPort(clearIfSent(port));
       onConnected?.();
     } catch (failure) {
       setProblems({ request: messageOf(failure) });

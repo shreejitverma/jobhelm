@@ -45,7 +45,7 @@ export function JobDate({ job }: { job: Job }) {
 /** What the user has done with a job, if anything. */
 export function JobState({ job }: { job: Job }) {
   const applications = useApplications();
-  const application = applications.data?.find((each) => each.id === job.application_id);
+  const application = applications.data?.find((each) => each.job_id === job.id);
   if (application) return <StageTag stage={application.stage} />;
   if (job.closed_at) return <Tag>{m.jobs.closed}</Tag>;
   if (job.hidden) return <Tag>{m.jobs.hiddenBadge}</Tag>;

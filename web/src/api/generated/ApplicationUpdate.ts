@@ -11,6 +11,11 @@ export type ApplicationUpdate = {
  */
 updated_at: string, 
 /**
+ * For an Undo: the `updated_at` that the undone change gave. A change of
+ * stage made then did not happen, so it leaves the history.
+ */
+undoes?: string | null, 
+/**
  * The posting it came from, if it is in the store.
  */
 job_id: number | null, 

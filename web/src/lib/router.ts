@@ -36,7 +36,7 @@ function snapshot(): Route {
   return currentRoute;
 }
 
-type Params = Record<string, string | number | boolean | null | undefined>;
+export type Params = Record<string, string | number | boolean | null | undefined>;
 
 export function href(page: PageName, params: Params = {}): string {
   const query = new URLSearchParams();

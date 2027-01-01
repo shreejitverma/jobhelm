@@ -27,13 +27,14 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
     }
     if (!watching.current) return undefined;
     watching.current = false;
+    if (status.total === 0) return undefined;
     void invalidate("jobs", "boards", "overview");
     if (status.failures.length > 0) {
       notify.problem(m.refresh.finishedWithFailures(status.failures.length), {
         label: m.refresh.seeWhy,
         run: () => navigate("settings", { section: "boards" }),
       });
-    } else if (status.total > 0 && status.skipped === status.total) {
+    } else if (status.skipped === status.total) {
       notify.say(m.refresh.tooSoon);
     } else {
       notify.say(m.refresh.finished(status.added));
@@ -47,6 +48,13 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
       start: async () => {
         try {
           const started = await api.startRefresh();
+          if (started.total === 0) {
+            notify.say(m.refresh.noBoards, {
+              label: m.jobs.chooseBoards,
+              run: () => navigate("settings", { section: "boards" }),
+            });
+            return;
+          }
           watching.current = true;
           notify.say(m.refresh.started);
           setResource("refresh", started);

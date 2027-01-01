@@ -230,6 +230,11 @@ pub struct ApplicationUpdate {
     /// The `updated_at` of the application the user was looking at.
     #[ts(type = "string")]
     pub updated_at: Timestamp,
+    /// For an Undo: the `updated_at` that the undone change gave. A change of
+    /// stage made then did not happen, so it leaves the history.
+    #[serde(default)]
+    #[ts(optional, type = "string | null")]
+    pub undoes: Option<Timestamp>,
 }
 
 /// One change of stage. The first has no `from`.

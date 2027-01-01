@@ -1,6 +1,6 @@
 //! Which messages are about a job application, judged from headers alone.
 
-use jobhelm_core::{CompanyName, names_any};
+use jobhelm_core::{CompanyName, is_from_any, names_any};
 
 use crate::message::Head;
 use crate::pattern::Pattern;
@@ -60,8 +60,16 @@ const HIRING_SERVICES: &[&str] = &[
     "handshake-mail.com",
 ];
 
-/// Services whose notifications borrow the same words.
-const BULK_SENDERS: &[&str] = &["github.com", "substack.com", "medium.com", "beehiiv.com"];
+/// Services whose notifications borrow the same words and name employers, each
+/// with its own name. Someone who applied to the service itself still gets its
+/// mail.
+const BULK_SENDERS: &[(&str, &str)] = &[
+    ("linkedin.com", "LinkedIn"),
+    ("github.com", "GitHub"),
+    ("substack.com", "Substack"),
+    ("medium.com", "Medium"),
+    ("beehiiv.com", "beehiiv"),
+];
 
 /// LinkedIn sends everything from one domain; only these senders are about you.
 const LINKEDIN_REPLIES: &[&str] = &[
@@ -90,32 +98,54 @@ static EVENT: Pattern = Pattern::new(
     r"webinar | \bmore\b.{0,40}\bjobs\b | career\ fair | upcoming\ events | \binterview\ workshops?\s*$",
 );
 
-/// The names of tracked companies, ready to look for.
-pub(crate) struct Companies(Vec<CompanyName>);
+/// Tracked companies, ready to look for.
+pub(crate) struct Companies {
+    all: Vec<CompanyName>,
+    /// The names that are evidence in a text.
+    telling: Vec<CompanyName>,
+}
 
 impl Companies {
     pub(crate) fn new(names: &[String]) -> Self {
         // Two-letter names match too much ordinary text to be evidence on their
         // own. "EY Ltd" still counts when all of it is there.
-        let names = names.iter().filter_map(|name| {
+        let telling = names.iter().filter_map(|name| {
             [CompanyName::new(name), CompanyName::with_ending(name)]
                 .into_iter()
                 .find(|name| !name.is_too_short())
         });
-        Self(names.collect())
+        Self {
+            all: names.iter().map(|name| CompanyName::new(name)).collect(),
+            telling: telling.collect(),
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.all.is_empty()
     }
 
-    /// True when the sender's name or the subject holds one of the names.
-    pub(crate) fn named_in_head(&self, head: &Head) -> bool {
-        self.named_in(&head.from_name, &head.subject)
+    /// True when a message names one of them, or comes from its own domain.
+    pub(crate) fn are_behind(&self, head: &Head) -> bool {
+        self.know(&head.from_address, &head.from_name, &head.subject)
     }
 
-    fn named_in(&self, from_name: &str, subject: &str) -> bool {
-        names_any(from_name, &self.0) || names_any(subject, &self.0)
+    /// Only the company of this name, if it is one of them.
+    fn only(&self, name: &str) -> Self {
+        let name = CompanyName::new(name);
+        let same = |companies: &[CompanyName]| -> Vec<CompanyName> {
+            let same = companies.iter().filter(|company| **company == name);
+            same.cloned().collect()
+        };
+        Self {
+            all: same(&self.all),
+            telling: same(&self.telling),
+        }
+    }
+
+    fn know(&self, from_address: &str, from_name: &str, subject: &str) -> bool {
+        names_any(from_name, &self.telling)
+            || names_any(subject, &self.telling)
+            || is_from_any(from_address, &self.all)
     }
 }
 
@@ -131,8 +161,9 @@ pub(crate) fn under(domain: &str, list: &[&str]) -> bool {
 /// Judges from the sender and subject whether a message is about a job
 /// application. `companies` are the names of employers the user applied to.
 ///
-/// Names are compared as they are when a reply is matched to an application.
-/// Names of one or two letters are ignored, because they match ordinary words.
+/// Employers are recognised by name and by their own domain, as they are when a
+/// reply is matched to an application. Names of one or two letters are ignored
+/// in text, because they match ordinary words.
 #[must_use]
 pub fn is_job_mail(
     from_address: &str,
@@ -155,10 +186,17 @@ pub(crate) fn is_job(
     if LINKEDIN_REPLIES.contains(&sender.as_str()) {
         return true;
     }
-    if under(domain, &["linkedin.com"]) || under(domain, BULK_SENDERS) {
+    let bulk_sender = BULK_SENDERS
+        .iter()
+        .find(|(host, _)| under(domain, &[*host]));
+    let is_tracked = match bulk_sender {
+        Some((_, service)) => companies.only(service).know(&sender, from_name, &subject),
+        None => companies.know(&sender, from_name, &subject),
+    };
+    if bulk_sender.is_some() && !is_tracked {
         return false;
     }
-    let from_employer = under(domain, HIRING_SERVICES) || companies.named_in(from_name, &subject);
+    let from_employer = is_tracked || under(domain, HIRING_SERVICES);
     let about_application = SUBJECT.is_match(&subject);
     if BULK.is_match(&subject) {
         return from_employer && about_application;
@@ -222,6 +260,74 @@ mod tests {
         ] {
             assert!(!job(address, subject), "{subject}");
         }
+    }
+
+    #[test]
+    fn mail_from_a_tracked_employers_own_domain_is_job_mail() {
+        let companies = [
+            "Initech Ltd",
+            "Blue Harbor",
+            "GitHub",
+            "LinkedIn",
+            "Gmail",
+            "Lever",
+        ]
+        .map(str::to_owned);
+        let job =
+            |address: &str, name: &str| is_job_mail(address, name, "Tuesday at 10?", &companies);
+        for (address, name) in [
+            ("jane@initech.example", "Jane Doe"),
+            ("jane@mail.initech.co.uk", "Jane Doe"),
+            ("jane@blue-harbor.example", "Jane Doe"),
+            ("jane@github.com", "Jane Doe"),
+            ("jane@linkedin.com", "Jane Doe, LinkedIn"),
+        ] {
+            assert!(job(address, name), "{address}");
+        }
+        for address in [
+            "jane@notinitech.example",
+            "jane@initech.evil.example",
+            "jane@medium.com",
+            // These domains belong to everyone.
+            "jane@gmail.com",
+            "jane@linkedin.com",
+        ] {
+            assert!(!job(address, "Jane Doe"), "{address}");
+        }
+        let untracked = is_job_mail("jane@initech.example", "Jane Doe", "Tuesday at 10?", &[]);
+        assert!(!untracked);
+    }
+
+    #[test]
+    fn notifications_that_name_a_tracked_employer_are_not_job_mail() {
+        let companies = ["Acme".to_owned(), "GitHub, Inc.".to_owned()];
+        let job = |address: &str, name: &str, subject: &str| {
+            is_job_mail(address, name, subject, &companies)
+        };
+        for (address, name, subject) in [
+            (
+                "jobalerts@linkedin.com",
+                "LinkedIn Job Alerts",
+                "Acme is hiring a Staff Nurse",
+            ),
+            (
+                "notifications@linkedin.com",
+                "LinkedIn",
+                "Sam Lee started a new position at Acme",
+            ),
+            ("news@substack.com", "The Acme Letter", "Acme in 2027"),
+            ("noreply@medium.com", "Medium Daily", "Inside Acme"),
+            ("acme@mail.beehiiv.com", "Acme Weekly", "Interview: Acme"),
+        ] {
+            assert!(!job(address, name, subject), "{address} {subject}");
+        }
+        assert!(job("jane@github.com", "Jane Doe", "Tuesday at 10?"));
+        assert!(job("hr@acme.example", "Acme", "Your documents"));
+
+        let only_acme = ["Acme".to_owned()];
+        let subject = "[acme/website] Interview page (PR #12)";
+        let pull_request = is_job_mail("noreply@github.com", "Sam Lee", subject, &only_acme);
+        assert!(!pull_request);
     }
 
     #[test]

@@ -55,11 +55,10 @@ export function PipelinePage() {
             );
           }
           const word = filter.trim().toLocaleLowerCase();
-          const shown = all.filter(
-            (each) =>
-              (showClosed || !isClosed(each.stage)) &&
-              `${each.company} ${each.role}`.toLocaleLowerCase().includes(word),
+          const matching = all.filter((each) =>
+            `${each.company} ${each.role}`.toLocaleLowerCase().includes(word),
           );
+          const shown = matching.filter((each) => showClosed || !isClosed(each.stage));
           return (
             <>
               <div className="mb-5 flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -87,7 +86,15 @@ export function PipelinePage() {
                   onChange={(finished) => go({ finished })}
                 />
               </div>
-              {shown.length === 0 && word ? (
+              {shown.length === 0 && word && matching.length > 0 ? (
+                <EmptyState
+                  icon="search"
+                  title={m.pipeline.onlyClosedTitle(matching.length)}
+                  body={m.pipeline.onlyClosedBody}
+                >
+                  <Button onClick={() => go({ finished: true })}>{m.pipeline.showClosed}</Button>
+                </EmptyState>
+              ) : shown.length === 0 && word ? (
                 <EmptyState
                   icon="search"
                   title={m.pipeline.noMatchTitle}

@@ -99,7 +99,6 @@ const pages: Record<PageName, string> = {
 
 export const m = {
   app: {
-    name: "JobHelm",
     title: (page: string) => `${page} - JobHelm`,
     home: "JobHelm, go to Today",
     skip: "Skip to content",
@@ -120,23 +119,19 @@ export const m = {
     cancel: "Cancel",
     close: "Close",
     save: "Save",
-    saving: "Saving...",
     saved: "Saved.",
+    remove: "Remove",
     undo: "Undo",
     undone: "Undone.",
     retry: "Try again",
     loading: "Loading...",
-    remove: "Remove",
-    removing: "Removing...",
     copy: "Copy",
     copied: "Copied.",
     copyFailed: "Could not copy. Select the text and copy it yourself.",
     dismissMessage: "Close message",
     open: "Open",
-    any: "Any",
     optional: "optional",
     opensNewTab: "opens in a new tab",
-    working: "Working...",
     at: (role: string, company: string) => `${role} at ${company}`,
   },
 
@@ -174,6 +169,7 @@ export const m = {
       added > 0
         ? `Found ${count(added, "new job", "new jobs")}.`
         : "Finished. There are no new jobs yet.",
+    noBoards: "There are no job boards to check yet. Choose some employers first.",
     tooSoon:
       "Your boards were checked a short while ago. They ask for a pause, so try again in an hour or so.",
     finishedWithFailures: (n: number) =>
@@ -190,7 +186,6 @@ export const m = {
     mailUnreadHint: "Employers may have written. Open Inbox to check.",
     emailsTitle: "Emails waiting for you",
     emailsHint: "Nothing changes until you approve.",
-    review: "Review",
     reviewAll: "Review all emails",
     moreEmails: (n: number) => `and ${count(n, "more email", "more emails")}`,
     dueTitle: "Due now",
@@ -217,10 +212,6 @@ export const m = {
     seeAllJobs: "See all new jobs",
     noNewJobs: "No new matches this week",
     noNewJobsBody: "Try fewer filters, or watch more job boards.",
-    notAllRead: "No new matches in what JobHelm has read",
-    notAllReadBody:
-      "Some of your job boards are not read yet, or could not be read, so there may be more. Settings shows how each one is doing.",
-    seeBoards: "See your job boards",
     changeLookingFor: "Change what you are looking for",
     addBoards: "Add job boards",
     noBoardsTitle: "No job boards yet",
@@ -282,7 +273,6 @@ export const m = {
     unhide: "Show again",
     openPosting: "Open posting",
     checkCv: "Check my CV against this job",
-    inPipeline: (stage: string) => `In your pipeline: ${stage}`,
     viewApplication: "View application",
     closed: "Closed",
     closedHint: "This job is no longer on the employer's board.",
@@ -298,8 +288,6 @@ export const m = {
     descriptionTitle: "About the job",
     noneTitle: "No jobs match",
     noneBody: "Try a shorter search, or clear the filters.",
-    noneUnread:
-      "Try a shorter search, or clear the filters. Some of your job boards are not read yet, or could not be read, so there may be more.",
     emptyTitle: "No jobs yet",
     emptyBody: "Choose the employers you want to watch. JobHelm reads their job pages for you.",
     chooseBoards: "Choose job boards",
@@ -322,13 +310,14 @@ export const m = {
     move: "Move",
     moveLabel: (role: string, company: string) => `Move ${role} at ${company}`,
     moveMenu: "Move to",
-    currentStage: "now here",
     moved: (company: string, stage: string) => `${company} moved to ${stage}.`,
-    next: "Next",
     emptyTitle: "No applications yet",
     emptyBody: "Save a job you like, or add one you have already applied for.",
     findJobs: "Find jobs",
     noMatchTitle: "No applications match",
+    onlyClosedTitle: (n: number) =>
+      `${count(n, "finished application matches", "finished applications match")}`,
+    onlyClosedBody: "None of your open applications match.",
     noMatchBody: "Try a shorter word.",
     clearSearch: "Clear",
     columns: {
@@ -386,7 +375,6 @@ export const m = {
     removed: (name: string) => `Removed ${name}.`,
     removeTitle: (name: string) => `Remove ${name}?`,
     removeBody: "This removes the person and the note that you asked them. Applications stay.",
-    discardBody: "Your changes to this person are not saved yet.",
   },
 
   addJob: {
@@ -409,7 +397,6 @@ export const m = {
     addedFollow: (message: string, company: string) =>
       `${message} Do you want to see new jobs at ${company} too?`,
     follow: "Follow",
-    discardBody: "This job is not saved yet.",
   },
 
   importing: {
@@ -505,7 +492,6 @@ export const m = {
     urlHint: "Paste the address of the job page.",
     stage: "Stage",
     appliedOn: "Date applied",
-    nextTitle: "Next step",
     nextAction: "What to do next",
     nextActionPlaceholder: "For example: call the school office",
     nextActionOn: "When",
@@ -535,7 +521,7 @@ export const m = {
     deleteConfirm: "Delete",
     deleted: (company: string) => `Deleted the application to ${company}.`,
     discardTitle: "Leave without saving?",
-    discardBody: "Your changes to this application are not saved yet.",
+    discardBody: "What you typed is not saved yet.",
     discard: "Leave without saving",
     keepEditing: "Keep editing",
     companyRequired: "Add the company name.",
@@ -662,8 +648,6 @@ export const m = {
     uploading: "Reading your CV...",
     uploaded: (name: string) => `Read ${name}.`,
     wrongType: "Use a PDF, Word (.docx), Markdown, or text file.",
-    file: "Your CV",
-    words: (n: number) => count(n, "word", "words"),
     showText: "Show the text JobHelm read",
     textHint:
       "This is what software sees. If words are missing or out of order, an employer's system may see the same.",
@@ -696,6 +680,8 @@ export const m = {
     required: "(required)",
     noMatched: "None of the main words yet.",
     noMissing: "Nothing important is missing.",
+    noKeywords:
+      "JobHelm found no skills or requirements it knows in this job text, so there is nothing to compare. Check that the whole description is there.",
     checking: "Checking your CV...",
     aiTitle: "Help from AI",
     aiOptional: "Optional",
@@ -712,6 +698,7 @@ export const m = {
     improveAgain: "Suggest again",
     improveHint: "Get suggested wording for this job. Your CV file is not changed.",
     improveNone: "No changes suggested. Your CV already fits this job well.",
+    improveNoEdits: "No changes to the wording are suggested.",
     before: "Your CV now",
     after: "Suggested",
     checkFacts: "Check these facts",
@@ -807,6 +794,10 @@ export const m = {
     openJobs: (n: number) => count(n, "open job", "open jobs"),
     lastRead: (when: string) => `Read ${when}`,
     neverRead: "Not read yet",
+    failingTitle: "No jobs to show, but some boards could not be read in full",
+    failing: (company: string, error: string, since: string | null) =>
+      `${company}: ${error} ${since ? `Last read ${since}.` : "Not read yet."}`,
+    seeBoards: "See job boards",
     nextRead: (time: string) => `Can be read again at ${time}`,
     failed: "Could not read this board",
     remove: (company: string) => `Stop watching ${company}`,
@@ -815,7 +806,6 @@ export const m = {
       "JobHelm will stop reading this board. Its jobs leave your list. Applications you track stay in your pipeline.",
     removeConfirm: "Stop watching",
     removed: (company: string) => `Stopped watching ${company}.`,
-    addTitle: "Paste a link",
     url: "Link to a careers page",
     urlPlaceholder: "https://",
     urlHint:
@@ -837,12 +827,8 @@ export const m = {
     starter: "Or start with one of these",
     on: (service: string) => `On ${service}`,
     catalogTitle: "Pick from the list",
-    catalogHint: "A starter list across many kinds of work.",
-    catalogSearch: "Search by employer or kind of work",
     catalogField: "Kind of work",
     catalogAll: "All kinds",
-    catalogNone: "No employers match. Try another word, or paste a link.",
-    catalogCount: (n: number) => `${count(n, "employer", "employers")} in the list`,
     watch: "Watch",
     watchLabel: (company: string) => `Watch ${company}`,
     watched: "Watching",
@@ -851,7 +837,7 @@ export const m = {
   },
 
   mail: {
-    hint: "JobHelm looks for replies from employers. It only reads, and you approve every change.",
+    hint: "JobHelm looks for replies from employers. It only reads, and you approve every change. It opens emails from hiring services, LinkedIn's replies about your applications and messages, emails from the web domains of employers in your pipeline, emails from anyone whose name or subject mentions one of those employers, and emails whose subject is about an application. Of all others it sees only the sender, the subject, and the date. Everything stays on this computer.",
     accounts: "Connected email",
     none: "No email connected.",
     lastSync: (when: string) => `Last checked ${when}`,
@@ -1026,7 +1012,6 @@ export const m = {
     cvBody: "JobHelm checks it and tells you what to improve, in plain words.",
     mailTitle: "Connect your email",
     mailBody: "JobHelm spots replies from employers. It only reads, and you approve every change.",
-    done: "You are ready. Checking for jobs now.",
     doneNoBoards: "You are ready.",
   },
 } as const;

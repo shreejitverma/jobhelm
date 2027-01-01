@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { Advice } from "../app/ai-help.tsx";
 import { m } from "../messages.ts";
 import { changes, open, useServer } from "../test/render.tsx";
 
@@ -51,6 +52,16 @@ describe("the CV check", () => {
       cv_id: 1,
       job_description: "We need SQL and Figma",
     });
+  });
+
+  it("says when it found nothing to compare", async () => {
+    useServer();
+    const { user } = open("#/cv");
+    await user.selectOptions(await screen.findByLabelText(m.cv.matchSource), m.cv.matchPaste);
+    await user.type(screen.getByLabelText(m.cv.pasteLabel), "Come and join us");
+    await user.click(screen.getByRole("button", { name: m.cv.compare }));
+    expect(await screen.findByText(m.cv.noKeywords)).toBeVisible();
+    expect(screen.queryByText(m.cv.noMissing)).toBeNull();
   });
 
   it("compares the CV with the job the user came from", async () => {
@@ -137,6 +148,59 @@ describe("AI help", () => {
     // Only the whole word, and not the end of "written".
     const marks = [...document.querySelectorAll("mark")];
     expect(marks.map((each) => each.textContent)).toEqual(["ten"]);
+  });
+
+  it("never writes for a job that is no longer the chosen one", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv?job=2");
+    await user.click(await screen.findByRole("radio", { name: m.cv.aiTabs.letter }));
+    await user.selectOptions(screen.getByLabelText(m.cv.matchSource), m.cv.matchPaste);
+    expect(screen.queryByRole("button", { name: m.cv.letterButton })).toBeNull();
+    expect(screen.getByText(m.cv.aiNeedJob)).toBeVisible();
+
+    const text = screen.getByLabelText(m.cv.pasteLabel);
+    await user.type(text, "We need SQL");
+    await user.click(screen.getByRole("button", { name: m.cv.compare }));
+    await user.click(await screen.findByRole("button", { name: m.cv.letterButton }));
+    expect(await screen.findByText(m.cv.draftHint)).toBeVisible();
+    expect(changes(server).at(-1)?.body).toMatchObject({ job_description: "We need SQL" });
+
+    await user.type(text, "!");
+    expect(screen.queryByRole("button", { name: m.cv.letterButton })).toBeNull();
+    await waitFor(() => expect(screen.queryByText(m.cv.matched)).toBeNull());
+    // The draft is not lost: it belongs to the text as it was.
+    await user.type(text, "{Backspace}");
+    expect(screen.getByText(m.cv.draftHint)).toBeVisible();
+  });
+
+  it("keeps questions and drafts when the tab changes or a second try fails", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv?job=2");
+    await user.click(await screen.findByRole("radio", { name: m.cv.aiTabs.question }));
+    await user.type(screen.getByLabelText(m.cv.question), "Why us?");
+    await user.click(screen.getByRole("button", { name: m.cv.questionButton }));
+    expect(await screen.findByText(m.cv.draftHint)).toBeVisible();
+    await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.improve }));
+    expect(screen.getByText(m.cv.draftHint)).not.toBeVisible();
+    await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.question }));
+    expect(screen.getByLabelText(m.cv.question)).toHaveValue("Why us?");
+    expect(screen.getByText(m.cv.draftHint)).toBeVisible();
+
+    server.failNext("/ai/answer", 502, { error: "The AI provider is busy." });
+    await user.click(screen.getByRole("button", { name: m.cv.questionButton }));
+    expect(await screen.findByText("The AI provider is busy.")).toBeVisible();
+    expect(screen.getByText(m.cv.draftHint)).toBeVisible();
+  });
+
+  it("does not say the CV fits when it lists gaps", () => {
+    const nothing = { summary: "", edits: [], gaps: [], left_out: 0 };
+    const { rerender } = render(<Advice advice={nothing} />);
+    expect(screen.getByText(m.cv.improveNone)).toBeVisible();
+    rerender(<Advice advice={{ ...nothing, gaps: ["Python"] }} />);
+    expect(screen.queryByText(m.cv.improveNone)).toBeNull();
+    expect(screen.getByText(m.cv.improveNoEdits)).toBeVisible();
   });
 
   it("says when the text stays on this computer", async () => {

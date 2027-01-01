@@ -36,7 +36,7 @@ import type {
   SuggestedModel,
 } from "../api/types.ts";
 import { addDays, daysFromToday, isoDate, parseDate, today } from "../lib/format.ts";
-import { emptyDraft, movesForward } from "../lib/stages.ts";
+import { emptyDraft, movesForward, SIGNAL_STAGES } from "../lib/stages.ts";
 import {
   ADVICE,
   ANSWER,
@@ -223,26 +223,41 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     return reply(person);
   };
 
-  const checkVersion = (stored: Application, seen: string | null): void => {
-    if (stored.updated_at === seen) return;
-    throw new Refusal(
+  const changedSince = () =>
+    new Refusal(
       "This application changed after you opened it, so JobHelm left it as it is. Look at it now, then make your change again.",
       409,
     );
+
+  const checkVersion = (stored: Application, seen: string | null): void => {
+    if (stored.updated_at !== seen) throw changedSince();
   };
 
-  const change = (id: number, draft: ApplicationDraft, byEmail: boolean): Application => {
+  const change = (
+    id: number,
+    draft: ApplicationDraft,
+    byEmail: boolean,
+    undoes?: string | null,
+  ): Application => {
     const before = application(id);
     const now = new Date().toISOString();
     const after = { ...before, ...draft, updated_at: now };
-    state.applications = state.applications.map((each) => (each.id === id ? after : each));
     if (before.stage !== after.stage) {
       const changes = state.history.get(id) ?? [];
-      state.history.set(id, [
-        ...changes,
-        { from: before.stage, to: after.stage, at: now, by_email: byEmail },
-      ]);
+      if (undoes) {
+        const newest = changes.at(-1);
+        const isNewest =
+          newest?.at === undoes && newest.from === after.stage && newest.to === before.stage;
+        if (!isNewest) throw changedSince();
+        state.history.set(id, changes.slice(0, -1));
+      } else {
+        state.history.set(id, [
+          ...changes,
+          { from: before.stage, to: after.stage, at: now, by_email: byEmail },
+        ]);
+      }
     }
+    state.applications = state.applications.map((each) => (each.id === id ? after : each));
     return after;
   };
 
@@ -442,7 +457,6 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         );
       }
       case "POST /refresh":
-        if (state.boards.length === 0) throw new Refusal("Add a job board first.");
         refreshStarted = Date.now();
         return reply(refreshStatus(), 202);
       case "GET /refresh": {
@@ -479,12 +493,12 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(added, 201);
       }
       case "PUT /applications/*": {
-        const { updated_at, ...draft } = body as ApplicationUpdate;
+        const { updated_at, undoes, ...draft } = body as ApplicationUpdate;
         const before = application(id);
         const fields = Object.keys(draft) as (keyof ApplicationDraft)[];
         if (fields.every((field) => before[field] === draft[field])) return reply(before);
         checkVersion(before, updated_at);
-        return reply(change(id, draft, false));
+        return reply(change(id, draft, false, undoes));
       }
       case "DELETE /applications/*": {
         checkVersion(application(id), query.get("updated_at"));
@@ -566,8 +580,8 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(
           state.suggestions.map((each) => {
             const about = state.applications.find((one) => one.id === each.application_id);
-            const stage = each.proposed_stage;
-            const fits = stage !== null && (!about || movesForward(about.stage, stage));
+            const stage = SIGNAL_STAGES[each.reply.signal];
+            const fits = stage !== null && about && movesForward(about.stage, stage);
             return {
               ...each,
               application_id: about?.id ?? null,

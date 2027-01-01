@@ -3,10 +3,9 @@ import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, Job, Person, PersonDraft } from "../api/types.ts";
 import { daysFromToday, formatDate, today } from "../lib/format.ts";
-import { useLatest } from "../lib/latest.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
-import { ConfirmDialog, Dialog } from "../ui/dialog.tsx";
+import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
 import { SelectField, TextArea, TextField } from "../ui/form.tsx";
 import { Facts, Loaded, Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
@@ -245,18 +244,15 @@ export function PersonDialog({
 }) {
   const notify = useNotify();
   const formId = useId();
-  const [saved, setSaved] = useState(person);
-  const [first, setFirst] = useState<PersonDraft>(() =>
-    person ? draftOf(person) : { ...EMPTY, ...start },
-  );
+  const [first] = useState<PersonDraft>(() => (person ? draftOf(person) : { ...EMPTY, ...start }));
   const [draft, setDraft] = useState(first);
-  const latest = useLatest(draft);
   const [based, setBased] = useState(person?.updated_at ?? "");
   const [nameError, setNameError] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState<"leave" | "delete" | null>(null);
+  const [asking, setAsking] = useState(false);
   const changed = JSON.stringify(draft) !== JSON.stringify(first);
+  const unsaved = useUnsaved(changed, onClose);
   const set = (change: Partial<PersonDraft>) => setDraft({ ...draft, ...change });
 
   /** Makes the next try start from the newest version. If that fails, the next try says so. */
@@ -276,58 +272,46 @@ export function PersonDialog({
     setBusy(true);
     setFailure(undefined);
     try {
-      const stored = saved
-        ? await api.updatePerson(saved.id, { ...draft, based_on: based })
+      const stored = person
+        ? await api.updatePerson(person.id, { ...draft, based_on: based })
         : await api.addPerson(draft);
       notify.say(m.people.saved(stored.name));
-      if (!saved) await onAdded?.(stored);
-      void peopleChanged();
-      if (latest.current === draft) {
-        onClose();
-        return;
-      }
-      // Something was typed in the meantime. It is a change to what is stored now.
-      setSaved(stored);
-      setFirst(draftOf(stored));
-      setBased(stored.updated_at);
-    } catch (error) {
-      setFailure(messageOf(error));
-      // Changed in another window: saving again is then the user's own choice.
-      if (saved && isConflict(error)) await rebase(saved.id);
-    }
-    setBusy(false);
-  };
-
-  const remove = async () => {
-    if (!saved) return;
-    setBusy(true);
-    try {
-      await api.deletePerson(saved.id, based);
-      notify.say(m.people.removed(saved.name));
+      if (!person) await onAdded?.(stored);
       onClose();
       void peopleChanged();
     } catch (error) {
-      setAsking(null);
+      setFailure(messageOf(error));
+      // Changed in another window: saving again is then the user's own choice.
+      if (person && isConflict(error)) await rebase(person.id);
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!person) return;
+    setBusy(true);
+    try {
+      await api.deletePerson(person.id, based);
+      notify.say(m.people.removed(person.name));
+      onClose();
+      void peopleChanged();
+    } catch (error) {
+      setAsking(false);
       setFailure(messageOf(error));
       setBusy(false);
-      if (isConflict(error)) await rebase(saved.id);
+      if (isConflict(error)) await rebase(person.id);
     }
   };
 
   return (
     <Dialog
       side
-      title={saved ? saved.name : m.people.addTitle}
-      onClose={() => (changed ? setAsking("leave") : onClose())}
+      title={person ? person.name : m.people.addTitle}
+      onClose={unsaved.close}
       footer={
         <>
-          {saved && (
-            <Button
-              look="quiet"
-              icon="trash"
-              className="mr-auto"
-              onClick={() => setAsking("delete")}
-            >
+          {person && (
+            <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking(true)}>
               {m.common.remove}
             </Button>
           )}
@@ -337,78 +321,71 @@ export function PersonDialog({
         </>
       }
     >
-      <form id={formId} noValidate onSubmit={save} className="space-y-5">
-        {failure && (
-          <Note tone="bad" alert>
-            {failure}
-          </Note>
-        )}
-        <p className="text-sm text-muted-foreground">{m.people.private}</p>
-        <TextField
-          label={m.people.name}
-          value={draft.name}
-          error={nameError}
-          autoComplete="off"
-          required
-          onChange={(event) => set({ name: event.target.value })}
-        />
-        <div className="grid gap-5 sm:grid-cols-2">
+      <form id={formId} noValidate onSubmit={save}>
+        <fieldset disabled={busy} className="min-w-0 space-y-5">
+          {failure && (
+            <Note tone="bad" alert>
+              {failure}
+            </Note>
+          )}
+          <p className="text-sm text-muted-foreground">{m.people.private}</p>
           <TextField
-            label={m.people.company}
-            optional
-            value={draft.company}
+            label={m.people.name}
+            value={draft.name}
+            error={nameError}
             autoComplete="off"
-            onChange={(event) => set({ company: event.target.value })}
+            required
+            onChange={(event) => set({ name: event.target.value })}
+          />
+          <div className="grid gap-5 sm:grid-cols-2">
+            <TextField
+              label={m.people.company}
+              optional
+              value={draft.company}
+              autoComplete="off"
+              onChange={(event) => set({ company: event.target.value })}
+            />
+            <TextField
+              label={m.people.role}
+              optional
+              value={draft.role}
+              autoComplete="off"
+              onChange={(event) => set({ role: event.target.value })}
+            />
+          </div>
+          <TextField
+            label={m.people.knownFrom}
+            optional
+            value={draft.known_from}
+            placeholder={m.people.knownFromPlaceholder}
+            autoComplete="off"
+            onChange={(event) => set({ known_from: event.target.value })}
           />
           <TextField
-            label={m.people.role}
+            label={m.people.contact}
             optional
-            value={draft.role}
+            value={draft.contact}
+            placeholder={m.people.contactPlaceholder}
             autoComplete="off"
-            onChange={(event) => set({ role: event.target.value })}
+            onChange={(event) => set({ contact: event.target.value })}
           />
-        </div>
-        <TextField
-          label={m.people.knownFrom}
-          optional
-          value={draft.known_from}
-          placeholder={m.people.knownFromPlaceholder}
-          autoComplete="off"
-          onChange={(event) => set({ known_from: event.target.value })}
-        />
-        <TextField
-          label={m.people.contact}
-          optional
-          value={draft.contact}
-          placeholder={m.people.contactPlaceholder}
-          autoComplete="off"
-          onChange={(event) => set({ contact: event.target.value })}
-        />
-        <TextArea
-          label={m.people.notes}
-          optional
-          value={draft.notes}
-          onChange={(event) => set({ notes: event.target.value })}
-        />
+          <TextArea
+            label={m.people.notes}
+            optional
+            value={draft.notes}
+            onChange={(event) => set({ notes: event.target.value })}
+          />
+        </fieldset>
       </form>
-      {asking === "leave" && (
+      {unsaved.question}
+      {asking && person && (
         <ConfirmDialog
-          title={m.application.discardTitle}
-          body={m.people.discardBody}
-          confirm={m.application.discard}
-          cancel={m.application.keepEditing}
-          onConfirm={onClose}
-          onCancel={() => setAsking(null)}
-        />
-      )}
-      {asking === "delete" && saved && (
-        <ConfirmDialog
-          title={m.people.removeTitle(saved.name)}
+          title={m.people.removeTitle(person.name)}
           body={m.people.removeBody}
           confirm={m.common.remove}
           busy={busy}
           onConfirm={() => void remove()}
-          onCancel={() => setAsking(null)}
+          onCancel={() => setAsking(false)}
         />
       )}
     </Dialog>

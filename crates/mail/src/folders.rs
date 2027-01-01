@@ -10,8 +10,7 @@ use crate::pattern::Pattern;
 enum Use {
     /// Every message of the account, as Gmail keeps them.
     All,
-    Junk,
-    /// Outgoing, deleted, or not mail at all.
+    /// Outgoing, deleted, spam, or not mail at all.
     Skipped,
     Normal,
 }
@@ -26,13 +25,18 @@ pub(crate) struct Folder {
     purpose: Use,
 }
 
-static JUNK: Pattern = Pattern::new(r"^(junk | junk\ e?-?mail | spam | bulk\ mail)$");
 static SKIPPED: Pattern = Pattern::new(
     r"^(sent | sent\ items | sent\ messages | sent\ mail | drafts | outbox | notes | journal | tasks | deleted\ items
-    | deleted\ messages | trash | bin | conversation\ history | sync\ issues)$",
+    | deleted\ messages | trash | bin | conversation\ history | sync\ issues
+    | junk | junk\ e?-?mail | spam | bulk\ mail)$",
 );
 
 impl Folder {
+    /// True when sent mail is among its messages too.
+    pub(crate) fn holds_sent_mail(&self) -> bool {
+        self.purpose == Use::All
+    }
+
     /// A folder from a `LIST` answer, or `None` when it cannot be opened.
     pub(crate) fn new(
         raw: &str,
@@ -52,19 +56,17 @@ impl Folder {
             _ => vec![&name],
         };
         // A folder inside Trash is trash too.
-        let named = |pattern: &Pattern| parts.iter().any(|part| pattern.is_match(part.trim()));
         let purpose = if has(&NameAttribute::All) {
             Use::All
-        } else if has(&NameAttribute::Junk) || named(&JUNK) {
-            Use::Junk
         } else if [
             NameAttribute::Sent,
             NameAttribute::Drafts,
             NameAttribute::Trash,
+            NameAttribute::Junk,
         ]
         .iter()
         .any(has)
-            || named(&SKIPPED)
+            || parts.iter().any(|part| SKIPPED.is_match(part.trim()))
         {
             Use::Skipped
         } else {
@@ -79,8 +81,8 @@ impl Folder {
 }
 
 /// The folders to read: only "All Mail" where there is one, otherwise every
-/// folder that can hold received mail. Spam is added when asked for.
-pub(crate) fn select(folders: Vec<Folder>, include_spam: bool) -> Vec<Folder> {
+/// folder that can hold received mail. Spam is left out.
+pub(crate) fn select(folders: Vec<Folder>) -> Vec<Folder> {
     let wanted = if folders.iter().any(|folder| folder.purpose == Use::All) {
         Use::All
     } else {
@@ -88,7 +90,7 @@ pub(crate) fn select(folders: Vec<Folder>, include_spam: bool) -> Vec<Folder> {
     };
     folders
         .into_iter()
-        .filter(|folder| folder.purpose == wanted || (include_spam && folder.purpose == Use::Junk))
+        .filter(|folder| folder.purpose == wanted)
         .collect()
 }
 
@@ -130,9 +132,9 @@ mod tests {
         Folder::new(raw, Some("/"), attributes)
     }
 
-    fn names(folders: &[Option<Folder>], include_spam: bool) -> Vec<String> {
+    fn names(folders: &[Option<Folder>]) -> Vec<String> {
         let folders = folders.iter().flatten().cloned().collect();
-        select(folders, include_spam)
+        select(folders)
             .into_iter()
             .map(|folder| folder.name)
             .collect()
@@ -140,7 +142,7 @@ mod tests {
 
     #[test]
     fn patterns_compile() {
-        assert!(JUNK.compiles() && SKIPPED.compiles());
+        assert!(SKIPPED.compiles());
     }
 
     #[test]
@@ -152,8 +154,7 @@ mod tests {
             folder("[Gmail]/Spam", &[NameAttribute::Junk]),
             folder("[Gmail]/Sent Mail", &[NameAttribute::Sent]),
         ];
-        assert_eq!(names(&gmail, false), ["[Gmail]/All Mail"]);
-        assert_eq!(names(&gmail, true), ["[Gmail]/All Mail", "[Gmail]/Spam"]);
+        assert_eq!(names(&gmail), ["[Gmail]/All Mail"]);
     }
 
     #[test]
@@ -172,11 +173,7 @@ mod tests {
             folder("Drafts", &[]),
             folder("Gone", &[NameAttribute::Extension("\\NonExistent".into())]),
         ];
-        assert_eq!(names(&folders, false), ["INBOX", "Jobs", "Jobs/2027"]);
-        assert_eq!(
-            names(&folders, true),
-            ["INBOX", "Jobs", "Jobs/2027", "Junk E-mail"]
-        );
+        assert_eq!(names(&folders), ["INBOX", "Jobs", "Jobs/2027"]);
     }
 
     #[test]

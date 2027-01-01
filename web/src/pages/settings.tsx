@@ -17,7 +17,7 @@ import { ANYTHING, setPreference, type Theme, usePreferences } from "../lib/pref
 import { href, navigate, useRoute } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
-import { RadioChips, TextField } from "../ui/form.tsx";
+import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
 import { Card, Loaded, Note, PageHeader } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
@@ -241,7 +241,7 @@ function AiForm({ status }: { status: AiStatus }) {
     setBusy(true);
     try {
       setResource("ai", await api.saveAi(draft));
-      setKey("");
+      setKey(clearIfSent(key));
       notify.say(choice === "off" ? m.ai.turnedOff : m.ai.saved);
     } catch (failure) {
       setProblems({ request: messageOf(failure) });

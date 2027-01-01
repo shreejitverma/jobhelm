@@ -64,6 +64,22 @@ fn fingerprint(raw: &[u8]) -> String {
 static QUOTE_STARTS: Pattern =
     Pattern::new(r"^(on\ .{6,200}\ wrote: | -{2,}\ ?original\ message\ ?-{2,} | _{20,})$");
 
+/// The first line of the block that Outlook puts above a quoted message.
+static QUOTED_FROM: Pattern = Pattern::new(r"^\*?from:");
+static QUOTED_DATE: Pattern = Pattern::new(r"^\*?(sent | date):");
+static QUOTED_REST: Pattern = Pattern::new(r"^\*?(to | subject):");
+
+/// True when these lines start such a block. One line alone can be the
+/// employer's own, as in "From: 9:00".
+fn starts_quoted_header(lines: &[&str]) -> bool {
+    let [first, rest @ ..] = lines else {
+        return false;
+    };
+    let near = &rest[..rest.len().min(4)];
+    let any = |pattern: &Pattern| near.iter().any(|line| pattern.is_match(line.trim()));
+    QUOTED_FROM.is_match(first.trim()) && any(&QUOTED_DATE) && any(&QUOTED_REST)
+}
+
 /// The readable start of a message: its plain text, or its HTML when there is
 /// no plain text. Attachments and the quoted message below a reply are left out.
 pub(crate) fn body(raw: &[u8]) -> String {
@@ -94,9 +110,13 @@ pub(crate) fn body(raw: &[u8]) -> String {
 /// Cuts off an earlier message quoted below a reply.
 fn without_quote(text: &str) -> &str {
     let mut end = 0;
-    for line in text.split_inclusive('\n') {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.starts_with('>') || QUOTE_STARTS.is_match(trimmed) {
+        if trimmed.starts_with('>')
+            || QUOTE_STARTS.is_match(trimmed)
+            || starts_quoted_header(&lines[index..])
+        {
             break;
         }
         end += line.len();
@@ -115,7 +135,9 @@ mod tests {
 
     #[test]
     fn patterns_compile() {
-        assert!(QUOTE_STARTS.compiles());
+        for pattern in [&QUOTE_STARTS, &QUOTED_FROM, &QUOTED_DATE, &QUOTED_REST] {
+            assert!(pattern.compiles());
+        }
     }
 
     #[test]
@@ -195,5 +217,25 @@ mod tests {
         );
         assert_eq!(without_quote("Yes\n> old\n> text"), "Yes");
         assert_eq!(without_quote("> only\n> quote"), "> only\n> quote");
+    }
+
+    #[test]
+    fn a_message_quoted_the_way_outlook_does_is_left_out() {
+        let new = "I have a new role that may suit you. Can we talk on Friday?";
+        let old = "We will not be moving forward with your application.";
+        for header in [
+            "From: Jane Doe <jane@initech.example>\nSent: Monday, 4 January 2027 10:00\nTo: Ana\nSubject: Your application",
+            "*From:* Jane Doe\n*Date:* 4 January 2027\n*To:* Ana\n*Subject:* Your application",
+        ] {
+            let text = format!("{new}\n\n{header}\n\n{old}");
+            assert_eq!(without_quote(&text), new);
+        }
+        let own = "The course runs all day.\nFrom: 9:00\nTo: 17:00\nBring a pen.";
+        assert_eq!(without_quote(own), own);
+
+        let html = format!(
+            "Content-Type: text/html; charset=utf-8\r\n\r\n<p>{new}</p><div><b>From:</b> Jane Doe<br><b>Sent:</b> Monday<br><b>To:</b> Ana<br><b>Subject:</b> Your application</div><p>{old}</p>"
+        );
+        assert_eq!(body(html.as_bytes()), new);
     }
 }
