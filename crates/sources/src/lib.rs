@@ -43,5 +43,5 @@ pub use catalog::{CatalogEntry, catalog};
 pub use client::{BoardRead, Client};
 pub use directory::search_directory;
 pub use error::SourceError;
-pub use level::level_of;
+pub use level::{LEVEL_RULE, level_of};
 pub use place::{Country, CountryCode, Match, Place, Spot, countries, matches, place_of};

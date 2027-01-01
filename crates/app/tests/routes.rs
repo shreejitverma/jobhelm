@@ -2575,3 +2575,64 @@ async fn a_model_on_this_computer_needs_no_password_store() {
         assert_eq!(desk.get("/api/ai").await.json()["model"], model);
     }
 }
+
+#[tokio::test]
+async fn a_level_filter_says_how_many_jobs_state_none() {
+    let desk = Desk::new();
+    let nurse = Posting {
+        level: Some(Level::Entry),
+        ..posting("1", "Trainee nurse")
+    };
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[nurse, posting("2", "Nurse")], true)),
+    );
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let ask = async |levels: &str| desk.get(&format!("/api/jobs?levels={levels}")).await.json();
+    let only = ask("entry").await;
+    assert_eq!(
+        (&only["total"], &only["unstated_level"]),
+        (&json!(1), &json!(1))
+    );
+    let both = ask("entry,unstated").await;
+    assert_eq!(names(&both["items"], "title"), ["Trainee nurse", "Nurse"]);
+    assert_eq!(
+        (&both["total"], &both["unstated_level"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(names(&ask("unstated").await["items"], "title"), ["Nurse"]);
+    let wrong = desk.get("/api/jobs?levels=entry,boss").await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn levels_are_worked_out_again_when_the_rule_is_newer() {
+    let desk = Desk::new();
+    let stored: Vec<Posting> = (0..450)
+        .map(|number| posting(&number.to_string(), "Apprentice electrician"))
+        .collect();
+    desk.app
+        .with_store(move |store| {
+            store.record_board("greenhouse:acme", &stored, true, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    jobhelm_app::jobs::renew_levels(&desk.app).await.unwrap();
+    let jobs = desk.get("/api/jobs?levels=entry").await.json();
+    assert_eq!(
+        (&jobs["total"], &jobs["unstated_level"]),
+        (&json!(450), &json!(0))
+    );
+
+    // With the same rule, nothing is looked at again.
+    desk.app
+        .with_store(|store| store.set_levels(&[(1, None)]))
+        .await
+        .unwrap();
+    jobhelm_app::jobs::renew_levels(&desk.app).await.unwrap();
+    assert_eq!(
+        desk.get("/api/jobs?levels=entry").await.json()["total"],
+        449
+    );
+}

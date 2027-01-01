@@ -19,7 +19,7 @@ use tokio::net::TcpListener;
 use crate::{
     App, Kind, Problem, boards,
     cv::{self, JobChoice},
-    data, export, mail,
+    data, export, jobs, mail,
     secrets::Secrets,
     server::{self, AssetSource},
     services::Services,
@@ -204,6 +204,12 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
     show(out, &url, cli.no_open, parts.open_browser)?;
     // Unpacking the list of employers takes a moment. Do it before someone waits.
     tokio::task::spawn_blocking(|| jobhelm_sources::search_directory("a", 1));
+    let renewing = app.clone();
+    tokio::spawn(async move {
+        // When this fails, the next start tries again. Until then the levels are
+        // those of the rule before.
+        let _ = jobs::renew_levels(&renewing).await;
+    });
     let router = server::router(app.clone(), parts.assets);
     let serving = server::serve(listener, router, app.clone());
     let give_up = async {

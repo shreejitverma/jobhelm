@@ -335,7 +335,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | Route | Body or query | Returns |
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version, data }`; `data` is a short code for the data folder |
-| `GET /jobs` | `JobQuery` fields; lists joined with commas; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
+| `GET /jobs` | `JobQuery` fields; lists joined with commas; `unstated` among the `levels` asks for jobs that state none, too; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `unclear`, `unstated_level`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
 | `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new?, replace? }` | `AddedJob`; 422 when JobHelm needs the text; 409 when it would replace the text of a job with an application |
 | `DELETE /jobs/{id}` | `based_on`, its `described_at` | 204; only for jobs the user added |
 | `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |

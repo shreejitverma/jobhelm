@@ -165,6 +165,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cut_off_ai_answer_says_what_helps() {
+        let said = ServiceError::from(AiError::MaybeIncomplete).0;
+        assert!(said.contains("may be incomplete"), "{said}");
+        assert!(said.contains("Turn off thinking"), "{said}");
+    }
+
+    #[test]
     fn errors_become_sentences() {
         for (text, expected) in [
             ("could not reach x.example", "Could not reach x.example."),

@@ -166,6 +166,10 @@ const GRADUATE_SUBJECTS: &[&str] = &[
 /// Stands for a comma, bracket, dash, or slash between two parts of a title.
 const BREAK: &str = "|";
 
+/// The version of [`level_of`]. Raise it with every change to what it answers,
+/// so that stored jobs are looked at again.
+pub const LEVEL_RULE: u32 = 2;
+
 /// Judges a role's level from its title, or `None` when the title does not say.
 ///
 /// - A person who is an intern, trainee, apprentice, or junior is one whatever

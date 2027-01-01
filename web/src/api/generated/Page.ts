@@ -15,4 +15,9 @@ total: number,
 /**
  * How many of them come last because their location is unclear.
  */
-unclear: number, };
+unclear: number, 
+/**
+ * When levels were asked for: how many postings fit everything else, but do
+ * not state a level. They count in `total` only when they were asked for.
+ */
+unstated_level: number, };
