@@ -46,10 +46,12 @@ impl Store {
         Ok(application)
     }
 
-    /// Replaces what the user recorded. A new stage is added to the history.
+    /// Replaces what the user recorded. A new stage is added to the history. An
+    /// Undo takes the change of stage it reverses out of the history instead.
     ///
     /// Refused when the application changed after the version the update was
-    /// made from, since that would undo a change the user has not seen.
+    /// made from, since that would undo a change the user has not seen. An Undo
+    /// of a stage is refused too when that is not the newest change of stage.
     pub fn update_application(
         &mut self,
         id: i64,
@@ -66,8 +68,11 @@ impl Store {
         check_job(&transaction, draft.job_id, Some(id))?;
         save(&transaction, id, &draft, now)?;
         if before.draft.stage != draft.stage {
-            let from = Some(before.draft.stage);
-            record_change(&transaction, id, from, draft.stage, now, false)?;
+            let (old, new) = (before.draft.stage, draft.stage);
+            match update.undoes {
+                None => record_change(&transaction, id, Some(old), new, now, false)?,
+                Some(at) => take_back_change(&transaction, id, old, new, at)?,
+            }
         }
         let application = find(&transaction, id)?;
         transaction.commit()?;
@@ -116,11 +121,15 @@ fn check_version(stored: &Application, seen: Timestamp) -> Result<()> {
     if stored.updated_at == seen {
         return Ok(());
     }
-    Err(StoreError::Conflict(
+    Err(changed_since())
+}
+
+fn changed_since() -> StoreError {
+    StoreError::Conflict(
         "This application changed after you opened it, so JobHelm left it as it is. Look at it \
          now, then make your change again."
             .into(),
-    ))
+    )
 }
 
 /// The draft with stray spaces removed, or what is wrong with it.
@@ -235,6 +244,28 @@ pub(super) fn record_change(
         params![application_id, from.map(Code), Code(to), At(at), by_email],
     )?;
     Ok(())
+}
+
+/// Removes the change that led from `back_to` to `undone`, as long as it is the
+/// newest one.
+fn take_back_change(
+    transaction: &Transaction<'_>,
+    application_id: i64,
+    undone: Stage,
+    back_to: Stage,
+    at: Timestamp,
+) -> Result<()> {
+    let removed = transaction.execute(
+        "DELETE FROM history
+         WHERE id = (SELECT max(id) FROM history WHERE application_id = ?1)
+             AND from_stage = ?2 AND to_stage = ?3 AND at = ?4",
+        params![application_id, Code(back_to), Code(undone), At(at)],
+    )?;
+    if removed == 1 {
+        Ok(())
+    } else {
+        Err(changed_since())
+    }
 }
 
 fn application_from_row(row: &Row<'_>) -> rusqlite::Result<Application> {

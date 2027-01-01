@@ -23,7 +23,8 @@ use crate::{MailError, classify, text};
 /// Messages whose headers are asked for at once.
 const BATCH: usize = 200;
 const SNIPPET_CHARS: usize = 500;
-const MAX_DAYS: u32 = 3650;
+/// How many days back the first read of a folder goes.
+const FIRST_DAYS: i64 = 30;
 const CONNECT_TIME: Duration = Duration::from_secs(20);
 
 /// A mailbox to read. The password is never part of it.
@@ -68,32 +69,11 @@ pub struct FolderRead {
     pub error: Option<String>,
 }
 
-/// Choices for one [`sync`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncOptions {
-    /// Employers the user applied to, whose mail counts as job mail by name.
-    pub companies: Vec<String>,
-    /// How many days back the first read of a folder goes. A larger number
-    /// later also reads the days missed before.
-    pub days: u32,
-    /// Read the spam folder too.
-    pub include_spam: bool,
-}
-
-impl Default for SyncOptions {
-    /// Thirty days back, without spam.
-    fn default() -> Self {
-        Self {
-            companies: Vec::new(),
-            days: 30,
-            include_spam: false,
-        }
-    }
-}
-
 /// Reads new job mail from every folder that can hold received mail.
 ///
-/// `checkpoints` are the ones earlier reads returned, by folder name. An error
+/// `checkpoints` are the ones earlier reads returned, by folder name.
+/// `companies` are the employers the user applied to, whose mail counts as job
+/// mail by name. The first read of a folder goes thirty days back. An error
 /// means nothing could be read at all; a folder that fails is reported in its
 /// own [`FolderRead`] and the others are still read.
 ///
@@ -106,7 +86,7 @@ pub async fn sync(
     account: &Account,
     password: &str,
     checkpoints: &HashMap<String, Checkpoint>,
-    options: &SyncOptions,
+    companies: &[String],
 ) -> Result<Vec<FolderRead>, MailError> {
     let dial = Tls::trusting_system(account)?;
     sync_over(
@@ -114,7 +94,7 @@ pub async fn sync(
         account,
         password,
         checkpoints,
-        options,
+        companies,
         Timestamp::now(),
     )
     .await
@@ -209,7 +189,7 @@ pub(crate) async fn test_login_over<D: Dial>(
     password: &str,
 ) -> Result<Vec<String>, MailError> {
     let mut session = open(dial, account, password).await?;
-    let folders = select(session.folders().await?, false);
+    let folders = select(session.folders().await?);
     session.sign_out().await;
     if folders.is_empty() {
         return Err(MailError::NoFolders);
@@ -222,19 +202,19 @@ pub(crate) async fn sync_over<D: Dial>(
     account: &Account,
     password: &str,
     checkpoints: &HashMap<String, Checkpoint>,
-    options: &SyncOptions,
+    companies: &[String],
     now: Timestamp,
 ) -> Result<Vec<FolderRead>, MailError> {
     let mut session = open(dial, account, password).await?;
-    let folders = select(session.folders().await?, options.include_spam);
+    let folders = select(session.folders().await?);
     if folders.is_empty() {
         return Err(MailError::NoFolders);
     }
     let reader = Reader {
         account,
-        names: &options.companies,
-        companies: Companies::new(&options.companies),
-        since: first_day(now, options.days),
+        names: companies,
+        companies: Companies::new(companies),
+        since: first_day(now),
         now,
     };
     // After a lost connection, one new one is tried for each folder left. If
@@ -278,9 +258,9 @@ pub(crate) async fn sync_over<D: Dial>(
     Ok(reads)
 }
 
-fn first_day(now: Timestamp, days: u32) -> Date {
+fn first_day(now: Timestamp) -> Date {
     let today = now.to_zoned_datetime(TimeZone::UTC).date();
-    today.saturating_sub(Span::new().days(i64::from(days.min(MAX_DAYS))))
+    today.saturating_sub(Span::new().days(FIRST_DAYS))
 }
 
 /// The names in `now` that are not in `before`, whatever their letter case.
@@ -320,9 +300,12 @@ impl Reader<'_> {
     ) -> Result<FolderRead, MailError> {
         let opened = session.examine(folder).await?;
         // New numbers say nothing about which days were read, so those still count.
-        let since = checkpoint.map_or(self.since, |known| known.since.min(self.since));
+        let since = checkpoint.map_or(self.since, |known| known.since);
         let known = checkpoint.filter(|known| opened.uid_validity == Some(known.uid_validity));
-        let uids = self.new_messages(session, known, since).await?;
+        let uids = match known {
+            Some(known) => session.after(known.last_uid).await?,
+            None => session.arrived(since).await?,
+        };
 
         let mut replies = self
             .job_mail(session, &uids, |head| is_job_head(head, &self.companies))
@@ -330,7 +313,7 @@ impl Reader<'_> {
         if let Some(known) = known {
             let added = Companies::new(&added(self.names, &known.companies));
             if !added.is_empty() {
-                let mut passed = session.arrived(known.since, None).await?;
+                let mut passed = session.arrived(known.since).await?;
                 passed.retain(|uid| *uid <= known.last_uid && !uids.contains(uid));
                 let about_them = |head: &Head| added.are_behind(head) && is_job_head(head, &added);
                 replies.extend(self.job_mail(session, &passed, about_them).await?);
@@ -381,22 +364,6 @@ impl Reader<'_> {
             }
         }
         Ok(replies)
-    }
-
-    async fn new_messages<S: Connection>(
-        &self,
-        session: &mut Session<S>,
-        known: Option<&Checkpoint>,
-        since: Date,
-    ) -> Result<BTreeSet<u32>, MailError> {
-        let Some(known) = known else {
-            return session.arrived(since, None).await;
-        };
-        let mut uids = session.after(known.last_uid).await?;
-        if since < known.since {
-            uids.extend(session.arrived(since, Some(known.since)).await?);
-        }
-        Ok(uids)
     }
 
     async fn reply<S: Connection>(

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, jobQueryString, messageOf } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
 import type { BoardStatus, Job, JobQuery, Level, Page, Workplace } from "../api/types.ts";
-import { NeverRead, neverRead } from "../app/boards.tsx";
+import { FailingBoards, failing } from "../app/boards.tsx";
 import { useApplicationId, useBoards, useJob, useTracker } from "../app/data.ts";
 import { JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
 import { usePanels } from "../app/panels.tsx";
@@ -195,12 +195,12 @@ function NoJobs({
   filtered: boolean;
   onClear: () => void;
 }) {
-  const unread = neverRead(boards);
-  if (unread.length > 0) {
+  const failed = failing(boards);
+  if (failed.length > 0) {
     return (
-      <NeverRead boards={unread}>
+      <FailingBoards boards={failed}>
         {filtered && <Button onClick={onClear}>{m.jobs.clear}</Button>}
-      </NeverRead>
+      </FailingBoards>
     );
   }
   return boards?.length !== 0 ? (

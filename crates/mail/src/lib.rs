@@ -25,4 +25,4 @@ pub use classify::classify;
 pub use error::MailError;
 pub use filter::is_job_mail;
 pub use providers::{HostError, choose_host};
-pub use sync::{Account, Checkpoint, FolderRead, SyncOptions, sync, test_login};
+pub use sync::{Account, Checkpoint, FolderRead, sync, test_login};

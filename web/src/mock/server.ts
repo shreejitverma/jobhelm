@@ -143,26 +143,41 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
     return found;
   };
 
-  const checkVersion = (stored: Application, seen: string | null): void => {
-    if (stored.updated_at === seen) return;
-    throw new Refusal(
+  const changedSince = () =>
+    new Refusal(
       "This application changed after you opened it, so JobHelm left it as it is. Look at it now, then make your change again.",
       409,
     );
+
+  const checkVersion = (stored: Application, seen: string | null): void => {
+    if (stored.updated_at !== seen) throw changedSince();
   };
 
-  const change = (id: number, draft: ApplicationDraft, byEmail: boolean): Application => {
+  const change = (
+    id: number,
+    draft: ApplicationDraft,
+    byEmail: boolean,
+    undoes?: string | null,
+  ): Application => {
     const before = application(id);
     const now = new Date().toISOString();
     const after = { ...before, ...draft, updated_at: now };
-    state.applications = state.applications.map((each) => (each.id === id ? after : each));
     if (before.stage !== after.stage) {
       const changes = state.history.get(id) ?? [];
-      state.history.set(id, [
-        ...changes,
-        { from: before.stage, to: after.stage, at: now, by_email: byEmail },
-      ]);
+      if (undoes) {
+        const newest = changes.at(-1);
+        const isNewest =
+          newest?.at === undoes && newest.from === after.stage && newest.to === before.stage;
+        if (!isNewest) throw changedSince();
+        state.history.set(id, changes.slice(0, -1));
+      } else {
+        state.history.set(id, [
+          ...changes,
+          { from: before.stage, to: after.stage, at: now, by_email: byEmail },
+        ]);
+      }
     }
+    state.applications = state.applications.map((each) => (each.id === id ? after : each));
     return after;
   };
 
@@ -305,12 +320,12 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
         return reply(added, 201);
       }
       case "PUT /applications/*": {
-        const { updated_at, ...draft } = body as ApplicationUpdate;
+        const { updated_at, undoes, ...draft } = body as ApplicationUpdate;
         const before = application(id);
         const fields = Object.keys(draft) as (keyof ApplicationDraft)[];
         if (fields.every((field) => before[field] === draft[field])) return reply(before);
         checkVersion(before, updated_at);
-        return reply(change(id, draft, false));
+        return reply(change(id, draft, false, undoes));
       }
       case "DELETE /applications/*": {
         checkVersion(application(id), query.get("updated_at"));

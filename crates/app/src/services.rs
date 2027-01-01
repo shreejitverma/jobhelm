@@ -7,7 +7,7 @@ use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
 use jobhelm_ai::{CvAdvice, SuggestedModel};
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_mail::{Account, Checkpoint, FolderRead};
 use jobhelm_sources::{BoardRead, CatalogEntry};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -83,7 +83,7 @@ pub trait Services: Send + Sync {
         account: &Account,
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
-        options: &SyncOptions,
+        companies: &[String],
     ) -> ServiceResult<Vec<FolderRead>>;
 
     /// Checks that a connection makes sense. Nothing is sent.

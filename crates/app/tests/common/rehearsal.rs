@@ -9,7 +9,7 @@ use jobhelm_app::{
     secrets::Secret,
     services::{AiConnection, BoardRules, ServiceError, ServiceResult, Services},
 };
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions, testing};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, testing};
 use jobhelm_sources::{BoardRead, CatalogEntry};
 
 /// Everything live, and mail from a test server such as GreenMail.
@@ -44,9 +44,9 @@ impl Services for Rehearsal {
         account: &Account,
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
-        options: &SyncOptions,
+        companies: &[String],
     ) -> ServiceResult<Vec<FolderRead>> {
-        testing::sync(account, password.expose(), checkpoints, options)
+        testing::sync(account, password.expose(), checkpoints, companies)
             .await
             .map_err(ServiceError::from)
     }

@@ -22,6 +22,8 @@ struct Inner {
     refresh: Mutex<RefreshStatus>,
     /// Held while accounts are read or changed, so that they take turns.
     mail: tokio::sync::Mutex<()>,
+    /// Held while the AI settings and their key are read or changed together.
+    ai: tokio::sync::Mutex<()>,
 }
 
 impl App {
@@ -33,6 +35,7 @@ impl App {
             secrets,
             refresh: Mutex::default(),
             mail: tokio::sync::Mutex::default(),
+            ai: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -70,6 +73,10 @@ impl App {
 
     pub(crate) fn mail_turn(&self) -> &tokio::sync::Mutex<()> {
         &self.0.mail
+    }
+
+    pub(crate) fn ai_turn(&self) -> &tokio::sync::Mutex<()> {
+        &self.0.ai
     }
 }
 

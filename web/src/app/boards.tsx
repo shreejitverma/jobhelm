@@ -95,18 +95,32 @@ function StopWatching({ board, onClose }: { board: BoardStatus; onClose: () => v
   );
 }
 
-/** The boards that have never been read, because reading them failed. Their jobs are unknown. */
-export function neverRead(boards: BoardStatus[] | undefined): BoardStatus[] {
-  return (boards ?? []).filter((board) => board.error !== null && board.last_read === null);
+/** The boards whose latest read failed. They may have jobs that JobHelm does not know. */
+export function failing(boards: BoardStatus[] | undefined): BoardStatus[] {
+  return (boards ?? []).filter((board) => board.error !== null);
 }
 
 /** Stands in for "no jobs" when that is not known. */
-export function NeverRead({ boards, children }: { boards: BoardStatus[]; children?: ReactNode }) {
+export function FailingBoards({
+  boards,
+  children,
+}: {
+  boards: BoardStatus[];
+  children?: ReactNode;
+}) {
   return (
     <EmptyState
       icon="warning"
-      title={m.boards.neverReadTitle}
-      body={boards.map((board) => `${board.company}: ${board.error}`).join(" ")}
+      title={m.boards.failingTitle}
+      body={boards
+        .map((board) =>
+          m.boards.failing(
+            board.company,
+            board.error ?? "",
+            board.last_read && formatAgo(board.last_read),
+          ),
+        )
+        .join(" ")}
     >
       <LinkButton href={href("settings", { section: "boards" })}>{m.boards.seeBoards}</LinkButton>
       {children}

@@ -60,9 +60,16 @@ const HIRING_SERVICES: &[&str] = &[
     "handshake-mail.com",
 ];
 
-/// Services whose notifications borrow the same words. Someone who applied to
-/// one of them still gets its mail.
-const BULK_SENDERS: &[&str] = &["github.com", "substack.com", "medium.com", "beehiiv.com"];
+/// Services whose notifications borrow the same words and name employers, each
+/// with its own name. Someone who applied to the service itself still gets its
+/// mail.
+const BULK_SENDERS: &[(&str, &str)] = &[
+    ("linkedin.com", "LinkedIn"),
+    ("github.com", "GitHub"),
+    ("substack.com", "Substack"),
+    ("medium.com", "Medium"),
+    ("beehiiv.com", "beehiiv"),
+];
 
 /// LinkedIn sends everything from one domain; only these senders are about you.
 const LINKEDIN_REPLIES: &[&str] = &[
@@ -122,6 +129,19 @@ impl Companies {
         self.know(&head.from_address, &head.from_name, &head.subject)
     }
 
+    /// Only the company of this name, if it is one of them.
+    fn only(&self, name: &str) -> Self {
+        let name = CompanyName::new(name);
+        let same = |companies: &[CompanyName]| -> Vec<CompanyName> {
+            let same = companies.iter().filter(|company| **company == name);
+            same.cloned().collect()
+        };
+        Self {
+            all: same(&self.all),
+            telling: same(&self.telling),
+        }
+    }
+
     fn know(&self, from_address: &str, from_name: &str, subject: &str) -> bool {
         names_any(from_name, &self.telling)
             || names_any(subject, &self.telling)
@@ -166,8 +186,14 @@ pub(crate) fn is_job(
     if LINKEDIN_REPLIES.contains(&sender.as_str()) {
         return true;
     }
-    let is_tracked = companies.know(&sender, from_name, &subject);
-    if !is_tracked && (under(domain, &["linkedin.com"]) || under(domain, BULK_SENDERS)) {
+    let bulk_sender = BULK_SENDERS
+        .iter()
+        .find(|(host, _)| under(domain, &[*host]));
+    let is_tracked = match bulk_sender {
+        Some((_, service)) => companies.only(service).know(&sender, from_name, &subject),
+        None => companies.know(&sender, from_name, &subject),
+    };
+    if bulk_sender.is_some() && !is_tracked {
         return false;
     }
     let from_employer = is_tracked || under(domain, HIRING_SERVICES);
@@ -271,6 +297,38 @@ mod tests {
         }
         let untracked = is_job_mail("jane@initech.example", "Jane Doe", "Tuesday at 10?", &[]);
         assert!(!untracked);
+    }
+
+    #[test]
+    fn notifications_that_name_a_tracked_employer_are_not_job_mail() {
+        let companies = ["Acme".to_owned(), "GitHub, Inc.".to_owned()];
+        let job = |address: &str, name: &str, subject: &str| {
+            is_job_mail(address, name, subject, &companies)
+        };
+        for (address, name, subject) in [
+            (
+                "jobalerts@linkedin.com",
+                "LinkedIn Job Alerts",
+                "Acme is hiring a Staff Nurse",
+            ),
+            (
+                "notifications@linkedin.com",
+                "LinkedIn",
+                "Sam Lee started a new position at Acme",
+            ),
+            ("news@substack.com", "The Acme Letter", "Acme in 2027"),
+            ("noreply@medium.com", "Medium Daily", "Inside Acme"),
+            ("acme@mail.beehiiv.com", "Acme Weekly", "Interview: Acme"),
+        ] {
+            assert!(!job(address, name, subject), "{address} {subject}");
+        }
+        assert!(job("jane@github.com", "Jane Doe", "Tuesday at 10?"));
+        assert!(job("hr@acme.example", "Acme", "Your documents"));
+
+        let only_acme = ["Acme".to_owned()];
+        let subject = "[acme/website] Interview page (PR #12)";
+        let pull_request = is_job_mail("noreply@github.com", "Sam Lee", subject, &only_acme);
+        assert!(!pull_request);
     }
 
     #[test]

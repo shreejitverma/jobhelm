@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jobhelm_core::{Store, StoreError};
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_mail::{Account, Checkpoint, FolderRead};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -167,16 +167,12 @@ pub async fn sync(app: &App) -> Result<usize, Problem> {
     if accounts.is_empty() {
         return Err(Problem::invalid("Add a mail account first."));
     }
-    let options = SyncOptions {
-        companies,
-        ..SyncOptions::default()
-    };
     let mut added = 0;
     for (_, account) in accounts {
         let address = account.address.clone();
         // In a task of its own, a crash while reading one mailbox is reported
         // and does not stop the others.
-        let read = tokio::spawn(read_account(app.clone(), account, options.clone()))
+        let read = tokio::spawn(read_account(app.clone(), account, companies.clone()))
             .await
             .unwrap_or_else(|_| Err("JobHelm stopped while reading this mailbox.".into()));
         added += app
@@ -189,7 +185,7 @@ pub async fn sync(app: &App) -> Result<usize, Problem> {
 async fn read_account(
     app: App,
     account: Account,
-    options: SyncOptions,
+    companies: Vec<String>,
 ) -> Result<Vec<FolderRead>, String> {
     let name = secret_name(&account.address);
     let password = app
@@ -204,7 +200,7 @@ async fn read_account(
         .map_err(|problem| problem.message)?
         .unwrap_or_default();
     app.services()
-        .read_mail(&account, &password, &checkpoints, &options)
+        .read_mail(&account, &password, &checkpoints, &companies)
         .await
         .map_err(|error| error.0)
 }

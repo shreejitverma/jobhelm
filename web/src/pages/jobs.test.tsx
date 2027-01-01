@@ -65,7 +65,8 @@ describe("the Jobs page", () => {
   });
 
   it("says what to do when nothing matches", async () => {
-    useServer();
+    const server = useServer();
+    for (const board of server.state.boards) board.error = null;
     const { user } = open("#/jobs?text=astronaut");
     expect(await screen.findByText(m.jobs.noneTitle)).toBeVisible();
     await user.click(screen.getByRole("button", { name: m.jobs.clear }));
@@ -142,20 +143,26 @@ describe("the Jobs page", () => {
     expect(screen.queryByText(m.jobs.noneTitle)).toBeNull();
   });
 
-  it("shows why there are no jobs when no board could be read", async () => {
+  it.each([
+    ["was never read", null, /The site did not answer\. Not read yet\./],
+    ["fails since an earlier read", 3, /The site did not answer\. Last read 3 days ago\./],
+  ])("shows why there are no jobs when a board %s", async (_, days, reason) => {
     const server = useServer();
     server.state.jobs = [];
     server.state.applications = [];
-    server.state.boards = server.state.boards
-      .slice(0, 1)
-      .map((board) => ({ ...board, last_read: null, error: "The site did not answer." }));
+    const last_read = days === null ? null : new Date(Date.now() - days * 86_400_000).toISOString();
+    server.state.boards = server.state.boards.slice(0, 1).map((board) => ({
+      ...board,
+      last_read,
+      error: "The site did not answer.",
+    }));
     const { unmount } = open("#/jobs");
-    expect(await screen.findByText(m.boards.neverReadTitle)).toBeVisible();
-    expect(screen.getByText(/The site did not answer\./)).toBeVisible();
+    expect(await screen.findByText(m.boards.failingTitle)).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
     expect(screen.queryByText(m.jobs.noneTitle)).toBeNull();
     unmount();
     open("#/today");
-    expect(await screen.findByText(m.boards.neverReadTitle)).toBeVisible();
+    expect(await screen.findByText(m.boards.failingTitle)).toBeVisible();
     expect(screen.queryByText(m.today.noNewJobs)).toBeNull();
   });
 

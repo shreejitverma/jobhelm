@@ -92,17 +92,21 @@ export function useTracker() {
   const notify = useNotify();
 
   return useMemo(() => {
-    /** Saves the draft and shows it at once, and puts the old one back if the server refuses. */
+    /**
+     * Saves the draft and shows it at once, and puts the old one back if the server refuses. An
+     * Undo names the change it `undoes` by the `updated_at` which that change gave.
+     */
     const save = async (
       application: Application,
       draft: ApplicationDraft,
+      undoes: string | null = null,
     ): Promise<Application | undefined> => {
       const { id } = application;
       let stored = application;
       // A quick second change is made from the first, which the page shows before it is saved.
       const attempt = (saving.get(id) ?? Promise.resolve(application)).then((before) => {
         stored = before;
-        return api.updateApplication(id, { ...draft, updated_at: before.updated_at });
+        return api.updateApplication(id, { ...draft, updated_at: before.updated_at, undoes });
       });
       const ended = attempt.catch(() => stored);
       saving.set(id, ended);
@@ -142,7 +146,8 @@ export function useTracker() {
           await applicationsChanged();
           return;
         }
-        if (await save(now, { ...draftOf(now), ...replaced })) notify.say(m.common.undone);
+        const draft = { ...draftOf(now), ...replaced };
+        if (await save(now, draft, after.updated_at)) notify.say(m.common.undone);
       } catch (error) {
         notify.problem(messageOf(error));
       }

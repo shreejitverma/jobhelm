@@ -869,6 +869,79 @@ fn a_third_set() {
 }
 
 #[test]
+fn a_closed_vacancy_and_an_offered_date_are_not_news_by_themselves() {
+    check(&[
+        (
+            Received,
+            "Update",
+            "Thank you for applying. The vacancy has now closed and we are reviewing applications.",
+        ),
+        (
+            Other,
+            "Update",
+            "This role has now closed and we will be in touch with shortlisted candidates next week.",
+        ),
+        (
+            Other,
+            "Update",
+            "The role has closed for applications. We will contact you by Friday.",
+        ),
+        (
+            Other,
+            "Update",
+            "We have now closed the vacancy and will begin shortlisting this week.",
+        ),
+        (
+            Other,
+            "Update",
+            "The vacancy has now closed. We are reviewing every application.",
+        ),
+        (
+            Other,
+            "Update",
+            "This job is no longer open to new applicants.",
+        ),
+        (
+            Other,
+            "Update",
+            "We are pleased to offer you two dates for the next part of the process for the Analyst role.",
+        ),
+        (
+            Other,
+            "Update",
+            "We are pleased to offer you the opportunity to attend an open day about the nurse role.",
+        ),
+        (
+            Other,
+            "Update",
+            "We would like to offer you a place at our open day.",
+        ),
+        (Rejection, "Update", "Sorry, this vacancy has closed."),
+        (
+            Rejection,
+            "Update",
+            "We have closed this vacancy. Thank you for your interest in Maplewood.",
+        ),
+        (
+            Rejection,
+            "Update",
+            "Sorry, the position is no longer available.",
+        ),
+        (
+            Offer,
+            "Update",
+            "We are delighted to offer you the post of Chef, with a choice of start dates.",
+        ),
+        (Rejection, "Vacancy closed: Staff Nurse", ""),
+        (
+            Other,
+            "Vacancy closed: Staff Nurse",
+            "We will be in touch with everyone by Friday.",
+        ),
+    ]);
+}
+
+#[test]
 fn long_or_odd_text_is_handled() {
     let long = "We are reading many applications today ".repeat(5_000);
     assert_eq!(classify("Hello", &long), Other);

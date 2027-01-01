@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, jobQueryString } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
 import type { Application, Job, Overview, StaleApplication, Suggestion } from "../api/types.ts";
-import { NeverRead, neverRead } from "../app/boards.tsx";
+import { FailingBoards, failing } from "../app/boards.tsx";
 import {
   isMailRead,
   useApplicationId,
@@ -286,7 +286,7 @@ function NewJobs() {
   const query = { ...queryFor(lookingFor), posted_within_days: 7, limit: NEW_JOBS_ASKED };
   const jobs = useResource(`jobs${jobQueryString(query)}`, () => api.jobs(query));
   const applicationId = useApplicationId();
-  const unread = neverRead(boards.data);
+  const failed = failing(boards.data);
   const fresh = jobs.data?.items.filter((job) => applicationId(job) === null) ?? [];
   const everySeen = jobs.data !== undefined && jobs.data.total <= NEW_JOBS_ASKED;
   const what = describeLookingFor(lookingFor);
@@ -332,7 +332,7 @@ function NewJobs() {
           if (page.items.length > 0) {
             return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
           }
-          if (unread.length > 0) return <NeverRead boards={unread} />;
+          if (failed.length > 0) return <FailingBoards boards={failed} />;
           const none = boards.data?.length === 0;
           return (
             <EmptyState

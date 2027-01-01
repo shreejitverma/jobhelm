@@ -75,6 +75,43 @@ describe("moving a card with the keyboard", () => {
     expect(server.state.applications.find((each) => each.id === 4)?.stage).toBe("applied");
   });
 
+  it("leaves no trace in the history or in Insights when it is undone", async () => {
+    const server = useServer();
+    const overview = async () => (await fetch("/api/overview")).json();
+    const before = await overview();
+    const history = server.state.history.get(4);
+    const { user } = open("#/pipeline");
+    (await screen.findByRole("button", { name: ELECTRICIAN })).focus();
+    await user.keyboard("{Enter}o{Enter}");
+    await user.click(await screen.findByRole("button", { name: m.common.undo }));
+    await screen.findByText(m.common.undone);
+    expect(server.state.history.get(4)).toEqual(history);
+    const { funnel, rates } = await overview();
+    expect({ funnel, rates }).toEqual({ funnel: before.funnel, rates: before.rates });
+  });
+
+  it("does not undo a move that another window made again", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    (await screen.findByRole("button", { name: ELECTRICIAN })).focus();
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    const undo = await screen.findByRole("button", { name: m.common.undo });
+    const at = "2030-01-01T00:00:00Z";
+    const history = [
+      ...(server.state.history.get(4) ?? []),
+      { from: "assessment", to: "applied", at, by_email: false } as const,
+      { from: "applied", to: "assessment", at, by_email: false } as const,
+    ];
+    server.state.history.set(4, history);
+    changeElsewhere(server, 4, {});
+    await user.click(undo);
+    expect(
+      await screen.findByText(m.application.changedElsewhere("Copperline Electric")),
+    ).toBeVisible();
+    expect(stored(server, 4)?.stage).toBe("assessment");
+    expect(server.state.history.get(4)).toEqual(history);
+  });
+
   it("keeps notes that were saved after the move when it is undone", async () => {
     const server = useServer();
     const { user } = open("#/pipeline");

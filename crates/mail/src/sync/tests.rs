@@ -108,18 +108,18 @@ impl Server {
     async fn sync(
         &self,
         known: &HashMap<String, Checkpoint>,
-        options: &SyncOptions,
+        companies: &[String],
     ) -> Vec<FolderRead> {
-        self.try_sync(known, options).await.unwrap()
+        self.try_sync(known, companies).await.unwrap()
     }
 
     async fn try_sync(
         &self,
         known: &HashMap<String, Checkpoint>,
-        options: &SyncOptions,
+        companies: &[String],
     ) -> Result<Vec<FolderRead>, MailError> {
         let now = "2027-01-10T12:00:00Z".parse().unwrap();
-        sync_over(self, &account(), PASSWORD, known, options, now).await
+        sync_over(self, &account(), PASSWORD, known, companies, now).await
     }
 
     async fn serve(self, stream: DuplexStream) {
@@ -346,7 +346,7 @@ async fn job_mail_is_read_and_nothing_else_is_downloaded_or_changed() {
         mail(2, "mum@family.example", "Dinner on Sunday", "private"),
         mail(3, "ME@example.test", "Re: Interview", "my own message"),
     ])]);
-    let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let reads = server.sync(&HashMap::new(), &[]).await;
     let [read] = &reads[..] else {
         panic!("one folder")
     };
@@ -397,7 +397,7 @@ async fn a_second_sync_reads_only_what_is_new() {
         "Interview invitation",
         "x",
     )])]);
-    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let first = server.sync(&HashMap::new(), &[]).await;
     let want = Checkpoint {
         uid_validity: 1,
         last_uid: 1,
@@ -406,9 +406,7 @@ async fn a_second_sync_reads_only_what_is_new() {
     };
     assert_eq!(first[0].checkpoint, Some(want));
 
-    let again = server
-        .sync(&checkpoints(&first), &SyncOptions::default())
-        .await;
+    let again = server.sync(&checkpoints(&first), &[]).await;
     assert_eq!(
         (again[0].read, again[0].replies.len()),
         (0, 0),
@@ -421,9 +419,7 @@ async fn a_second_sync_reads_only_what_is_new() {
             .mail
             .push(mail(2, "a@acme.example", "Job offer", "y"));
     });
-    let third = server
-        .sync(&checkpoints(&again), &SyncOptions::default())
-        .await;
+    let third = server.sync(&checkpoints(&again), &[]).await;
     assert_eq!(subjects(&third), ["Job offer"]);
     assert_eq!(third[0].checkpoint.as_ref().unwrap().last_uid, 2);
 }
@@ -436,14 +432,12 @@ async fn a_renumbered_folder_is_read_again_with_the_same_ids() {
         "Interview invitation",
         "x",
     )])]);
-    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let first = server.sync(&HashMap::new(), &[]).await;
     server.change(|folders| {
         folders[0].validity = 2;
         folders[0].mail[0].uid = 1;
     });
-    let second = server
-        .sync(&checkpoints(&first), &SyncOptions::default())
-        .await;
+    let second = server.sync(&checkpoints(&first), &[]).await;
     assert_eq!(second[0].replies, first[0].replies);
     assert_eq!(
         second[0]
@@ -458,7 +452,7 @@ async fn a_renumbered_folder_is_read_again_with_the_same_ids() {
 async fn a_renumbered_folder_is_read_from_the_first_day_that_was_read() {
     let known = mail(7, "a@acme.example", "Interview", "x");
     let server = Server::new(vec![inbox(vec![known])]);
-    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let first = server.sync(&HashMap::new(), &[]).await;
     let since = first[0].checkpoint.as_ref().unwrap().since;
     server.change(|folders| {
         let mut missed = mail(2, "a@acme.example", "Job offer", "y");
@@ -470,39 +464,11 @@ async fn a_renumbered_folder_is_read_from_the_first_day_that_was_read() {
     // By now, thirty days back no longer reach the offer.
     let later = "2027-03-01T12:00:00Z".parse().unwrap();
     let known = checkpoints(&first);
-    let options = SyncOptions::default();
-    let second = sync_over(&server, &account(), PASSWORD, &known, &options, later)
+    let second = sync_over(&server, &account(), PASSWORD, &known, &[], later)
         .await
         .unwrap();
     assert_eq!(subjects(&second), ["Interview", "Job offer"]);
     assert_eq!(second[0].checkpoint.as_ref().unwrap().since, since);
-}
-
-#[tokio::test]
-async fn more_days_later_reach_further_back_without_repeating() {
-    let mut old = mail(1, "a@acme.example", "Interview in November", "x");
-    old.day = -37;
-    let new = mail(2, "a@acme.example", "Interview in January", "y");
-    let server = Server::new(vec![inbox(vec![old, new])]);
-    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
-    assert_eq!(subjects(&first), ["Interview in January"]);
-    let more = SyncOptions {
-        days: 60,
-        ..SyncOptions::default()
-    };
-    let second = server.sync(&checkpoints(&first), &more).await;
-    assert_eq!(subjects(&second), ["Interview in November"]);
-    assert_eq!(
-        second[0].checkpoint.as_ref().unwrap().since,
-        "2026-11-11".parse().unwrap()
-    );
-    let third = server
-        .sync(&checkpoints(&second), &SyncOptions::default())
-        .await;
-    assert_eq!(
-        third[0].checkpoint, second[0].checkpoint,
-        "fewer days never forget what was read"
-    );
 }
 
 fn two_folders() -> Vec<Mailbox> {
@@ -529,7 +495,7 @@ async fn a_folder_that_fails_does_not_stop_the_others() {
         ),
     ] {
         let server = Server::new(two_folders()).with(fault);
-        let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+        let reads = server.sync(&HashMap::new(), &[]).await;
         assert_eq!(reads[0].error.as_deref(), Some(error));
         assert_eq!(
             (reads[0].checkpoint.clone(), reads[0].replies.len()),
@@ -548,9 +514,7 @@ async fn a_folder_that_fails_does_not_stop_the_others() {
 
         // Repaired, the folder is read in full.
         let fixed = Server::new(two_folders());
-        let reads = fixed
-            .sync(&checkpoints(&reads), &SyncOptions::default())
-            .await;
+        let reads = fixed.sync(&checkpoints(&reads), &[]).await;
         assert_eq!(subjects(&reads), ["Interview one"]);
     }
 }
@@ -577,7 +541,7 @@ async fn a_read_cut_short_gives_no_checkpoint() {
         ),
     ] {
         let server = Server::new(vec![inbox(mails.clone())]).with(fault);
-        let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+        let reads = server.sync(&HashMap::new(), &[]).await;
         assert_eq!(reads[0].error.as_deref(), Some(error));
         assert_eq!(
             (reads[0].checkpoint.clone(), reads[0].replies.len()),
@@ -589,10 +553,7 @@ async fn a_read_cut_short_gives_no_checkpoint() {
 #[tokio::test]
 async fn a_refused_sign_in_says_what_to_do() {
     let server = Server::new(two_folders()).with(Fault::SignIn);
-    let error = server
-        .try_sync(&HashMap::new(), &SyncOptions::default())
-        .await
-        .unwrap_err();
+    let error = server.try_sync(&HashMap::new(), &[]).await.unwrap_err();
     assert!(error.to_string().contains("use an app password"), "{error}");
     assert!(
         !format!("{error:?}").contains("word\\"),
@@ -625,16 +586,8 @@ async fn gmail_is_read_once_through_all_mail() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        names(server.sync(&HashMap::new(), &SyncOptions::default()).await),
+        names(server.sync(&HashMap::new(), &[]).await),
         ["[Gmail]/All Mail"]
-    );
-    let spam = SyncOptions {
-        include_spam: true,
-        ..SyncOptions::default()
-    };
-    assert_eq!(
-        names(server.sync(&HashMap::new(), &spam).await),
-        ["[Gmail]/All Mail", "[Gmail]/Spam"]
     );
     assert_eq!(
         test_login_over(&server, &account(), PASSWORD)
@@ -657,7 +610,7 @@ async fn mail_the_user_sent_from_another_address_is_not_a_reply() {
     };
     let mut server = Server::new(vec![all_mail()]);
     server.is_gmail = true;
-    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let first = server.sync(&HashMap::new(), &[]).await;
     assert_eq!(subjects(&first), ["Interview"]);
     assert_eq!(server.bodies().len(), 1, "sent mail is never downloaded");
 
@@ -667,15 +620,13 @@ async fn mail_the_user_sent_from_another_address_is_not_a_reply() {
             mail(4, "Me <m.e@alias.example>", "Re: Job offer", "private"),
         ]);
     });
-    let second = server
-        .sync(&checkpoints(&first), &SyncOptions::default())
-        .await;
+    let second = server.sync(&checkpoints(&first), &[]).await;
     assert_eq!(subjects(&second), ["Job offer"]);
     assert_eq!(second[0].checkpoint.as_ref().unwrap().last_uid, 4);
 
     // A server that cannot tell is still read.
     let other = Server::new(vec![all_mail()]);
-    let reads = other.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let reads = other.sync(&HashMap::new(), &[]).await;
     assert_eq!(reads[0].error, None);
     assert_eq!(reads[0].read, 2);
 }
@@ -684,9 +635,7 @@ async fn mail_the_user_sent_from_another_address_is_not_a_reply() {
 async fn an_account_without_folders_is_an_error() {
     let server = Server::new(Vec::new());
     assert_eq!(
-        server
-            .try_sync(&HashMap::new(), &SyncOptions::default())
-            .await,
+        server.try_sync(&HashMap::new(), &[]).await,
         Err(MailError::NoFolders)
     );
 }
@@ -702,12 +651,9 @@ async fn a_tracked_company_is_recognised_by_name() {
         ),
         mail(2, "x@other.example", "Initechnology weekly", "y"),
     ])]);
-    let options = SyncOptions {
-        companies: vec!["Initech".to_owned()],
-        ..SyncOptions::default()
-    };
+    let companies = ["Initech".to_owned()];
     assert_eq!(
-        subjects(&server.sync(&HashMap::new(), &options).await),
+        subjects(&server.sync(&HashMap::new(), &companies).await),
         ["Your documents"]
     );
 }
@@ -724,18 +670,14 @@ async fn mail_from_before_a_company_was_added_is_found_later() {
         mail(3, "a@acme.example", "Interview invitation", "known"),
         mail(4, "friend@mail.example", "Dinner", "private"),
     ])]);
-    let with = |names: &[&str]| SyncOptions {
-        companies: names.iter().map(|name| (*name).to_owned()).collect(),
-        ..SyncOptions::default()
-    };
-    let first = server.sync(&HashMap::new(), &with(&["Acme"])).await;
+    let first = server.sync(&HashMap::new(), &["Acme".to_owned()]).await;
     assert_eq!(subjects(&first), ["Interview invitation"]);
 
     // Long after, when thirty days back no longer reach the message.
     let later = "2027-03-01T12:00:00Z".parse().unwrap();
-    let options = with(&["ACME", "Initech"]);
+    let companies = ["ACME", "Initech"].map(str::to_owned);
     let known = checkpoints(&first);
-    let second = sync_over(&server, &account(), PASSWORD, &known, &options, later)
+    let second = sync_over(&server, &account(), PASSWORD, &known, &companies, later)
         .await
         .unwrap();
     assert_eq!(subjects(&second), ["Initech: your documents"]);
@@ -747,7 +689,7 @@ async fn mail_from_before_a_company_was_added_is_found_later() {
     );
 
     // Once found, the older mail is left alone.
-    let third = server.sync(&checkpoints(&second), &options).await;
+    let third = server.sync(&checkpoints(&second), &companies).await;
     assert_eq!((third[0].read, third[0].replies.len()), (0, 0));
     let searches = |server: &Server| {
         let log = server.log();
@@ -762,17 +704,14 @@ async fn mail_from_the_own_domain_of_a_company_is_found_now_and_later() {
         mail(1, "Jane Doe <jane@initech.example>", "Tuesday at 10?", "x"),
         mail(2, "Jane Doe <jane@gmail.com>", "Tuesday at 10?", "private"),
     ])]);
-    let options = SyncOptions {
-        companies: vec!["Initech Ltd".to_owned()],
-        ..SyncOptions::default()
-    };
-    let now = server.sync(&HashMap::new(), &options).await;
+    let companies = ["Initech Ltd".to_owned()];
+    let now = server.sync(&HashMap::new(), &companies).await;
     assert_eq!(now[0].replies.len(), 1);
     assert_eq!(now[0].replies[0].from_address, "jane@initech.example");
 
-    let before = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let before = server.sync(&HashMap::new(), &[]).await;
     assert_eq!(subjects(&before), Vec::<&str>::new());
-    let later = server.sync(&checkpoints(&before), &options).await;
+    let later = server.sync(&checkpoints(&before), &companies).await;
     assert_eq!(later[0].replies, now[0].replies);
 }
 
@@ -784,17 +723,14 @@ async fn a_search_for_a_new_company_that_fails_is_done_again() {
         "Initech: your documents",
         "x",
     )])]);
-    let first = server.sync(&HashMap::new(), &SyncOptions::default()).await;
-    let options = SyncOptions {
-        companies: vec!["Initech".to_owned()],
-        ..SyncOptions::default()
-    };
+    let first = server.sync(&HashMap::new(), &[]).await;
+    let companies = ["Initech".to_owned()];
     let known = checkpoints(&first);
     let cut = server.clone().with(Fault::CutFetch);
-    let second = cut.sync(&known, &options).await;
+    let second = cut.sync(&known, &companies).await;
     assert_eq!(second[0].checkpoint, None);
     assert!(second[0].error.is_some());
-    let third = server.sync(&known, &options).await;
+    let third = server.sync(&known, &companies).await;
     assert_eq!(subjects(&third), ["Initech: your documents"]);
 }
 
@@ -817,7 +753,7 @@ async fn only_the_start_of_a_large_message_is_downloaded() {
         "Interview",
         &body,
     )])]);
-    let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let reads = server.sync(&HashMap::new(), &[]).await;
     assert_eq!(server.bodies(), ["UID FETCH 1 (UID BODY.PEEK[]<0.262144>)"]);
     assert_eq!(reads[0].replies[0].signal, Signal::Interview);
     assert_eq!(reads[0].replies[0].snippet.chars().count(), 500);
@@ -829,7 +765,7 @@ async fn a_large_folder_is_read_in_batches() {
         .map(|n| mail(n * 2, "a@shop.example", "News", "x"))
         .collect();
     let server = Server::new(vec![inbox(mails)]);
-    let reads = server.sync(&HashMap::new(), &SyncOptions::default()).await;
+    let reads = server.sync(&HashMap::new(), &[]).await;
     assert_eq!(
         (
             reads[0].read,
@@ -875,8 +811,8 @@ fn a_checkpoint_survives_being_stored() {
 #[test]
 fn a_sync_can_run_on_any_thread() {
     fn send<T: Send>(_: T) {}
-    let (account, known, options) = (account(), HashMap::new(), SyncOptions::default());
-    send(sync(&account, PASSWORD, &known, &options));
+    let (account, known) = (account(), HashMap::new());
+    send(sync(&account, PASSWORD, &known, &[]));
     send(test_login(&account, PASSWORD));
 }
 
@@ -910,11 +846,10 @@ async fn greenmail_end_to_end() {
     .await;
 
     let tls = trusting_anything(&account).unwrap();
-    let options = SyncOptions::default();
 
     // The library itself refuses this certificate.
     assert!(matches!(
-        sync(&account, "secret", &HashMap::new(), &options).await,
+        sync(&account, "secret", &HashMap::new(), &[]).await,
         Err(MailError::Connect { .. })
     ));
     let wrong = test_login_over(&tls, &account, "wrong").await;
@@ -929,7 +864,7 @@ async fn greenmail_end_to_end() {
         &account,
         "secret",
         &HashMap::new(),
-        &options,
+        &[],
         Timestamp::now(),
     )
     .await
@@ -953,7 +888,7 @@ async fn greenmail_end_to_end() {
         &account,
         "secret",
         &checkpoints(&first),
-        &options,
+        &[],
         Timestamp::now(),
     )
     .await

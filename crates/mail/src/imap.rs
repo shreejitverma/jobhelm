@@ -191,15 +191,10 @@ impl<S: Connection> Session<S> {
         Ok(found)
     }
 
-    /// Messages that arrived on or after `since`, and before `before` if given.
-    pub(crate) async fn arrived(
-        &mut self,
-        since: Date,
-        before: Option<Date>,
-    ) -> Result<BTreeSet<u32>, MailError> {
-        let day = |date: Date| date.strftime("%d-%b-%Y").to_string();
-        let before = before.map_or_default(|date| format!(" BEFORE {}", day(date)));
-        self.search(&format!("SINCE {}{before}", day(since))).await
+    /// Messages that arrived on or after `since`.
+    pub(crate) async fn arrived(&mut self, since: Date) -> Result<BTreeSet<u32>, MailError> {
+        let criteria = format!("SINCE {}", since.strftime("%d-%b-%Y"));
+        self.search(&criteria).await
     }
 
     /// Messages numbered above `last`.

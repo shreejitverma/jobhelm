@@ -47,9 +47,9 @@ fn close_unlisted(&mut self, source: &str, since: Timestamp, now: Timestamp) -> 
 fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
 fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
 fn set_description(&mut self, job_id: i64, description: &str) -> Result<Job>;      // fetched on its own; an empty one from a later read does not replace it
-// Applications. Every stage change is recorded in history.
+// Applications. Every stage change is recorded in history. An undone one is removed from it.
 fn add_application(&mut self, draft: &ApplicationDraft, now: Timestamp) -> Result<Application>;
-fn update_application(&mut self, id: i64, update: &ApplicationUpdate, now: Timestamp) -> Result<Application>; // a draft and the updated_at it was made from
+fn update_application(&mut self, id: i64, update: &ApplicationUpdate, now: Timestamp) -> Result<Application>; // a draft, the updated_at it was made from, and for an Undo the updated_at of the change it reverses
 fn delete_application(&mut self, id: i64, updated_at: Timestamp) -> Result<()>;
 fn applications(&self) -> Result<Vec<Application>>;
 fn history(&self, application_id: i64) -> Result<Vec<StageChange>>;
@@ -79,7 +79,10 @@ A job can have one application.
 An update and a delete name the `updated_at` of the version the user was looking at.
 When the application has changed since, `update_application` and `delete_application` do nothing and answer with a conflict, checked in the same transaction.
 So a page left open, or a late Undo, never overwrites or deletes newer data.
-The web app then keeps what was typed, shows what changed elsewhere, and asks which to keep.
+Undo says that a move did not happen, so it removes that move from the history in the same transaction, and no count includes it.
+It is refused as a conflict when that move is not the newest one any more.
+A move backwards made by hand is recorded like any other, because a real process can go back.
+After a conflict the web app keeps what was typed, shows what changed elsewhere, and asks which to keep.
 
 `CompanyName` is the one way to compare a company's name: whole words, without case, punctuation, or an ending such as "Ltd".
 The mail filter and the matching both use it, so they recognise the same employers.
@@ -121,9 +124,8 @@ Recruitee boards stop being public on 10 February 2027.
 pub struct Account { pub address: String, pub host: String, pub port: u16 }
 pub fn choose_host(address: &str, given: &str) -> Result<String, HostError>; // `given` can be empty for a well-known provider
 pub struct Checkpoint { pub uid_validity: u32, pub last_uid: u32, pub since: Date, pub companies: Vec<String> }
-pub struct SyncOptions { pub companies: Vec<String>, pub days: u32, pub include_spam: bool } // Default: no companies, 30 days, no spam
 pub struct FolderRead { pub folder: String, pub replies: Vec<Reply>, pub read: usize, pub checkpoint: Option<Checkpoint>, pub error: Option<String> }
-pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, options: &SyncOptions) -> Result<Vec<FolderRead>, MailError>;
+pub async fn sync(account: &Account, password: &str, checkpoints: &HashMap<String, Checkpoint>, companies: &[String]) -> Result<Vec<FolderRead>, MailError>; // the first read goes 30 days back
 pub async fn test_login(account: &Account, password: &str) -> Result<Vec<String>, MailError>;
 pub fn is_job_mail(from_address: &str, from_name: &str, subject: &str, companies: &[String]) -> bool;
 pub fn classify(subject: &str, body: &str) -> Signal;
@@ -132,7 +134,9 @@ pub fn classify(subject: &str, body: &str) -> Signal;
 TLS only. Folders are opened with `EXAMINE`; fetches use `BODY.PEEK`.
 An address at a well-known provider only signs in to that provider's servers, whatever server is asked for, so a mistake cannot send its password elsewhere.
 Headers decide what is job mail, and no other body is downloaded.
-Job mail comes from a hiring service, or has a subject about an application, or comes from an employer the user tracks: it names that employer, or is from the employer's own domain.
+Job mail comes from a hiring service, or has a subject about an application, or comes from an employer the user tracks: it names that employer in the sender's name or the subject, or is from the employer's own domain.
+LinkedIn, GitHub, Substack, Medium, and beehiiv name employers in mail about other people, so their mail counts only when the user tracks that service itself.
+LinkedIn's replies about the user's own applications and messages are the exception.
 A domain that many employers or people share, such as `greenhouse.io` or `gmail.com`, never counts as an employer's own.
 Nothing that is read leaves this computer.
 Where the server can tell, as Gmail can, mail the user sent is left out of every search.
@@ -231,7 +235,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | `GET /refresh` | | `RefreshStatus` (running, done, total, added, skipped, failures) |
 | `GET /applications` | | `Application[]` |
 | `POST /applications` | `ApplicationDraft` | `Application` |
-| `PUT /applications/{id}` | `ApplicationUpdate`: a draft with the `updated_at` it was made from | `Application`; 409 when it has changed since |
+| `PUT /applications/{id}` | `ApplicationUpdate`: a draft with the `updated_at` it was made from, and for an Undo `undoes`, the `updated_at` of the change it reverses | `Application`; 409 when it has changed since |
 | `DELETE /applications/{id}` | `updated_at` of the version to delete | 204; 409 when it has changed since |
 | `GET /applications/{id}/history` | | `StageChange[]` |
 | `GET /overview` | | `Overview` |

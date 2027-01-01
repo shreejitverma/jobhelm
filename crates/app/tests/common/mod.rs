@@ -31,7 +31,7 @@ use jobhelm_app::{
     services::{AiConnection, BoardRules, ServiceError, ServiceResult, Services},
 };
 use jobhelm_core::{Posting, Reply, Signal, Store};
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_mail::{Account, Checkpoint, FolderRead};
 use jobhelm_sources::{BoardRead, CatalogEntry};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -173,11 +173,11 @@ impl Services for FakeServices {
         _account: &Account,
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
-        options: &SyncOptions,
+        companies: &[String],
     ) -> ServiceResult<Vec<FolderRead>> {
         self.mail_reads.lock().unwrap().push(MailRead {
             checkpoints: checkpoints.clone(),
-            companies: options.companies.clone(),
+            companies: companies.to_vec(),
             password: password.expose().to_owned(),
         });
         self.mail.lock().unwrap().clone()

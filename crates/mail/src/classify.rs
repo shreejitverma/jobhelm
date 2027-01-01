@@ -44,8 +44,10 @@ static OFFER: Pattern = Pattern::new(
 /// Things that are offered without being a job.
 static OFFERED_OTHER: Pattern = Pattern::new(
     r"\b(offer\ you | offering\ you | selected | chosen | successful)\b.{0,70}\b(interview\w* | call | chat | slot | discount | free | trial | assessment | feedback
-        | voucher | coupon | coaching | opportunity\ to\ (meet | speak | talk | discuss | interview) | next\ (stage | round | step) | shortlist\w*
-        | (following | available | these | some | several)\ (times | dates | slots) | (technical | skills? | aptitude | online | written | practical | typing | coding)\ (test | exercise | task))\b",
+        | voucher | coupon | coaching | opportunity\ to\ (meet | speak | talk | discuss | interview | attend | visit | take\ part) | next\ (stage | round | step) | shortlist\w*
+        | (following | available | these | some | several)\ (times | dates | slots) | (technical | skills? | aptitude | online | written | practical | typing | coding)\ (test | exercise | task)
+        | open\ (day | evening | house) | (insight | taster)\ day | (careers? | recruitment)\ (event | fair | day) | webinar | workshop)\b
+    | \b(offer | offering)\ you\ (\w+\ ){0,3}(dates | times | slots)\b",
 );
 static OFFER_SUBJECT: Pattern = Pattern::new(
     r"\b(job\ offer | offer\ letter | letter\ of\ offer | offer\ of\ (employment | a\ (job | place | position | role)) | employment\ offer | formal\ offer | your\ offer | contract\ of\ employment | employment\ contract)\b
@@ -64,13 +66,12 @@ static REJECTION: Pattern = Pattern::new(
     | \b(mov\w+ | go(ing | ne)? | went | proceed\w* | progress\w* | continu\w+)\ (forward\ |ahead\ )?with\ (candidates? | applicants? | someone | people)\ (else | who | whose | that | with)\b
     | \b(in | go(ing | ne)? | mov\w+ | took | taken)\ (in\ )?(a | another)\ different\ direction\b | \b(in | go(ing)?)\ another\ direction\b
     | \b(not | won't | unable\ to | cannot | can't)\ (be\ )?(able\ to\ )?(invit(e | ing) | interview(ing)? | shortlist(ing)? | select(ing)? | hir(e | ing) | offer(ing)?)\ you\ (to | for | an?\b | the\b | on\ this | at\ this)
-    | \b(have | has | had)\ (now\ |already\ |since\ |just\ |recently\ )*(filled | closed | appointed\ (someone\ )?(to | for))\ (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\b
+    | \b(have | has | had)\ (now\ |already\ |since\ |just\ |recently\ )*(filled | appointed\ (someone\ )?(to | for))\ (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\b
     | \b(chosen | selected | decided | offered | appointed | pursu\w+ | hired | shortlisted | favou?r\ of)\b.{0,60}\b(another | other | different | stronger | internal | more\ (suitable | qualified | experienced))\ (candidate | applicant | individual)s?\b
     | \b(candidates? | applicants? | others | someone)\ (who | whose)\b.{0,60}\b(more\ closely | closer | better | more\ relevant | stronger)\b
     | \b(application | candidacy | interview | you)\b.{0,50}\b(was | were | has | have | is | are | been)\b.{0,20}\b(unsuccessful | not\ (been\ )?(successful | selected | shortlisted | chosen | accepted) | declined | rejected)\b
     | \bnot\ (be\ )?(been\ )?(successful | selected | shortlisted | chosen)\ (for | on | to | in | at)\b
-    | \b((position | role | vacancy | post | job | opening)\ has | (positions | roles | vacancies | posts | jobs | openings)\ have)\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?(filled | closed | cancelled | canceled | withdrawn)\b
-    | \b(position | role | vacancy | post | job | opening)\ is\ no\ longer\ (available | open)
+    | \b((position | role | vacancy | post | job | opening)\ has | (positions | roles | vacancies | posts | jobs | openings)\ have)\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?(filled | cancelled | canceled | withdrawn)\b
     | \bregret\ to\ (inform | advise | tell | say | let | notify)\b | \bregret\ that\ (we | your | you)\b
     | \b(unable | not\ able | not\ in\ a\ position | not\ going)\ to\ (offer | extend)\b.{0,30}\b(position | role | job | post | place | offer | interview | employment | internship | placement | apprenticeship)\b
     | \bnot\ (be\ )?(offering | extending | making)\ (you\ )?(an?\ |the\ )?(offer | position | role | job | place | interview)\b
@@ -85,8 +86,27 @@ static REJECTION_TRAP: Pattern = Pattern::new(
         | (cannot | can't | unable\ to | not\ able\ to)\ (proceed | progress | continue | move | take | go | consider)\b.{0,80}\b(until | unless | without) | application\ (window | period | deadline))\b",
 );
 static REJECTION_SUBJECT: Pattern = Pattern::new(
-    r"\b(unsuccessful | not\ (been\ )?(selected | successful | shortlisted) | regret | (position | role | vacancy)\ (has\ been\ |is\ )?(filled | closed)
+    r"\b(unsuccessful | not\ (been\ )?(selected | successful | shortlisted) | regret | (position | role | vacancy)\ (has\ been\ |is\ )?filled
         | application\ (was\ |has\ been\ )?(declined | rejected))\b",
+);
+
+/// Closed to new applicants, or to this one too: only the rest of the message tells.
+static CLOSED: Pattern = Pattern::new(
+    r"\b(have | has | had)\ (now\ |already\ |since\ |just\ |recently\ )*closed\ (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\b
+    | \b((position | role | vacancy | post | job | opening)\ has | (positions | roles | vacancies | posts | jobs | openings)\ have)\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?closed\b
+    | \b(position | role | vacancy | post | job | opening)\ is\ no\ longer\ (available | open)\b",
+);
+static CLOSED_SUBJECT: Pattern =
+    Pattern::new(r"\b(position | role | vacancy)\ (has\ been\ |is\ )?closed\b");
+/// What an employer still does with the applications it has.
+static GOES_ON: Pattern = Pattern::new(
+    r"\b(for | to)\ ((new | further | more | any | all | other | online)\ )*(applications? | applicants | submissions | entries)\b
+    | \b(reviewing | assessing | considering | screening | sifting | shortlist\w*)\b
+    | \b(will | shall | 'll)\ (\w+\ ){0,2}(be\ (in\ touch | in\ contact | contacted | notified | informed | reviewed | considered | assessed | invited | made)
+        | contact | get\ back | get\ in\ touch | let\ you\ know | hear | update | notify | inform | reply | respond | write | email | call | review | assess | consider | read | begin | start | interview | decide)\b
+    | \b(aim | hope | expect | plan)\ to\ (\w+\ )?(be\ in\ touch | contact | get\ back | let\ you\ know | reply | respond | review | interview | decide | make)\b
+    | \binterviews?\ (will | are | is | take)\b | \bnext\ (steps? | stage | round | part)\b | \bin\ due\ course\b
+    | \b(once | after | until | when)\b.{0,30}\bclosed\b",
 );
 
 static ASSESSMENT: Pattern = Pattern::new(
@@ -149,7 +169,7 @@ static RECEIVED_SUBJECT: Pattern = Pattern::new(
 );
 
 #[cfg(test)]
-static ALL: [&Pattern; 20] = [
+static ALL: [&Pattern; 23] = [
     &HYPOTHETICAL,
     &POLITE,
     &NEGATED,
@@ -160,6 +180,9 @@ static ALL: [&Pattern; 20] = [
     &REJECTION,
     &REJECTION_TRAP,
     &REJECTION_SUBJECT,
+    &CLOSED,
+    &CLOSED_SUBJECT,
+    &GOES_ON,
     &ASSESSMENT,
     &ASSESSMENT_TRAP,
     &ASSESSMENT_SUBJECT,
@@ -185,10 +208,12 @@ pub fn classify(subject: &str, body: &str) -> Signal {
     let any = |test: &dyn Fn(&str) -> bool| sentences.iter().any(|sentence| test(sentence));
     let titled =
         |pattern: &Pattern, trap: &Pattern| pattern.is_match(&subject) && !trap.is_match(&subject);
+    let goes_on = GOES_ON.is_match(&subject) || any(&|sentence| GOES_ON.is_match(sentence));
+    let is_over = !goes_on && (CLOSED_SUBJECT.is_match(&subject) || any(&is_closed));
 
     if any(&is_offer) {
         Signal::Offer
-    } else if any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject) {
+    } else if any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject) || is_over {
         Signal::Rejection
     } else if titled(&OFFER_SUBJECT, &OFFER_SUBJECT_TRAP) {
         Signal::Offer
@@ -225,6 +250,10 @@ fn is_offer(sentence: &str) -> bool {
 
 fn is_rejection(sentence: &str) -> bool {
     REJECTION.is_match(sentence) && !REJECTION_TRAP.is_match(sentence) && !is_hypothetical(sentence)
+}
+
+fn is_closed(sentence: &str) -> bool {
+    CLOSED.is_match(sentence) && !REJECTION_TRAP.is_match(sentence) && !is_hypothetical(sentence)
 }
 
 fn is_assessment(sentence: &str) -> bool {
