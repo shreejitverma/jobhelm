@@ -448,6 +448,18 @@ export const m = {
         : `Took back ${count(removed, "application", "applications")}.`,
   },
 
+  quit: {
+    button: "Quit JobHelm",
+    title: "Quit now?",
+    anyway: "Quit anyway",
+    wait: "Wait",
+    stopped: "JobHelm has stopped",
+    saved: "Everything is saved. You can close this tab.",
+    againTitle: "To open it again",
+    again:
+      "Open JobHelm from your apps. If it is not there, type jobhelm in a terminal. Then reload this page, or let JobHelm open a new one.",
+  },
+
   backup: {
     title: "Save a backup",
     body: "One file with everything in JobHelm, except passwords and keys. Keep it somewhere else, such as a USB stick.",

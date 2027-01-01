@@ -10,6 +10,7 @@ import { ImportLinks } from "../app/imports.tsx";
 import { Licenses } from "../app/licenses.tsx";
 import { LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail, MailAccounts } from "../app/mail.tsx";
+import { QuitButton } from "../app/quit.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
 import { today } from "../lib/format.ts";
 import { ANYTHING, setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
@@ -53,6 +54,9 @@ export function SettingsPage() {
               </li>
             ))}
           </ul>
+          <div className="mt-3 nav:mt-6 nav:border-t nav:pt-4">
+            <QuitButton />
+          </div>
         </nav>
         <section aria-label={m.settings.sections[section]} className="max-w-3xl min-w-0 space-y-6">
           <Content />

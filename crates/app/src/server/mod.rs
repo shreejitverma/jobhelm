@@ -26,9 +26,11 @@ pub fn router(app: App, assets: AssetSource) -> Router {
         .layer(middleware::from_fn(guard::check))
 }
 
-/// Serves until the process ends.
-pub async fn serve(listener: TcpListener, router: Router) -> io::Result<()> {
-    axum::serve(listener, router).await
+/// Serves until the user quits. Requests that are running are finished.
+pub async fn serve(listener: TcpListener, router: Router, app: App) -> io::Result<()> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move { app.until_quit().await })
+        .await
 }
 
 impl IntoResponse for Problem {

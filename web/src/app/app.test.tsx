@@ -150,3 +150,18 @@ describe("Settings", () => {
     expect(localStorage.getItem("jobhelm.theme")).toBe('"light"');
   });
 });
+
+describe("quitting", () => {
+  it("asks first while boards are being read, and then says how to come back", async () => {
+    const server = useServer();
+    const { user } = open("#/settings?section=boards");
+    await user.click(await screen.findByRole("button", { name: m.refresh.button }));
+    await user.click(screen.getByRole("button", { name: m.quit.button }));
+    const question = within(await screen.findByRole("alertdialog"));
+    expect(question.getByText(/still checking your job boards/)).toBeVisible();
+    await user.click(question.getByRole("button", { name: m.quit.anyway }));
+    expect(await screen.findByRole("heading", { name: m.quit.stopped })).toHaveFocus();
+    expect(screen.getByText(m.quit.again)).toBeVisible();
+    expect(changes(server).at(-1)).toMatchObject({ path: "/quit", body: { anyway: true } });
+  });
+});

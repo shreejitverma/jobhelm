@@ -17,6 +17,7 @@ mod problem;
 pub mod secrets;
 pub mod server;
 pub mod services;
+pub mod shortcut;
 mod state;
 
 pub use problem::{Kind, Problem};

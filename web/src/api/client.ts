@@ -253,6 +253,7 @@ export const api = {
   backupAddress: "/api/backup",
   checkBackup: (file: File) => json<BackupSummary>("POST", "/restore/check", { raw: file }),
   restore: (file: File) => json<RestoreDone>("POST", "/restore", { raw: file }),
+  quit: (anyway: boolean) => empty("POST", "/quit", { body: { anyway } }),
   licenses: async (): Promise<string> => (await send("GET", "/licenses")).text(),
 
   exportCsv: async (): Promise<Blob> => (await send("GET", "/export")).blob(),

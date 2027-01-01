@@ -1708,3 +1708,37 @@ async fn a_word_can_be_called_right_and_wrong_again() {
     desk.delete("/api/cv/words/custoemrs").await;
     assert_eq!(asked().await, ["custoemrs"]);
 }
+
+#[tokio::test]
+async fn quitting_asks_first_when_something_is_running() {
+    let desk = Desk::new();
+    desk.board("greenhouse:acme", Ok(board_read(&[], true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let gate: &Semaphore = &desk.services.gate;
+    gate.forget_permits(gate.available_permits());
+    desk.post("/api/refresh", json!({})).await;
+    let busy = desk.post("/api/quit", json!({})).await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    assert!(busy.error().contains("still checking your job boards"));
+    let waiting = tokio::time::timeout(Duration::from_millis(20), desk.app.until_quit());
+    assert!(waiting.await.is_err(), "it has not quit");
+
+    let stopped = desk.post("/api/quit", json!({ "anyway": true })).await;
+    assert_eq!(stopped.status, StatusCode::NO_CONTENT);
+    desk.app.until_quit().await;
+}
+
+#[tokio::test]
+async fn the_server_ends_after_quitting() {
+    let desk = Desk::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let serving = tokio::spawn(server::serve(
+        listener,
+        desk.router.clone(),
+        desk.app.clone(),
+    ));
+    desk.post("/api/quit", json!({})).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), serving).await;
+    ended.unwrap().unwrap().unwrap();
+}

@@ -22,10 +22,14 @@ use crate::{
     secrets::Secrets,
     server::{self, AssetSource},
     services::Services,
+    shortcut::{self, Target},
     state::blocking,
 };
 
 const DATABASE: &str = "jobhelm.db";
+const DEFAULT_PORT: u16 = 4627;
+/// How long requests that are still running may hold up the end.
+const LAST_REQUESTS: Duration = Duration::from_secs(5);
 
 /// Your whole job search in one free, private app.
 ///
@@ -37,14 +41,39 @@ pub struct Cli {
     #[arg(long, global = true, env = "JOBHELM_DATA_DIR", value_name = "FOLDER")]
     pub data_dir: Option<PathBuf>,
     /// The port to use on this computer.
-    #[arg(long, default_value_t = 4627)]
+    #[arg(long, default_value_t = DEFAULT_PORT)]
     pub port: u16,
     /// Do not open the browser.
     #[arg(long)]
     pub no_open: bool,
+    /// Start on its own and return at once. The shortcut uses this.
+    #[arg(long, hide = true)]
+    pub background: bool,
+    /// Show problems in a window, because there is no terminal.
+    #[arg(long, hide = true)]
+    pub in_background: bool,
     /// What to do.
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Cli {
+    /// This program with the options that decide which JobHelm it opens.
+    fn target(&self) -> io::Result<Target> {
+        let mut options = Vec::new();
+        if let Some(folder) = &self.data_dir {
+            options.push("--data-dir".to_owned());
+            options.push(std::path::absolute(folder)?.display().to_string());
+        }
+        if self.port != DEFAULT_PORT {
+            options.push("--port".to_owned());
+            options.push(self.port.to_string());
+        }
+        Ok(Target {
+            program: std::env::current_exe()?,
+            options,
+        })
+    }
 }
 
 /// What JobHelm can do without the browser.
@@ -77,6 +106,12 @@ pub enum Command {
     Restore {
         /// A file made with "backup".
         file: PathBuf,
+    },
+    /// Add JobHelm to your apps, so you can open it without a terminal.
+    Shortcut {
+        /// Take it away again.
+        #[arg(long)]
+        remove: bool,
     },
     /// Show where your data is kept.
     Where,
@@ -121,62 +156,85 @@ pub struct Parts {
 
 /// Does what the command line asks for. Results go to `out`.
 pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode, Problem> {
+    let itself = |error: io::Error| internal("JobHelm could not start", &error);
     let folder = data_folder(cli.data_dir.as_deref())?;
-    if matches!(cli.command, Some(Command::Where)) {
-        print(out, &format!("{}\n", folder.join(DATABASE).display()))?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if matches!(cli.command, Some(Command::Licenses)) {
-        print(out, &crate::licenses())?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let Parts {
-        services,
-        secrets,
-        assets,
-        open_browser,
-    } = parts;
-    let Some(command) = cli.command else {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
-        let listener = match TcpListener::bind(address).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                let url = running_copy(address, &error).await?;
-                print(out, &format!("JobHelm is already running at {url}\n"))?;
-                if cli.data_dir.is_some() {
-                    print(out, "It may be using a different data folder.\n")?;
-                }
-                show(out, &url, cli.no_open, open_browser)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-        };
-        let app = open_app(&folder, services, &secrets)?;
-        let url = address_of(&listener)?;
-        print(out, &format!("JobHelm is running at {url}\n"))?;
-        print(out, "Keep this window open. Press Ctrl+C to stop.\n")?;
-        show(out, &url, cli.no_open, open_browser)?;
-        // Unpacking the list of employers takes a moment. Do it before someone waits.
-        tokio::task::spawn_blocking(|| jobhelm_sources::search_directory("a", 1));
-        let serving = server::serve(listener, server::router(app, assets));
-        // Every change is complete or not there at all, so stopping at once is safe.
-        tokio::select! {
-            result = serving => result.map_err(|error| internal("JobHelm had to stop", &error))?,
-            result = tokio::signal::ctrl_c() => {
-                result.map_err(|error| internal("JobHelm cannot listen for Ctrl+C", &error))?;
-            }
+    let target = cli.target().map_err(itself)?;
+    match cli.command {
+        Some(Command::Where) => print(out, &format!("{}\n", folder.join(DATABASE).display()))?,
+        Some(Command::Licenses) => print(out, &crate::licenses())?,
+        Some(Command::Shortcut { remove }) => {
+            let home = directories::BaseDirs::new().ok_or_else(no_home)?;
+            let done = if remove {
+                shortcut::remove(home.home_dir())?
+            } else {
+                shortcut::create(&target, home.home_dir())?
+            };
+            print(out, &format!("{done}\n"))?;
         }
-        return Ok(ExitCode::SUCCESS);
+        None if cli.background => shortcut::start_in_background(&target).map_err(itself)?,
+        None => start(cli, &folder, parts, out).await?,
+        Some(command) => {
+            let app = open_app(&folder, parts.services, &parts.secrets)?;
+            return perform(command, &app, out).await;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Starts the server and opens the browser. When JobHelm is running already,
+/// only the browser is opened.
+async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Result<(), Problem> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
+    let listener = match TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            let url = running_copy(address, &error).await?;
+            print(out, &format!("JobHelm is already running at {url}\n"))?;
+            if cli.data_dir.is_some() {
+                print(out, "It may be using a different data folder.\n")?;
+            }
+            return show(out, &url, cli.no_open, parts.open_browser);
+        }
     };
-    let app = open_app(&folder, services, &secrets)?;
+    let app = open_app(folder, parts.services, &parts.secrets)?;
+    let url = address_of(&listener)?;
+    print(out, &format!("JobHelm is running at {url}\n"))?;
+    print(
+        out,
+        "Keep this window open. Press Ctrl+C to stop, or choose Quit in Settings.\n",
+    )?;
+    show(out, &url, cli.no_open, parts.open_browser)?;
+    // Unpacking the list of employers takes a moment. Do it before someone waits.
+    tokio::task::spawn_blocking(|| jobhelm_sources::search_directory("a", 1));
+    let router = server::router(app.clone(), parts.assets);
+    let serving = server::serve(listener, router, app.clone());
+    let give_up = async {
+        app.until_quit().await;
+        tokio::time::sleep(LAST_REQUESTS).await;
+    };
+    // Every change is complete or not there at all, so stopping at once is safe.
+    tokio::select! {
+        result = serving => result.map_err(|error| internal("JobHelm had to stop", &error))?,
+        () = give_up => {}
+        result = tokio::signal::ctrl_c() => {
+            result.map_err(|error| internal("JobHelm cannot listen for Ctrl+C", &error))?;
+        }
+    }
+    // Waits for a change that is being written, and leaves one tidy file.
+    app.with_store(Store::tidy_up).await
+}
+
+/// Does one thing with the stored data.
+async fn perform(command: Command, app: &App, out: &mut dyn Write) -> Result<ExitCode, Problem> {
     match command {
-        Command::Refresh => refresh(&app, out).await,
+        Command::Refresh => refresh(app, out).await,
         Command::Mail {
             command: MailCommand::Sync,
-        } => sync_mail(&app, out).await,
+        } => sync_mail(app, out).await,
         Command::Cv {
             command: CvCommand::Check { file, job },
-        } => check_cv(&app, &file, job.as_deref(), out).await,
-        Command::List => list(&app, out).await,
+        } => check_cv(app, &file, job.as_deref(), out).await,
+        Command::List => list(app, out).await,
         Command::Export => {
             let applications = app.with_store(|store| store.applications()).await?;
             let csv = export::csv(&applications)
@@ -192,7 +250,7 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
             Ok(ExitCode::SUCCESS)
         }
         Command::Restore { file } => {
-            let done = data::restore_file(&app, file).await?;
+            let done = data::restore_file(app, file).await?;
             let held = format!(
                 "{}, {}, and {}",
                 count(done.now.applications, "application", "applications"),
@@ -207,7 +265,7 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
             Ok(ExitCode::SUCCESS)
         }
         // Answered before anything was opened.
-        Command::Where | Command::Licenses => Ok(ExitCode::SUCCESS),
+        Command::Where | Command::Licenses | Command::Shortcut { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -219,12 +277,14 @@ fn data_folder(chosen: Option<&Path>) -> Result<PathBuf, Problem> {
     }
     directories::ProjectDirs::from("", "", "JobHelm")
         .map(|folders| folders.data_dir().to_owned())
-        .ok_or_else(|| {
-            Problem::new(
-                Kind::Internal,
-                "JobHelm cannot find your home folder. Choose a folder with --data-dir.",
-            )
-        })
+        .ok_or_else(no_home)
+}
+
+fn no_home() -> Problem {
+    Problem::new(
+        Kind::Internal,
+        "JobHelm cannot find your home folder. Choose a folder with --data-dir.",
+    )
 }
 
 /// Opens the data folder, which only this user of the computer can read.

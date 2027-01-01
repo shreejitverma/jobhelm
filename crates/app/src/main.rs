@@ -7,7 +7,7 @@ use jobhelm_app::{
     cli::{self, Cli, Parts},
     live::Live,
     secrets::Keychain,
-    server,
+    server, shortcut,
 };
 
 /// How long unfinished work may hold up the end of the program.
@@ -15,6 +15,7 @@ const LAST_MOMENTS: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let in_background = cli.in_background || cli.background;
     let services = match Live::new() {
         Ok(services) => services,
         Err(error) => {
@@ -38,6 +39,9 @@ fn main() -> ExitCode {
     let result = runtime.block_on(cli::run(cli, parts, &mut io::stdout()));
     runtime.shutdown_timeout(LAST_MOMENTS);
     result.unwrap_or_else(|problem| {
+        if in_background {
+            shortcut::show_problem(&problem.message);
+        }
         eprintln!("{problem}");
         ExitCode::FAILURE
     })

@@ -31,6 +31,7 @@ struct Inner {
     mail: tokio::sync::Mutex<()>,
     places: Mutex<Places>,
     last_board: Mutex<Option<LastBoard>>,
+    quitting: tokio::sync::watch::Sender<bool>,
 }
 
 impl App {
@@ -50,6 +51,7 @@ impl App {
             mail: tokio::sync::Mutex::default(),
             places: Mutex::default(),
             last_board: Mutex::default(),
+            quitting: tokio::sync::watch::Sender::new(false),
         }))
     }
 
@@ -96,6 +98,33 @@ impl App {
     /// The board that was read last for a single job.
     pub(crate) fn last_board(&self) -> MutexGuard<'_, Option<LastBoard>> {
         lock(&self.0.last_board)
+    }
+
+    /// Ends the program, unless it is in the middle of something and the user
+    /// has not said to stop anyway.
+    pub fn quit(&self, anyway: bool) -> Result<(), Problem> {
+        let busy = if self.refresh_state().running {
+            Some("JobHelm is still checking your job boards.")
+        } else if self.0.mail.try_lock().is_err() {
+            Some("JobHelm is still checking your email.")
+        } else {
+            None
+        };
+        if let Some(busy) = busy.filter(|_| !anyway) {
+            return Err(Problem::new(
+                Kind::Conflict,
+                format!("{busy} Nothing is lost if you stop now: it checks again next time."),
+            ));
+        }
+        self.0.quitting.send_replace(true);
+        Ok(())
+    }
+
+    /// Returns once the user has quit.
+    pub async fn until_quit(&self) {
+        let mut quitting = self.0.quitting.subscribe();
+        // The sender lives as long as this app, so waiting cannot fail.
+        let _ = quitting.wait_for(|quitting| *quitting).await;
     }
 
     pub(crate) fn mail_turn(&self) -> &tokio::sync::Mutex<()> {

@@ -15,7 +15,7 @@ use common::{Desk, KEY, PASSWORD, application, change};
 use serde_json::json;
 
 /// Every route that changes something.
-const CHANGES: [(Method, &str); 35] = [
+const CHANGES: [(Method, &str); 36] = [
     (Method::POST, "/api/jobs/1/hidden"),
     (Method::POST, "/api/boards"),
     (Method::DELETE, "/api/boards/greenhouse:acme"),
@@ -47,6 +47,7 @@ const CHANGES: [(Method, &str); 35] = [
     (Method::PUT, "/api/cvs/1/answers"),
     (Method::POST, "/api/cv/words"),
     (Method::DELETE, "/api/cv/words/acmeo"),
+    (Method::POST, "/api/quit"),
     (Method::POST, "/api/import"),
     (Method::DELETE, "/api/import/1"),
     (Method::POST, "/api/restore"),

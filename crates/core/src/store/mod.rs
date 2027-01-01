@@ -119,6 +119,14 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
 
+    /// Moves everything into the one file, before the program ends.
+    pub fn tidy_up(&mut self) -> Result<()> {
+        self.connection.pragma_query(None, "optimize", |_| Ok(()))?;
+        self.connection
+            .pragma_query(None, "wal_checkpoint(TRUNCATE)", |_| Ok(()))?;
+        Ok(())
+    }
+
     /// Writes a complete copy of the database to a new file. Never overwrites.
     pub fn backup(&self, to: &Path) -> Result<()> {
         let Some(name) = to.to_str() else {

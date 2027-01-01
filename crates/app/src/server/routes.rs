@@ -126,6 +126,7 @@ pub(super) fn api(app: App) -> Router {
         )
         .route("/restore", post(restore).layer(DefaultBodyLimit::disable()))
         .route("/licenses", get(licenses))
+        .route("/quit", post(quit))
         .fallback(async || Problem::new(Kind::NotFound, "There is nothing at this address."))
         .method_not_allowed_fallback(async || {
             Problem::new(Kind::WrongMethod, "This address does not do that.")
@@ -515,6 +516,18 @@ async fn restore(State(app): State<App>, body: Backup) -> Answer<RestoreDone> {
 
 async fn licenses() -> String {
     crate::licenses()
+}
+
+/// Whether to stop even in the middle of something.
+#[derive(Deserialize)]
+struct Quit {
+    #[serde(default)]
+    anyway: bool,
+}
+
+async fn quit(State(app): State<App>, Body(Quit { anyway }): Body<Quit>) -> Done {
+    app.quit(anyway)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // Mail

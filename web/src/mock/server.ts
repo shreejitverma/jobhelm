@@ -698,6 +698,16 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
             : { now: summary, previous: "/home/robin/jobhelm/jobhelm-before-restore.db" },
         );
       }
+      case "POST /quit": {
+        const { anyway } = body as { anyway: boolean };
+        if (refreshStatus().running && !anyway) {
+          throw new Refusal(
+            "JobHelm is still checking your job boards. Nothing is lost if you stop now: it checks again next time.",
+            409,
+          );
+        }
+        return done();
+      }
       case "GET /licenses":
         return new Response("# Third-party data\n\nCredits for the data in JobHelm.");
 
