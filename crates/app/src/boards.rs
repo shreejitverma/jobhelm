@@ -178,7 +178,7 @@ pub async fn list(app: &App) -> Result<Vec<BoardStatus>, Problem> {
 pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
     let link = board.url.trim();
     let key = app.services().board_key(link).ok_or_else(|| {
-        let reason = why_not_readable(link).unwrap_or("JobHelm cannot read jobs from that link.");
+        let reason = why_not_readable(link);
         Problem::invalid(format!(
             "{reason} You can still keep a job from there: choose \"Add a job\" on the Jobs page \
              and paste its text."

@@ -9,7 +9,7 @@ use jobhelm_app::{
     secrets::Secret,
     services::{AiConnection, BoardRules, ServiceError, ServiceResult, Services},
 };
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions, testing};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError, SyncOptions, testing};
 use jobhelm_sources::{BoardRead, SourceError};
 
 /// Everything live, and mail from a test server such as GreenMail.
@@ -26,7 +26,11 @@ impl Services for Rehearsal {
     async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError> {
         self.0.read_board(key, company).await
     }
-    async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>> {
+    async fn description(
+        &self,
+        key: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, SourceError> {
         self.0.description(key, external_id).await
     }
     fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String> {
@@ -42,10 +46,8 @@ impl Services for Rehearsal {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         options: &SyncOptions,
-    ) -> ServiceResult<Vec<FolderRead>> {
-        testing::sync(account, password.expose(), checkpoints, options)
-            .await
-            .map_err(ServiceError::from)
+    ) -> Result<Vec<FolderRead>, MailError> {
+        testing::sync(account, password.expose(), checkpoints, options).await
     }
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {
         self.0.check_ai(ai)

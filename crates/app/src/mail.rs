@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jobhelm_core::{Store, StoreError};
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError, SyncOptions};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -203,10 +203,42 @@ async fn read_account(
         .await
         .map_err(|problem| problem.message)?
         .unwrap_or_default();
-    app.services()
+    let read = app
+        .services()
         .read_mail(&account, &password, &checkpoints, &options)
-        .await
-        .map_err(|error| error.0)
+        .await;
+    match read {
+        Ok(folders) => Ok(folders),
+        Err(error) => {
+            let setting = format!("{LOG}{}", account.address);
+            let log = app
+                .with_store(move |store| store.get::<Log>(&setting))
+                .await;
+            let worked_before = matches!(log, Ok(Some(log)) if log.last_sync.is_some());
+            let cancelled = matches!(error, MailError::SignIn { .. }) && worked_before;
+            let why = cancelled.then(|| password_cancelled(&account.host));
+            Err(why
+                .flatten()
+                .map_or_else(|| sentence(&error.to_string()), str::to_owned))
+        }
+    }
+}
+
+/// Why a sign-in that used to work is refused, where the usual reason is known.
+fn password_cancelled(host: &str) -> Option<&'static str> {
+    match host {
+        "imap.gmail.com" => Some(
+            "Gmail does not accept the app password any more. Changing your Google password cancels \
+             app passwords. Make a new one at myaccount.google.com/apppasswords, and connect this \
+             account again with it.",
+        ),
+        "imap.mail.me.com" => Some(
+            "iCloud does not accept the app password any more. Changing your Apple password cancels \
+             app passwords. Make a new one at account.apple.com, under Sign-In and Security, then \
+             App-Specific Passwords, and connect this account again with it.",
+        ),
+        _ => None,
+    }
 }
 
 /// Stores the messages first and the checkpoints after them: stopping in

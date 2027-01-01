@@ -273,6 +273,12 @@ function Steps({ provider }: { provider: Known | "other" }) {
           {known.link}
         </ExternalLink>
       )}
+      {known && (
+        <div className="mt-4 space-y-2 text-sm leading-relaxed text-muted-foreground">
+          <p>{known.stuck}</p>
+          {known.later && <p>{known.later}</p>}
+        </div>
+      )}
     </div>
   );
 }

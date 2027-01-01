@@ -11,13 +11,13 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode, header};
 use common::{
-    BOARD_FAILED, CV, Desk, KEY, MailRead, PASSWORD, application, board_failed, board_read, failed,
+    BOARD_FAILED, CV, Desk, KEY, MailRead, PASSWORD, application, board_failed, board_read,
     posting, reply,
 };
 use jiff::Timestamp;
 use jobhelm_app::{App, server};
 use jobhelm_core::{Level, Posting, Signal, Workplace};
-use jobhelm_mail::{Checkpoint, FolderRead};
+use jobhelm_mail::{Checkpoint, FolderRead, MailError};
 use jobhelm_sources::{BoardRead, SourceError};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -397,12 +397,12 @@ async fn opening_a_job_fetches_a_description_its_list_leaves_out() {
         descriptions.insert("1".into(), answer);
     };
 
-    describe(failed("The board did not answer."));
+    describe(Err(board_failed()));
     let job = desk.get(&path).await;
     assert_eq!(job.status, StatusCode::OK);
     let job = job.json();
     assert_eq!(job["title"], "Nurse");
-    assert_eq!(job["description_error"], "The board did not answer.");
+    assert_eq!(job["description_error"], BOARD_FAILED);
     desk.post("/api/cvs", json!({ "text": CV })).await;
     let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
     assert_eq!(review.status, StatusCode::BAD_GATEWAY);
@@ -411,7 +411,7 @@ async fn opening_a_job_fetches_a_description_its_list_leaves_out() {
     let job = desk.get(&path).await.json();
     assert_eq!(job["description"], "You must know Excel.");
     assert_eq!(job["description_error"], json!(null));
-    describe(failed("It is fetched only once."));
+    describe(Err(board_failed())); // It is fetched only once.
     assert_eq!(desk.get(&path).await.json(), job);
     let review = desk.post("/api/cv/review", json!({ "job_id": id })).await;
     assert_eq!(review.json()["missing"], json!(["Excel"]));
@@ -696,13 +696,13 @@ async fn a_mailbox_that_cannot_be_read_says_so_and_keeps_its_place() {
     let desk = with_account().await;
     *desk.services.mail.lock().unwrap() = Ok(vec![folder("INBOX", vec![], Some(7))]);
     let good = desk.post("/api/mail/sync", json!({})).await.json();
-    *desk.services.mail.lock().unwrap() = failed("The mail server did not answer.");
+    *desk.services.mail.lock().unwrap() = Err(MailError::TimedOut);
     let bad = desk.post("/api/mail/sync", json!({})).await.json();
     assert_eq!(bad["last_sync"], good["last_sync"]);
     assert_eq!(bad["failures"][0]["folder"], json!(null));
     assert_eq!(
         bad["failures"][0]["error"],
-        "The mail server did not answer."
+        "The mail server took too long to answer."
     );
 
     desk.secrets.kept.lock().unwrap().clear();
@@ -1351,6 +1351,11 @@ async fn links_to_known_sites_that_cannot_be_read_say_why() {
     for (url, word) in [
         ("https://acme.wd5.myworkdayjobs.com/x", "Workday"),
         ("https://acme.jobs.personio.com", "Personio"),
+        (
+            "https://jobs.smartrecruiters.com/sr-jobs/search",
+            "does not name an employer",
+        ),
+        ("https://news.example/acme", "cannot read this site"),
     ] {
         for path in ["/api/boards", "/api/jobs"] {
             let refused = desk.post(path, json!({ "url": url })).await.error();
@@ -1435,13 +1440,13 @@ async fn an_old_description_is_fetched_again_and_kept_when_that_fails() {
         let mut descriptions = desk.services.descriptions.lock().unwrap();
         descriptions.insert("1".into(), answer);
     };
-    describe(failed("It did not answer."));
+    describe(Err(board_failed()));
     let job = desk.get(&path).await.json();
     assert_eq!(job["description"], "Old text");
-    assert_eq!(job["description_error"], "It did not answer.");
+    assert_eq!(job["description_error"], BOARD_FAILED);
     describe(Ok(Some("New text".into())));
     assert_eq!(desk.get(&path).await.json()["description"], "New text");
-    describe(failed("It is fetched once a week."));
+    describe(Err(board_failed())); // It is fetched once a week.
     assert_eq!(
         desk.get(&path).await.json()["description_error"],
         json!(null)
@@ -1915,4 +1920,67 @@ async fn following_an_employer_goes_on_when_the_page_is_reloaded() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the read was dropped halfway");
+}
+
+#[tokio::test]
+async fn a_job_its_employer_closed_is_marked_and_its_board_stays() {
+    let desk = Desk::new();
+    let listed = Posting {
+        description: String::new(),
+        ..posting("1", "Nurse")
+    };
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[listed, posting("2", "Cook")], true)),
+    );
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    desk.services
+        .descriptions
+        .lock()
+        .unwrap()
+        .insert("1".into(), Err(SourceError::JobClosed));
+    let all = desk.get("/api/jobs").await.json();
+    let nurse = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["title"] == "Nurse");
+    let path = format!("/api/jobs/{}", nurse.unwrap()["id"]);
+    let job = desk.get(&path).await.json();
+    assert!(job["closed_at"].is_string());
+    let error = job["description_error"].as_str().unwrap();
+    assert!(error.contains("no longer listed"), "{error}");
+    let left = desk.get("/api/jobs").await.json();
+    assert_eq!(names(&left["items"], "title"), ["Cook"]);
+    let boards = desk.get("/api/boards").await.json();
+    assert_eq!(boards[0]["error"], json!(null));
+    assert_eq!(boards[0]["open_jobs"], 1);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_stops_working_says_how_to_go_on() {
+    for (address, words) in [
+        ("sam@gmail.com", "Changing your Google password"),
+        ("sam@icloud.com", "Changing your Apple password"),
+    ] {
+        let desk = Desk::new();
+        let account = json!({ "address": address, "password": PASSWORD });
+        desk.post("/api/mail/accounts", account).await;
+        let refused = || MailError::SignIn {
+            host: "imap.mail.example".into(),
+        };
+        let sync = async || {
+            let status = desk.post("/api/mail/sync", json!({})).await.json();
+            status["failures"][0]["error"].as_str().unwrap().to_owned()
+        };
+        *desk.services.mail.lock().unwrap() = Err(refused());
+        assert!(!sync().await.contains(words), "it never worked");
+        *desk.services.mail.lock().unwrap() = Ok(vec![folder("INBOX", vec![], Some(7))]);
+        desk.post("/api/mail/sync", json!({})).await;
+        *desk.services.mail.lock().unwrap() = Err(refused());
+        for _ in 0..2 {
+            assert!(sync().await.contains(words));
+        }
+    }
 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use jiff::{SignedDuration, Timestamp};
 use jobhelm_core::{Job, JobQuery, Locations, Posting, StoreError};
-use jobhelm_sources::{Match, Place, level_of, matches, place_of};
+use jobhelm_sources::{Match, Place, SourceError, level_of, matches, place_of};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -217,8 +217,20 @@ pub async fn open(app: &App, id: i64) -> Result<ListedJob, Problem> {
             listed(app, job)
         }
         Ok(_) => listed(app, job),
+        // Its page still answers, but the employer has closed it. That says
+        // nothing about the board.
+        Err(error @ SourceError::JobClosed) => {
+            let job = app
+                .with_store(move |store| store.close_job(id, now))
+                .await?;
+            let missing = job.posting.description.is_empty();
+            ListedJob {
+                description_error: missing.then(|| said(&error)),
+                ..listed(app, job)
+            }
+        }
         Err(error) => ListedJob {
-            description_error: Some(error.0),
+            description_error: Some(said(&error)),
             ..listed(app, job)
         },
     })
@@ -290,9 +302,7 @@ async fn stored(app: &App, url: &str) -> Result<Option<Job>, Problem> {
 /// Reads the board behind a link, if JobHelm may, so that the job is stored.
 async fn read_for(app: &App, url: &str) -> Result<(), Problem> {
     let Some(key) = app.services().board_key(url) else {
-        return Err(needs_text(
-            why_not_readable(url).unwrap_or("JobHelm cannot read this site."),
-        ));
+        return Err(needs_text(&why_not_readable(url)));
     };
     let read = boards::read_for_job(app, key).await?;
     if read.too_soon_until.is_some() {
@@ -380,23 +390,42 @@ fn listed(app: &App, job: Job) -> ListedJob {
     }
 }
 
-/// Why a link cannot be read, for the sites people ask about most, and what to
-/// do instead. `None` for a link that says nothing about why.
-pub(crate) fn why_not_readable(url: &str) -> Option<&'static str> {
-    let lower = url.to_lowercase();
+/// The services that JobHelm reads employers' boards on, by their own domain.
+const SERVICES: &[(&str, &str)] = &[
+    ("greenhouse.io", "Greenhouse"),
+    ("lever.co", "Lever"),
+    ("ashbyhq.com", "Ashby"),
+    ("workable.com", "Workable"),
+    ("smartrecruiters.com", "SmartRecruiters"),
+    ("recruitee.com", "Recruitee"),
+    ("teamtailor.com", "Teamtailor"),
+];
+
+/// Why a link that names no board cannot be read.
+pub(crate) fn why_not_readable(url: &str) -> String {
+    let lower = url.trim().to_lowercase();
     let rest = lower
         .split_once("://")
         .map_or(lower.as_str(), |(_, rest)| rest);
     let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
     let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     if under("linkedin.com") || host.contains("indeed.") || host.contains("glassdoor.") {
-        Some("This site does not allow apps to read its jobs.")
+        "This site does not allow apps to read its jobs.".to_owned()
     } else if host.contains("myworkdayjobs.") || under("workday.com") || under("myworkday.com") {
-        Some("JobHelm cannot read jobs on Workday yet.")
+        "JobHelm cannot read jobs on Workday yet.".to_owned()
     } else if host.contains("personio.") {
-        Some("JobHelm cannot read jobs on Personio yet.")
+        "JobHelm cannot read jobs on Personio yet.".to_owned()
+    } else if let Some((_, service)) = SERVICES.iter().find(|(domain, _)| under(domain)) {
+        format!(
+            "This link opens the {service} site itself and does not name an employer. Open one of \
+             the employer's jobs, and copy the link from there."
+        )
+    } else if !host.contains('.') {
+        "This is not a link. Copy the whole link from the top of your browser.".to_owned()
     } else {
-        None
+        "JobHelm cannot read this site. It can read employers' job pages on Greenhouse, Lever, \
+         Ashby, Workable, SmartRecruiters, Recruitee, and Teamtailor."
+            .to_owned()
     }
 }
 
@@ -424,10 +453,20 @@ mod tests {
             ("https://uk.indeed.com/viewjob?jk=1", "does not allow"),
             ("https://acme.wd5.myworkdayjobs.com/en-US/x", "Workday"),
             ("https://acme.jobs.personio.de/job/1", "Personio"),
+            (
+                "https://jobs.smartrecruiters.com/sr-jobs/search",
+                "the SmartRecruiters site itself",
+            ),
+            (
+                "https://jobs.workable.com/view/123/nurse-at-acme",
+                "the Workable site itself",
+            ),
+            ("https://www.lever.co", "the Lever site itself"),
+            ("https://acme.example/linkedin.com", "cannot read this site"),
+            ("acme", "not a link"),
         ] {
-            assert!(why_not_readable(url).unwrap().contains(word), "{url}");
+            assert!(why_not_readable(url).contains(word), "{url}");
         }
-        assert_eq!(why_not_readable("https://acme.example/linkedin.com"), None);
     }
 
     #[test]

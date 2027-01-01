@@ -100,8 +100,12 @@ impl Services for Live {
         self.boards.read(&board(key)?, company).await
     }
 
-    async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>> {
-        Ok(self.boards.description(&board(key)?, external_id).await?)
+    async fn description(
+        &self,
+        key: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, SourceError> {
+        self.boards.description(&board(key)?, external_id).await
     }
 
     fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String> {
@@ -119,8 +123,8 @@ impl Services for Live {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         options: &SyncOptions,
-    ) -> ServiceResult<Vec<FolderRead>> {
-        Ok(jobhelm_mail::sync(account, password.expose(), checkpoints, options).await?)
+    ) -> Result<Vec<FolderRead>, MailError> {
+        jobhelm_mail::sync(account, password.expose(), checkpoints, options).await
     }
 
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {

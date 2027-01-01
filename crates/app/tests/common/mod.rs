@@ -31,7 +31,7 @@ use jobhelm_app::{
     services::{AiConnection, BoardRules, ServiceError, ServiceResult, Services},
 };
 use jobhelm_core::{Posting, Reply, Signal, Store};
-use jobhelm_mail::{Account, Checkpoint, FolderRead, SyncOptions};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError, SyncOptions};
 use jobhelm_sources::{BoardRead, SourceError};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -86,7 +86,7 @@ pub struct FakeServices {
     /// What each board answers. A board that is not here crashes.
     pub boards: Mutex<HashMap<String, Result<BoardRead, SourceError>>>,
     /// What each job's description answers, by its id on the board.
-    pub descriptions: Mutex<HashMap<String, ServiceResult<Option<String>>>>,
+    pub descriptions: Mutex<HashMap<String, Result<Option<String>, SourceError>>>,
     /// The boards that were read, in order.
     pub board_reads: Mutex<Vec<String>>,
     /// The shortest time between two reads of a board.
@@ -94,7 +94,7 @@ pub struct FakeServices {
     /// Permits to read a board, for tests that look at a refresh in progress.
     pub gate: Semaphore,
     /// What reading mail answers.
-    pub mail: Mutex<ServiceResult<Vec<FolderRead>>>,
+    pub mail: Mutex<Result<Vec<FolderRead>, MailError>>,
     /// What each mail read was asked.
     pub mail_reads: Mutex<Vec<MailRead>>,
     /// What was sent to the AI provider, and with which connection.
@@ -151,7 +151,11 @@ impl Services for FakeServices {
         let answer = self.boards.lock().unwrap().get(key).cloned();
         answer.unwrap()
     }
-    async fn description(&self, _key: &str, external_id: &str) -> ServiceResult<Option<String>> {
+    async fn description(
+        &self,
+        _key: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, SourceError> {
         let answers = self.descriptions.lock().unwrap();
         answers.get(external_id).cloned().unwrap_or(Ok(None))
     }
@@ -175,7 +179,7 @@ impl Services for FakeServices {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         options: &SyncOptions,
-    ) -> ServiceResult<Vec<FolderRead>> {
+    ) -> Result<Vec<FolderRead>, MailError> {
         self.mail_reads.lock().unwrap().push(MailRead {
             checkpoints: checkpoints.clone(),
             companies: options.companies.clone(),

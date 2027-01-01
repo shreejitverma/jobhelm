@@ -242,6 +242,15 @@ impl Store {
         Ok(())
     }
 
+    /// Marks one posting as no longer listed, and returns it.
+    pub fn close_job(&mut self, job_id: i64, now: Timestamp) -> Result<Job> {
+        self.connection.execute(
+            "UPDATE jobs SET closed_at = ?2 WHERE id = ?1 AND closed_at IS NULL",
+            params![job_id, At(now)],
+        )?;
+        self.job(job_id)?.ok_or(StoreError::NotFound("job"))
+    }
+
     /// Notes that a service is asked for a description. False when it was asked
     /// less than `pause` ago. Writing that down first means that a second click,
     /// or a second copy of JobHelm, does not ask again.

@@ -896,36 +896,48 @@ export const m = {
           "Type JobHelm as the name, then choose Create.",
           "Copy the 16 letters and paste them here. Spaces do not matter.",
         ],
+        stuck:
+          "If Google says this is not available, this account cannot have an app password, and JobHelm cannot connect it. That is so for work and school accounts, with Advanced Protection, and when 2-Step Verification uses only security keys.",
+        later:
+          "There is nothing to turn on in Gmail itself. If you change your Google password later, make a new app password.",
       },
       icloud: {
         name: "iCloud Mail",
         link: "Open Apple Account",
         steps: [
-          "Open your Apple Account page with the button below and sign in.",
-          "Go to Sign-In and Security, then App-Specific Passwords.",
+          "Open your Apple Account page, account.apple.com, with the button below and sign in.",
+          "Choose Sign-In and Security, then App-Specific Passwords.",
           "Choose Generate an app-specific password, and name it JobHelm.",
           "Copy the password and paste it here.",
         ],
+        stuck:
+          "If App-Specific Passwords is missing, turn on two-factor authentication for your Apple Account first.",
+        later: "If you change your Apple password later, make a new app password.",
       },
       yahoo: {
         name: "Yahoo Mail",
         link: "Open Yahoo security",
         steps: [
-          "Open your Yahoo account security page with the button below.",
-          "Find App password, then choose to create one.",
-          "Name it JobHelm, then choose Generate password.",
+          "Open your Yahoo Account Security page with the button below.",
+          "Under External connections, choose Create app password.",
+          "Type JobHelm as the name, then choose Generate password.",
           "Copy the password and paste it here.",
         ],
+        stuck:
+          "If Create app password is missing, Yahoo does not offer it for this account, and JobHelm cannot connect it.",
+        later: "",
       },
       fastmail: {
         name: "Fastmail",
         link: "Open Fastmail settings",
         steps: [
-          "Open Fastmail settings with the button below.",
-          "Go to Privacy and Security, then manage app passwords.",
-          "Create one for JobHelm with access to mail only.",
+          "Open Settings, then Privacy & Security, with the button below.",
+          "Under Connected apps & API tokens, choose Manage app passwords and access, then New app password.",
+          "Name it JobHelm. For access, choose mail only. Fastmail suggests mail, contacts, and calendars, and JobHelm does not need the others.",
           "Copy the password and paste it here.",
         ],
+        stuck: "JobHelm cannot connect accounts on the Basic plan, because it has no IMAP access.",
+        later: "",
       },
     },
     otherSteps: {

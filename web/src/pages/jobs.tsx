@@ -458,9 +458,11 @@ function Description({
         tone="warn"
         title={m.jobs.descriptionFailed}
         action={
-          <Button size="small" icon="refresh" onClick={onRetry}>
-            {m.common.retry}
-          </Button>
+          job.closed_at === null && (
+            <Button size="small" icon="refresh" onClick={onRetry}>
+              {m.common.retry}
+            </Button>
+          )
         }
       >
         {job.description_error}
