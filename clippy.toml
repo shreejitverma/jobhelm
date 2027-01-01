@@ -1,3 +1,5 @@
 # Tests may unwrap: a panic there is the failure report.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+# Product names that are not code.
+doc-valid-idents = ["JobHelm", "SmartRecruiters", "GreenMail", "LinkedIn", ".."]
