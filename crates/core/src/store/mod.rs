@@ -121,9 +121,11 @@ impl Store {
 
     /// Moves everything into the one file, before the program ends.
     pub fn tidy_up(&mut self) -> Result<()> {
-        self.connection.pragma_query(None, "optimize", |_| Ok(()))?;
+        self.connection.execute_batch("PRAGMA optimize")?;
+        // Another copy that is still open can keep this from finishing. Then the
+        // rest stays in the second file, which is just as safe.
         self.connection
-            .pragma_query(None, "wal_checkpoint(TRUNCATE)", |_| Ok(()))?;
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
     }
 

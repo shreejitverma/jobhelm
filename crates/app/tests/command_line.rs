@@ -348,3 +348,36 @@ async fn another_program_on_the_port_is_named_as_the_problem() {
     assert_eq!(problem.kind, Kind::Conflict);
     assert!(problem.message.contains("Another program is using port"));
 }
+
+#[tokio::test]
+async fn it_stops_cleanly_when_the_user_quits() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let home = Home::new();
+    let quit = async {
+        let request = format!(
+            "POST /api/quit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-JobHelm: 1\r\n\
+             Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        loop {
+            let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                continue;
+            };
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            return answer;
+        }
+    };
+    let port = port.to_string();
+    let arguments = ["--port", port.as_str(), "--no-open"];
+    let (ended, answer) = tokio::join!(home.run(&arguments), quit);
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    assert!(ended.unwrap().1);
+    // Everything is in the one file.
+    let left = home.data().join("jobhelm.db-wal");
+    assert_eq!(std::fs::metadata(left).map_or(0, |file| file.len()), 0);
+}
