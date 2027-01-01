@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#22d3ee">
+  <title>JobHelm</title>
+  <rect width="32" height="32" rx="7" fill="#000" stroke="none"/>
+  <circle cx="16" cy="16" r="8.5" stroke-width="3"/>
+  <path d="M16 2v28M2 16h28" stroke-width="3.6"/>
+  <path d="m6 6 3.6 3.6M26 6l-3.6 3.6M6 26l3.6-3.6M26 26l-3.6-3.6" stroke-width="3.6"/>
+</svg>
