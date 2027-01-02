@@ -824,6 +824,32 @@ fn due_and_stale_show_only_what_needs_attention() {
     assert_eq!(stale, [(quieter, 50), (quiet, 14)]);
 }
 
+/// Mail from before an application is no news about it.
+#[test]
+fn silence_starts_no_earlier_than_the_application() {
+    for (sent, quiet) in [(0, None), (2, None), (16, Some(16))] {
+        let mut store = Store::in_memory().unwrap();
+        let mut new = draft("Acme", "Nurse", Stage::Applied);
+        new.applied_on = Some(day(sent));
+        store.add_application(&new, days_ago(0)).unwrap();
+        let old = Reply {
+            received_at: days_ago(20),
+            ..mail("Acme", "Your documents", Signal::Other)
+        };
+        store.queue_replies(&[old], days_ago(0)).unwrap();
+        let days = |store: &Store| {
+            let stale = store.overview(today()).unwrap().stale;
+            stale.first().map(|stale| stale.quiet_days)
+        };
+        assert_eq!(days(&store), quiet, "sent {sent} days ago");
+        let message = store.suggestions().unwrap()[0].id;
+        store
+            .decide(message, Decision::Dismiss, days_ago(0))
+            .unwrap();
+        assert_eq!(days(&store), quiet, "sent {sent} days ago");
+    }
+}
+
 #[test]
 fn an_application_with_a_next_step_is_not_stale_even_without_a_day() {
     let mut store = Store::in_memory().unwrap();

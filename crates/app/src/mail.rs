@@ -23,8 +23,13 @@ pub(crate) const LOG: &str = "mail_sync:";
 /// Where to continue in each folder, under the account's address.
 pub(crate) const CHECKPOINTS: &str = "mail_checkpoints:";
 
-/// The day after which nobody has read the mail of an account, under its address.
+/// The day after which nobody has read the mail of an account, under its address
+/// in small letters, since the user may type it in another way after a restore.
 const UNREAD_SINCE: &str = "mail_unread_since:";
+
+fn unread_since(address: &str) -> String {
+    format!("{UNREAD_SINCE}{}", address.to_lowercase())
+}
 
 /// The standard port for IMAP over TLS.
 const IMAPS: u16 = 993;
@@ -63,13 +68,19 @@ pub(crate) fn note_unread<'a>(
     let addresses: BTreeSet<String> = accounts
         .map(|(address, _)| address)
         .chain(connected.cloned())
+        .map(|address| address.to_lowercase())
+        .collect();
+    let logs: HashMap<String, Value> = backup
+        .list::<Value>(LOG)?
+        .into_iter()
+        .map(|(address, log)| (address.to_lowercase(), log))
         .collect();
     let applications = backup.applications()?;
     let last_change = applications.iter().map(|each| each.updated_at).max();
     for address in addresses {
-        let log: Option<Value> = backup.get(&format!("{LOG}{address}"))?;
+        let log = logs.get(&address);
         let last_sync = log.and_then(|log| serde_json::from_value(log["last_sync"].clone()).ok());
-        let noted: Option<Value> = backup.get(&format!("{UNREAD_SINCE}{address}"))?;
+        let noted: Option<Value> = backup.get(&unread_since(&address))?;
         let is_noted = noted.is_some_and(|day| serde_json::from_value::<Date>(day).is_ok());
         if last_sync.is_none() && is_noted {
             continue;
@@ -78,7 +89,7 @@ pub(crate) fn note_unread<'a>(
             // A day earlier, for the time zones of everyone involved.
             let day = last.to_zoned_datetime(TimeZone::UTC).date();
             let day = day.saturating_sub(1.days());
-            backup.put(&format!("{UNREAD_SINCE}{address}"), &day)?;
+            backup.put(&unread_since(&address), &day)?;
         }
     }
     backup.list::<Date>(UNREAD_SINCE)?;
@@ -285,7 +296,7 @@ async fn read_account(
         .map_err(|problem| problem.message)?
         .ok_or("Its password is missing. Connect this account again.")?;
     let setting = format!("{CHECKPOINTS}{}", account.address);
-    let since = format!("{UNREAD_SINCE}{}", account.address);
+    let since = unread_since(&account.address);
     let (checkpoints, unread_since) = app
         .with_store(move |store| {
             let checkpoints = store.get::<HashMap<String, Checkpoint>>(&setting)?;

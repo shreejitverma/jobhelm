@@ -39,6 +39,8 @@ pub struct RestoreDone {
     pub now: BackupSummary,
     /// The file with everything from before.
     pub previous: String,
+    /// What was there before was damaged, and so is that file.
+    pub previous_damaged: bool,
     /// The AI connection was not taken over, and has to be made again. A backup
     /// must not decide where a saved key or a CV goes.
     pub reconnect_ai: bool,
@@ -137,15 +139,23 @@ pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Probl
     let _ai_turn = app.ai_turn().lock().await;
     let folder = app.folder().to_owned();
     let _in_use = use_scratch(&folder).map_err(|error| no_room(&error))?;
-    let (key, had_ai, accounts) = app
+    let before = app
         .with_store(|store| {
-            Ok((
-                assistant::saved_key_name(store)?,
-                store.get::<serde_json::Value>(assistant::AI)?.is_some(),
-                mail::connected(store)?,
-            ))
+            let connections = || {
+                Ok((
+                    assistant::saved_key_name(store)?,
+                    store.get::<serde_json::Value>(assistant::AI)?.is_some(),
+                    mail::connected(store)?,
+                ))
+            };
+            match connections() {
+                Err(error) if StoreError::is_damage(&error) => Ok(None),
+                read => read.map(Some),
+            }
         })
         .await?;
+    let is_unknown = before.is_none();
+    let (key, had_ai, accounts) = before.unwrap_or_default();
     let mut reconnect_mail: Vec<String> = accounts.keys().cloned().collect();
     let connected = reconnect_mail.clone();
     let (done, left_out) = app
@@ -171,6 +181,14 @@ pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Probl
     } else {
         None
     };
+    let warning = warning.or_else(|| {
+        is_unknown.then(|| {
+            "The damaged data does not say which passwords and keys JobHelm had saved. They may \
+             still be in your computer's password store. Nothing uses them any more. To remove \
+             them yourself, open the password store and look for JobHelm."
+                .to_owned()
+        })
+    });
     let done = done?;
     let names = left_out.iter();
     reconnect_mail.extend(
@@ -183,6 +201,7 @@ pub async fn restore_file(app: &App, file: PathBuf) -> Result<RestoreDone, Probl
     Ok(RestoreDone {
         now: done.summary,
         previous: done.previous.display().to_string(),
+        previous_damaged: done.previous_damaged,
         reconnect_ai: had_ai || left_out.iter().any(|name| name == assistant::AI),
         reconnect_mail,
         warning,

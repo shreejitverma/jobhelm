@@ -106,6 +106,7 @@ fn backup(&self, to: &Path) -> Result<()>;               // never overwrites
 fn at_once<T, E>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E>; // several changes as one transaction
 fn inspect_backup(file: &Path, scratch: &Path, prepare: Prepare) -> Result<BackupSummary>; // changes nothing
 fn restore(&mut self, file: &Path, folder: &Path, prepare: Prepare, now: Timestamp) -> Result<Restored>; // `prepare` changes a copy of the backup, or refuses it
+fn open_to_restore(path: &Path) -> Result<Store>;        // also when the data is damaged, and then only for `restore`
 fn tidy_up(&mut self) -> Result<()>;                     // one file, before the program ends
 ```
 
@@ -139,6 +140,9 @@ Triggers and views are switched off on every database JobHelm opens, and only wh
 Everything in the copy is read once, so that a value JobHelm does not know is found before it replaces good data.
 The backup is copied and brought up to date, the current data is saved as a dated copy next to the database, and the new data goes into the open database as one transaction.
 `crates/core/src/store/restore.rs` has tests that kill a real process at each of these steps.
+Damaged data can be neither copied nor written into, so its files are moved aside as `jobhelm-damaged-DATE.db`, as they are, and the finished copy takes their place.
+`open_to_restore` is how `jobhelm restore` gets that far when `open` fails; a start with damaged data says which file it is and what to type.
+So `jobhelm restore` asks to close JobHelm first: a copy that is still open would go on writing into the damaged file.
 Within one program nothing can change between the dated copy and the new data.
 When `jobhelm restore` runs in a terminal while JobHelm is open in the browser, a change that is saved there in that short moment is in neither of the two.
 
@@ -481,3 +485,7 @@ Known limits of 0.1.0, to look at next:
 - Joining the locations of a job with very many of them takes time that grows with the square of their number.
 - `install.sh` does not handle every unusual setup.
 - Small slips in the words and the layout of some pages.
+- The comparison with a job can list the person's own trade as not found, when the CV names it in another way.
+- "Salesforce" is always taken as the product, also where it is an everyday word for a sales team.
+- One word such as "bonus" or "ideally" makes everything in its sentence a nice-to-have.
+- A short date that starts with the year, such as 26/03/04, is read as one that starts with the day.

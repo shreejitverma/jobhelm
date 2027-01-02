@@ -197,6 +197,78 @@ async fn restore_goes_back_and_says_where_the_rest_is() {
     assert!(licenses.contains("CC BY 4.0"));
 }
 
+/// Ways in which a disk or a crash spoils a file.
+fn damage(data: &[u8]) -> [(&'static str, Vec<u8>); 4] {
+    let with = |from: usize, to: usize, byte: u8| {
+        let mut spoiled = data.to_vec();
+        spoiled[from..to].fill(byte);
+        spoiled
+    };
+    [
+        ("letters at the start", with(0, 100, b'x')),
+        ("nothing at the start", with(0, 4096, 0)),
+        ("cut short", data[..data.len() / 2].to_vec()),
+        ("damage further in", with(8192, data.len(), 0xff)),
+    ]
+}
+
+#[tokio::test]
+async fn a_backup_comes_back_when_the_data_is_damaged() {
+    let home = Home::new();
+    let mut store = home.store();
+    for number in 0..300 {
+        store
+            .add_application(&draft(&format!("Then {number}")), Timestamp::now())
+            .unwrap();
+    }
+    store.tidy_up().unwrap();
+    drop(store);
+    let backup = home.folder.path().join("my backup.db");
+    let backup = backup.to_str().unwrap();
+    home.run(&["backup", backup]).await.unwrap();
+    let file = home.data().join("jobhelm.db");
+    let good = std::fs::read(&file).unwrap();
+    for (what, spoiled) in damage(&good) {
+        let files_before = std::fs::read_dir(home.data()).unwrap().count();
+        std::fs::write(&file, &spoiled).unwrap();
+
+        let letter = home.file("letter.txt", "Dear Sam");
+        let refused = home.run(&["restore", &letter]).await.unwrap_err();
+        assert!(refused.message.contains("not a JobHelm backup"), "{what}");
+        assert_eq!(std::fs::read(&file).unwrap(), spoiled, "{what}");
+
+        let (out, _) = home.run(&["restore", backup]).await.unwrap();
+        assert!(out.starts_with("Restored 300 applications"), "{what}");
+        let line = out.lines().find(|line| line.contains("damaged")).unwrap();
+        let kept = line.rsplit_once(" in ").unwrap().1;
+        assert_eq!(std::fs::read(kept).unwrap(), spoiled, "{what}");
+        assert_eq!(home.store().applications().unwrap().len(), 300, "{what}");
+        let files_after = std::fs::read_dir(home.data()).unwrap().count();
+        assert!(files_after > files_before, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_start_with_damaged_data_says_how_to_bring_a_backup_back() {
+    let home = Home::new();
+    home.store().tidy_up().unwrap();
+    let file = home.data().join("jobhelm.db");
+    let good = std::fs::read(&file).unwrap();
+    for (what, spoiled) in damage(&good).into_iter().take(3) {
+        std::fs::write(&file, &spoiled).unwrap();
+        for command in [&["--port", "0", "--no-open"][..], &["list"]] {
+            let told = home.run(command).await.unwrap_err().message;
+            assert!(told.contains(file.to_str().unwrap()), "{what}: {told}");
+            assert!(told.contains("Nothing was deleted"), "{what}: {told}");
+            let data = home.data().display().to_string();
+            assert!(told.contains("--data-dir"), "{what}: {told}");
+            assert!(told.contains(&data), "{what}: {told}");
+            assert!(told.contains(" restore "), "{what}: {told}");
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), spoiled, "{what}");
+    }
+}
+
 #[tokio::test]
 async fn refresh_reports_what_it_found_and_what_failed() {
     let home = Home::new();

@@ -18,6 +18,25 @@ describe("people", () => {
     expect(pages().queryByText(m.pages.people)).toBeNull();
   });
 
+  it("keeps the search while it has a word in it, however few people are left", async () => {
+    const server = useServer();
+    const [someone] = server.state.people;
+    if (!someone) throw new Error("nobody");
+    server.state.people = Array.from({ length: 9 }, (_, index) => ({
+      ...someone,
+      id: index + 1,
+      name: `Person ${index + 1}`,
+    }));
+    const { user } = open("#/people");
+    await user.type(await screen.findByLabelText(m.people.search), "Person 9");
+    expect(screen.queryByText("Person 1")).toBeNull();
+    server.state.people = server.state.people.slice(0, 8);
+    await invalidate("people");
+    expect(await screen.findByText(m.people.noMatch)).toBeVisible();
+    await user.clear(screen.getByLabelText(m.people.search));
+    expect(await screen.findByText("Person 1")).toBeVisible();
+  });
+
   it("shows who works there, and remembers when they were asked", async () => {
     const server = useServer();
     const job = server.state.jobs.find(

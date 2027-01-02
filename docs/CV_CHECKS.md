@@ -178,7 +178,8 @@ A list with noise in it makes people doubt themselves, so a term has to earn its
 
 - **Clear** terms are in JobHelm's own list of about 1,100 skills, tools, and qualifications (`crates/cv/src/terms.txt`), in a part of the text about the work.
   Only these count for the share that is shown, and only these are listed as not found.
-  What a sentence says is "not required" or "not needed" is left out.
+  What a sentence plainly says is "not required" or "not needed", or that the employer will train or pay for, is left out.
+  Only the part of the sentence around the term counts, and in doubt the term is asked about.
   MA, MS, BA, BS, and MD ask for a degree only when the word "degree" is next to them, or when they have dots, because "Cambridge, MA" is a place.
 - **Possible** terms are broad words such as "leadership", abbreviations, and phrases after words such as "experience with".
   They are shown as a question.
@@ -196,7 +197,8 @@ Everything between is asked about, as a possible term:
 - another form of the same thing, such as HGV Class 2 for HGV Class 1;
 - short letters that often mean something else, such as AR, IV, MA, MD, BA, and BS, even in "BA History" (with dots, as in B.A., they count);
 - an abbreviation that is written without its capitals, such as "act" for ACT;
-- a qualification on a line with a word such as "provisional", "in progress", "expected", or "candidate";
+- a qualification outside a section for education or certificates, unless it is where a job title or a sentence starts, or after words such as "I hold a" ("Assisted registered nurses" is about others);
+- a qualification on a line with a word such as "provisional", "in progress", "expected", or "candidate", and study with a date that is still to come or goes on until now;
 - a broad word such as "leadership" outside the skills section;
 - the same words in another form, such as "planned lessons" for lesson planning, a carpenter for carpentry, or MySQL for SQL;
 - the subject of a degree, when the CV names any qualification or university;

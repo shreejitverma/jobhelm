@@ -551,6 +551,8 @@ export const m = {
     restore: "Go back to it",
     doneTitle: "Your backup is back",
     previous: "What you had before is in this file:",
+    previousDamaged:
+      "What you had before was damaged. Nothing was deleted: it is in this file, as it was:",
     reconnectTitle: "To connect again",
     reconnectWhy:
       'A backup never holds passwords or keys, and JobHelm only sends them to the place they were entered for. So these need to be connected again. What you chose under "What you want" is in no backup either. Everything else is back.',

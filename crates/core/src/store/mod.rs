@@ -60,11 +60,12 @@ pub enum StoreError {
     /// A backup took the place of the data, and then something went wrong.
     #[error(
         "Your data was replaced with the backup, but JobHelm then found a problem with it ({why}). \
-         Everything from before is in {}. To go back, restore that file.",
+         Everything from before is in {}. Close JobHelm and open it again. If that does not help, \
+         restore another backup.",
         previous.display()
     )]
     Replaced {
-        /// The copy of what the database held before.
+        /// The file with what the database held before.
         previous: PathBuf,
         /// What went wrong.
         why: String,
@@ -78,6 +79,23 @@ pub enum StoreError {
     /// The request does not fit with what is already stored.
     #[error("{0}")]
     Conflict(String),
+}
+
+impl StoreError {
+    /// True when the database file itself is damaged, and cannot be read or copied.
+    #[must_use]
+    pub fn is_damage(&self) -> bool {
+        use rusqlite::ErrorCode::{ConstraintViolation, DatabaseCorrupt, NotADatabase};
+        let code = match self {
+            Self::Database(error) => error.sqlite_error_code(),
+            _ => None,
+        };
+        // A copy of damaged rows can break the rules of its own tables.
+        matches!(
+            code,
+            Some(DatabaseCorrupt | NotADatabase | ConstraintViolation)
+        )
+    }
 }
 
 /// Shorthand for results from the store.

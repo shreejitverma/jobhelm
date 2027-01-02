@@ -160,6 +160,22 @@ pub(crate) fn excerpt(text: &str, limit: usize) -> String {
     format!("{}...", start.trim_end())
 }
 
+/// Like [`excerpt`], with what starts at byte `at` in it.
+pub(crate) fn excerpt_with(text: &str, at: usize, limit: usize) -> String {
+    let before = text[..at].chars().count();
+    let Some(skipped) = before.checked_sub(limit / 2).filter(|&skipped| skipped > 0) else {
+        return excerpt(text, limit);
+    };
+    let from = text
+        .char_indices()
+        .nth(skipped)
+        .map_or(at, |(from, _)| from);
+    let from = text[from..at]
+        .find(' ')
+        .map_or(at, |space| from + space + 1);
+    format!("...{}", excerpt(&text[from..], limit))
+}
+
 /// Words, for judging length. Scripts without spaces count two characters as a word.
 pub(crate) fn count_words(text: &str) -> usize {
     let is_wide = |c: &char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}');
@@ -241,6 +257,9 @@ mod tests {
     fn excerpts_and_counts() {
         assert_eq!(excerpt("one two three", 9), "one two...");
         assert_eq!(excerpt("ééé", 2), "éé...");
+        assert_eq!(excerpt_with("one two three", 4, 9), "one two...");
+        assert_eq!(excerpt_with("one two three four", 8, 9), "...three...");
+        assert_eq!(excerpt_with("one éé three four", 15, 9), "...four");
         assert_eq!(count_words("a - b & c2"), 3);
         assert_eq!(count_words("看護師として"), 3);
     }

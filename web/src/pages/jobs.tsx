@@ -72,6 +72,9 @@ export function readFilters(params: URLSearchParams): JobFilters {
   };
 }
 
+/** The page on which a part of the list starts that comes after this many jobs. */
+export const pageAfter = (jobs: number) => Math.floor(jobs / PAGE_SIZE) + 1;
+
 export function queryOf(filters: JobFilters): Partial<JobSearch> {
   return {
     text: filters.text,
@@ -116,9 +119,11 @@ export function JobsPage() {
   const [adding, setAdding] = useState(params.get("add") === "true");
 
   // Keep the last list on screen while the next one loads, so typing does not make the page jump.
-  const last = useRef<JobList>(undefined);
-  if (jobs.data) last.current = jobs.data;
-  const shown = { ...jobs, data: jobs.data ?? (jobs.error ? undefined : last.current) };
+  // Its numbers mean something only together with the filters it was asked for with.
+  const last = useRef<{ page: JobList; asked: JobFilters }>(undefined);
+  if (jobs.data) last.current = { page: jobs.data, asked: filters };
+  const shown = { ...jobs, data: jobs.data ?? (jobs.error ? undefined : last.current?.page) };
+  const asked = last.current?.asked ?? filters;
 
   // Hiding the last job of a page leaves it empty. The page before it has the rest.
   const total = jobs.data?.total ?? 0;
@@ -189,40 +194,38 @@ export function JobsPage() {
                   <JobRow
                     key={job.id}
                     job={job}
-                    levelAsked={filters.levels.length > 0}
+                    levelAsked={asked.levels.length > 0}
                     current={job.id === selectedId}
                     address={href("jobs", addressOf(filters, job.id))}
                   />
                 ))}
               </ul>
-              <Pager filters={filters} total={page.total} />
+              <Pager filters={filters} page={asked.page} total={page.total} />
             </>
           );
-          const levelAsked = filters.levels.length > 0;
-          const shownElsewhere = filters.elsewhere ? page.elsewhere : 0;
+          const levelAsked = asked.levels.length > 0;
+          const shownElsewhere = asked.elsewhere ? page.elsewhere : 0;
           const unstated = levelAsked && page.unstated_level > 0 && (
             <MoreJobs
-              text={(filters.unstated ? m.jobs.unstatedShown : m.jobs.unstated)(
-                page.unstated_level,
-              )}
-              shown={filters.unstated}
+              text={(asked.unstated ? m.jobs.unstatedShown : m.jobs.unstated)(page.unstated_level)}
+              shown={asked.unstated}
               onChange={(next) => {
                 // They come after the jobs that state a level, which can be some pages on.
                 const sure = page.total - page.unclear - shownElsewhere;
-                change({ unstated: next, page: next ? Math.floor(sure / PAGE_SIZE) + 1 : 1 });
+                change({ unstated: next, page: next ? pageAfter(sure) : 1 });
                 window.scrollTo(0, 0);
               }}
             />
           );
           const elsewhere = page.elsewhere > 0 && (
             <MoreJobs
-              text={(filters.elsewhere ? m.jobs.elsewhereShown : m.jobs.elsewhere)(page.elsewhere)}
-              shown={filters.elsewhere}
+              text={(asked.elsewhere ? m.jobs.elsewhereShown : m.jobs.elsewhere)(page.elsewhere)}
+              shown={asked.elsewhere}
               onChange={(next) => {
                 // They come last, which can be some pages on.
                 change({
                   elsewhere: next,
-                  page: next ? Math.floor(page.total / PAGE_SIZE) + 1 : 1,
+                  page: next ? pageAfter(page.total) : 1,
                 });
                 window.scrollTo(0, 0);
               }}
@@ -241,7 +244,7 @@ export function JobsPage() {
             <>
               {page.place_unknown && (
                 <div className={`mb-4 ${beside}`}>
-                  <Note tone="info">{m.jobs.placeUnknown(filters.place)}</Note>
+                  <Note tone="info">{m.jobs.placeUnknown(asked.place)}</Note>
                 </div>
               )}
               {!empty && (
@@ -532,20 +535,20 @@ function JobRow({
   );
 }
 
-function Pager({ filters, total }: { filters: JobFilters; total: number }) {
+function Pager({ filters, page, total }: { filters: JobFilters; page: number; total: number }) {
   const pages = Math.ceil(total / PAGE_SIZE);
   if (pages < 2) return null;
-  const go = (page: number) => {
-    navigate("jobs", addressOf({ ...filters, page }));
+  const go = (next: number) => {
+    navigate("jobs", addressOf({ ...filters, page: next }));
     window.scrollTo(0, 0);
   };
   return (
     <nav aria-label={m.jobs.pagination} className="mt-4 flex items-center justify-between gap-4">
-      <Button size="small" disabled={filters.page <= 1} onClick={() => go(filters.page - 1)}>
+      <Button size="small" disabled={page <= 1} onClick={() => go(page - 1)}>
         {m.jobs.previous}
       </Button>
-      <span className="label-mono">{m.jobs.pageOf(filters.page, pages)}</span>
-      <Button size="small" disabled={filters.page >= pages} onClick={() => go(filters.page + 1)}>
+      <span className="label-mono">{m.jobs.pageOf(page, pages)}</span>
+      <Button size="small" disabled={page >= pages} onClick={() => go(page + 1)}>
         {m.jobs.next}
       </Button>
     </nav>

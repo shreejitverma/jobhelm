@@ -799,6 +799,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
             : {
                 now: summary,
                 previous: "/home/robin/jobhelm/jobhelm-before-restore.db",
+                previous_damaged: false,
                 reconnect_ai: server.ai.provider !== null,
                 reconnect_mail: state.accounts.map((each) => each.address),
               },

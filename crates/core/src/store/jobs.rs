@@ -249,7 +249,7 @@ impl Store {
     }
 
     /// Stores one posting, and returns it with whether it is new. One with the
-    /// same source and id is brought up to date, and opens again.
+    /// same source and id is brought up to date, opens again, and is shown.
     pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {
         let mut posting = posting.clone();
         let transaction = self.write()?;
@@ -264,7 +264,7 @@ impl Store {
         }
         let posting = &posting;
         transaction.execute(
-            "UPDATE jobs SET described_at = ?3 WHERE source = ?1 AND external_id = ?2",
+            "UPDATE jobs SET described_at = ?3, hidden = 0 WHERE source = ?1 AND external_id = ?2",
             params![posting.source, posting.external_id, At(now)],
         )?;
         let job = stored(&transaction, posting)?.ok_or(StoreError::NotFound("job"))?;

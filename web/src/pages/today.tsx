@@ -51,6 +51,7 @@ import {
 } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 import { MailCheckNote, MailFailures } from "./inbox.tsx";
+import { pageAfter } from "./jobs.tsx";
 
 const SHOWN = 4;
 const NEW_JOBS_SHOWN = 6;
@@ -385,7 +386,14 @@ function NewJobs() {
           const elsewhere = page.elsewhere > 0 && (
             <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
               {m.jobs.elsewhere(page.elsewhere)}
-              <LinkButton size="small" href={href("jobs", { ...jobsAddress, elsewhere: true })}>
+              <LinkButton
+                size="small"
+                href={href("jobs", {
+                  ...jobsAddress,
+                  elsewhere: true,
+                  page: pageAfter(page.total),
+                })}
+              >
                 {m.jobs.showMore}
               </LinkButton>
             </p>

@@ -268,6 +268,31 @@ describe("the Jobs page", () => {
     expect(row).toHaveTextContent(m.jobs.otherPlace);
   });
 
+  it.each([
+    ["shown", "", m.jobs.showMore],
+    ["hidden", "&elsewhere=true", m.jobs.hideMore],
+  ])("keeps its numbers with their list while more jobs are %s", async (_, asked, name) => {
+    const server = useServer();
+    const nurse = server.state.jobs.find((each) => each.title === "Ward nurse, surgery");
+    if (!nurse) throw new Error("no job");
+    for (let id = 900; id < 1000; id++) server.state.jobs.push({ ...nurse, id });
+    const { user } = open(`#/jobs?place=leeds&posted=14${asked}`);
+    const button = await screen.findByRole("button", { name });
+    const numbers = () => [
+      screen.getByText(/jobs? found/).textContent,
+      screen.getByText(/look like they are in other places/).textContent,
+      screen.queryByText(/^Page /)?.textContent,
+    ];
+    const before = numbers();
+    const release = holdBack((path) => path.includes("/jobs?"));
+    await user.click(button);
+    expect(window.location.hash.includes("elsewhere=true")).toBe(asked === "");
+    expect(numbers()).toEqual(before);
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
+    expect(numbers()[0]).toBe(before[0]);
+  });
+
   it("offers to clear a search that finds nothing, also without any job board", async () => {
     const server = useServer();
     server.state.boards = [];

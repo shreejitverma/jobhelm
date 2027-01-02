@@ -29,7 +29,7 @@ It is free, with no account, no ads, and no subscription.
 - **Remembers who you know.** Note the people who could help, and JobHelm reminds you when you apply where they work.
 - **Catches employer replies.** Connect your email, and JobHelm spots interviews, tests, offers, and rejections. It suggests an update, and you approve it.
 - **Shows how it is going.** See your response rate, where applications stall, and which ones have gone quiet.
-- **Helps with writing, if you want.** Connect an AI service, or a free model on your own computer, to improve your CV or draft a cover letter. It marks anything your CV does not back up, so you can check it.
+- **Helps with writing, if you want.** Connect an AI service, or a free model on your own computer, to improve your CV or draft a cover letter. It marks facts that it does not find in your CV. It can miss some, so check every sentence before you use it.
 
 | Pipeline | CV check |
 |---|---|
@@ -56,6 +56,10 @@ It opens in your browser, and a short setup guides you.
 On Windows, open `jobhelm.exe` where you unzipped it; `jobhelm.exe shortcut` adds it to the Start menu.
 To get a newer version on Windows, quit JobHelm, download the new zip, and replace `jobhelm.exe`.
 To stop it, choose **Quit JobHelm** in Settings.
+
+If JobHelm ever says that the file with your data is damaged, go back to a backup with `jobhelm restore FILE`.
+The message has the exact line to type.
+The damaged file is kept, and nothing is deleted.
 
 This is the first release.
 It has been tested on all three systems, but few people have used it yet, so please [say what goes wrong](https://github.com/shreejitverma/jobhelm/issues).

@@ -155,7 +155,7 @@ describe("the CV check", () => {
     await screen.findByRole("list", { name: m.cv.possible });
     expect(words(m.cv.possible)).toEqual(["planning"]);
     expect(screen.queryByRole("list", { name: m.cv.missing })).toBeNull();
-    expect(screen.queryByText(/% of what JobHelm/)).toBeNull();
+    expect(screen.queryByText(/% of the words it is sure about/)).toBeNull();
     expect(screen.getByText(m.cv.aStart)).toBeVisible();
 
     await compare("You have a driving licence");

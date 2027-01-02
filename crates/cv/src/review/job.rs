@@ -7,7 +7,7 @@ use super::posting_words::FIELDS;
 use super::spelling::NAME_LINES;
 use crate::model::{CvConfidence, CvImportance, CvJobMatch, CvKeyword};
 use crate::terms::{self, FoundTerm, TermKind};
-use crate::words::{excerpt, fold, key, phrases, tokens};
+use crate::words::{excerpt_with, fold, key, phrases, tokens};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Below this share of the terms, in percent, a finding points to the lists. The usual share is
@@ -52,7 +52,7 @@ pub(super) fn compare(document: &Document<'_>, job: &str) -> (CvJobMatch, Option
             },
             in_cv: matches!(found, Found::Clear(_)),
             line: match found {
-                Found::Clear(line) => Some(evidence.line(*line)),
+                Found::Clear(at) => Some(evidence.line(*at)),
                 Found::Unclear(_) | Found::Nothing => None,
             },
             mentions: term.mentions,
@@ -82,7 +82,7 @@ pub(super) fn compare(document: &Document<'_>, job: &str) -> (CvJobMatch, Option
 
 /// What a CV shows of a term.
 enum Found {
-    /// The line it is in.
+    /// Where it is in the text.
     Clear(usize),
     /// It may be there: what the CV says instead, when that helps.
     Unclear(Option<String>),
@@ -93,22 +93,42 @@ enum Found {
 /// Words on the line of a qualification that someone does not have yet, or no longer.
 const NOT_HELD: &[&str] = &[
     "anticipated",
+    "awaiting",
+    "booked",
     "candidate",
     "candidates",
+    "eligible",
     "expected",
     "expired",
+    "finalist",
+    "graduating",
     "lapsed",
     "not",
     "ongoing",
+    "partly",
     "pending",
+    "planned",
+    "predicted",
     "progress",
     "provisional",
     "pursuing",
     "student",
     "students",
     "studying",
+    "toward",
     "towards",
     "trainee",
+    "yet",
+];
+
+/// Words before a qualification with which people say that they have it, and words that can stand
+/// between: "I hold a full, clean driving licence".
+const HOLDING: &[&str] = &[
+    "achieved", "am", "earned", "gained", "have", "hold", "holding", "obtained", "passed",
+];
+const BETWEEN: &[&str] = &[
+    "a", "also", "an", "both", "clean", "current", "full", "fully", "my", "the", "uk", "us",
+    "valid",
 ];
 
 const DEGREES: &[&str] = &["bachelor's degree", "master's degree", "doctorate"];
@@ -126,11 +146,11 @@ const SCHOOLS: &[&str] = &[
 /// What a CV says, for asking whether it shows a term.
 struct Evidence {
     text: String,
-    /// Known terms, and the line of each that is there without a doubt.
-    known: Vec<(FoundTerm, Option<usize>)>,
-    /// Every phrase, with its first line.
+    /// Known terms, and whether each is there without a doubt.
+    known: Vec<(FoundTerm, bool)>,
+    /// Every phrase, with its first place.
     written: HashMap<String, usize>,
-    /// Subjects of degrees with their line, and words that may be one.
+    /// Subjects of degrees with their place, and words that may be one.
     studied: HashMap<String, usize>,
     maybe_studied: HashSet<String>,
     /// The lines of each word, without its ending.
@@ -148,7 +168,7 @@ impl Evidence {
         let lines: Vec<&str> = text.split('\n').collect();
         // One line can hold thousands of terms, so each line is looked through once.
         let mut facts: Option<LineFacts> = None;
-        let mut known: Vec<(FoundTerm, Option<usize>)> = Vec::new();
+        let mut known: Vec<(FoundTerm, bool)> = Vec::new();
         for term in terms::find(&text) {
             let line = line_at(term.start);
             let start = line.checked_sub(1).map_or(0, |line| breaks[line] + 1);
@@ -156,8 +176,8 @@ impl Evidence {
                 Some(here) if here.line == line => here,
                 _ => LineFacts::new(document, line, lines[line]),
             };
-            let is_clear = here.is_clear(&term, term.start - start);
-            known.push((term, is_clear.then_some(line)));
+            let is_clear = here.is_clear(&term, lines[line], term.start - start);
+            known.push((term, is_clear));
             facts = Some(here);
         }
         let all_tokens = tokens(&text);
@@ -173,8 +193,8 @@ impl Evidence {
         }
         let mut written = HashMap::new();
         phrases(&text, &all_tokens, |key, first, _| {
-            let line = || line_at(all_tokens[first].start);
-            written.entry(key.to_owned()).or_insert_with(line);
+            let start = all_tokens[first].start;
+            written.entry(key.to_owned()).or_insert(start);
         });
         let names_qualification = words_of(&text)
             .any(|word| names_a_degree(word) || names_a_status(word))
@@ -193,8 +213,8 @@ impl Evidence {
         let with_degree: HashSet<usize> = evidence
             .known
             .iter()
-            .filter(|(term, _)| DEGREES.contains(&term.name))
-            .filter_map(|(_, line)| *line)
+            .filter(|(term, is_clear)| *is_clear && DEGREES.contains(&term.name))
+            .map(|(term, _)| line_at(term.start))
             .collect();
         for (index, line) in document.lines.iter().enumerate() {
             let text = match line.text.split_once(':') {
@@ -202,15 +222,17 @@ impl Evidence {
                 _ if line.heading => continue,
                 _ => line.text,
             };
-            let in_education = document.section_of(index) == Section::Education;
-            evidence.read_subjects(index, text, with_degree.contains(&index), in_education);
+            let start = index.checked_sub(1).map_or(0, |before| breaks[before] + 1);
+            let start = start + line.text.len() - text.len();
+            let facts = LineFacts::new(document, index, text);
+            evidence.read_subjects(start, text, with_degree.contains(&index), &facts);
         }
         evidence
     }
 
     /// Finds the subjects of degrees in a line. A school's name is no subject: "London School of
     /// Economics".
-    fn read_subjects(&mut self, at: usize, line: &str, has_degree: bool, in_education: bool) {
+    fn read_subjects(&mut self, start: usize, line: &str, has_degree: bool, facts: &LineFacts) {
         let words = |text: &str| -> Vec<String> {
             let tokens = tokens(text);
             tokens
@@ -219,14 +241,15 @@ impl Evidence {
                 .collect()
         };
         let names_degree = words(line).iter().any(|word| word == "degree");
-        if in_education || names_degree {
+        if facts.section == Some(Section::Education) || names_degree {
             phrases(line, &tokens(line), |key, _, _| {
                 self.maybe_studied.insert(subject(key));
             });
         }
-        if !has_degree && !names_degree {
+        if !has_degree && (!names_degree || facts.is_open || facts.is_unfinished) {
             return;
         }
+        let place = |phrase: &str| line.find(phrase).unwrap_or(0);
         let parts: Vec<&str> = line
             .split(", ")
             .filter(|part| {
@@ -235,31 +258,35 @@ impl Evidence {
                     .any(|word| SCHOOLS.contains(&word.as_str()))
             })
             .collect();
-        let line = parts.join(", ");
-        for sentence in sentences(&line) {
+        for sentence in sentences(&parts.join(", ")) {
             let tokens = tokens(&sentence);
-            self.studied.extend(
-                fields_of_study(&sentence, &tokens)
-                    .into_iter()
-                    .map(|(start, end)| (subject(&key(&sentence[start..end])), at)),
-            );
-            // "Biology degree"
             let word = |at: usize| fold(&sentence[tokens[at].start..tokens[at].end]);
-            if let Some(degree) = (0..tokens.len()).find(|&at| word(at) == "degree") {
-                let before = (degree.saturating_sub(3)..degree)
+            let degree = (0..tokens.len()).find(|&at| word(at) == "degree");
+            // "Biology degree"
+            let before = degree.and_then(|degree| {
+                (degree.saturating_sub(3)..degree)
                     .map(|first| &sentence[tokens[first].start..tokens[degree - 1].end])
-                    .find(|phrase| FIELDS.contains(&fold(phrase).as_str()));
-                self.studied
-                    .extend(before.map(|phrase| (subject(&key(phrase)), at)));
+                    .find(|phrase| FIELDS.contains(&fold(phrase).as_str()))
+            });
+            let named = before.or(degree.map(|at| &sentence[tokens[at].start..tokens[at].end]));
+            if !has_degree && !named.is_some_and(|named| facts.is_own(line, place(named))) {
+                continue;
             }
+            let fields = fields_of_study(&sentence, &tokens);
+            let fields = fields.iter().map(|&(start, end)| &sentence[start..end]);
+            self.studied.extend(
+                fields
+                    .chain(before)
+                    .map(|field| (subject(&key(field)), start + place(field))),
+            );
         }
     }
 
     fn of(&self, asked: &Ask) -> Found {
         if asked.is_field {
             let field = subject(&asked.key);
-            return if let Some(line) = self.studied.get(&field) {
-                Found::Clear(*line)
+            return if let Some(at) = self.studied.get(&field) {
+                Found::Clear(*at)
             } else if self.names_qualification
                 || self.maybe_studied.contains(&field)
                 || self.written.contains_key(&asked.key)
@@ -273,13 +300,13 @@ impl Evidence {
             // "Act as key worker" is not ACT.
             let is_short =
                 asked.term.chars().count() > 1 && !asked.term.contains(char::is_lowercase);
-            let Some(line) = self.written.get(&asked.key) else {
+            let Some(at) = self.written.get(&asked.key) else {
                 return Found::Nothing;
             };
             return if is_short && !words_of(&self.text).any(|word| word == asked.term) {
                 Found::Unclear(None)
             } else {
-                Found::Clear(*line)
+                Found::Clear(*at)
             };
         };
         let said = |found: &FoundTerm| {
@@ -296,9 +323,9 @@ impl Evidence {
             found.shows(term)
                 || found.name == term.name && words(term.form).is_subset(&words(&said(found)))
         };
-        let mut proof = self.known.iter().filter(|(found, _)| shows(found));
-        if let Some(line) = proof.find_map(|(_, line)| *line) {
-            return Found::Clear(line);
+        let mut proof = self.known.iter().filter(|(_, is_clear)| *is_clear);
+        if let Some((found, _)) = proof.find(|(found, _)| shows(found)) {
+            return Found::Clear(found.start);
         }
         // Another form of the same thing can be all that the person wrote about it.
         let related = self
@@ -316,10 +343,18 @@ impl Evidence {
         }
     }
 
-    /// A line of the CV, as far as a person needs it to find the place.
-    fn line(&self, line: usize) -> String {
-        let text = self.text.split('\n').nth(line).unwrap_or_default();
-        excerpt(text.trim_start_matches([' ', '-', '\u{2022}']), 90)
+    /// The line of a place in the CV, as far as a person needs it to find the place.
+    fn line(&self, at: usize) -> String {
+        let (before, after) = self.text.split_at(at);
+        let start = before.rfind('\n').map_or(0, |end| end + 1);
+        let end = after.find('\n').map_or(self.text.len(), |end| at + end);
+        let line = self.text[start..end].trim_end();
+        let text = line.trim_start_matches([' ', '-', '\u{2022}']);
+        excerpt_with(
+            text,
+            (at - start).saturating_sub(line.len() - text.len()),
+            90,
+        )
     }
 
     /// True when the CV has words that could be a term, in any form or capitals. Nobody is told
@@ -558,8 +593,20 @@ struct LineFacts {
     names: Vec<(usize, usize)>,
     /// It says that a qualification is not held yet, or no longer.
     is_open: bool,
+    /// It has a date to come, or goes on until now, as study does.
+    is_unfinished: bool,
+    /// Where the person's own qualifications can start.
+    own: Own,
     /// Where its languages are spoken, and not a kitchen or a school.
     spoken: Vec<(usize, usize)>,
+}
+
+/// Where a qualification on a line is the person's own.
+enum Own {
+    /// Anywhere, in a list of qualifications.
+    All,
+    /// Where a job title or a sentence can start: "Ana Ruiz | Registered Nurse".
+    At(Vec<usize>),
 }
 
 impl LineFacts {
@@ -599,13 +646,16 @@ impl LineFacts {
             section,
             is_name: at_top && (section.is_none() || line == 0 || is_second) && is_name(text),
             names,
-            is_open: words(text).any(|word| NOT_HELD.contains(&fold(word).as_str())),
+            is_open: words(text).any(|word| NOT_HELD.contains(&fold(word).as_str()))
+                || fold(text).replace('-', " ").contains("part qualified"),
+            is_unfinished: section.is_some() && document.is_unfinished(line),
+            own: own(document, line, text, section, at_top),
             spoken: spoken(text, at_top),
         }
     }
 
     /// True when a term that starts at `at` is surely meant.
-    fn is_clear(&self, term: &FoundTerm, at: usize) -> bool {
+    fn is_clear(&self, term: &FoundTerm, text: &str, at: usize) -> bool {
         // A name at the top can hold any word: "Ruby Patel".
         let is_in = |parts: &[(usize, usize)]| {
             let part = parts.partition_point(|(start, _)| *start <= at);
@@ -623,9 +673,81 @@ impl LineFacts {
         }
         // "Reported to senior leadership"
         let is_only_a_word = term.broad && self.section != Some(Section::Skills);
-        let is_not_held = term.kind == TermKind::Qualification && self.is_open;
-        !term.doubtful && !is_only_a_word && !is_not_held
+        !term.doubtful
+            && !is_only_a_word
+            && (term.kind != TermKind::Qualification || self.is_held(term, text, at))
     }
+
+    /// True when the person has a qualification, and it is finished.
+    fn is_held(&self, term: &FoundTerm, text: &str, at: usize) -> bool {
+        let is_study = DEGREES.contains(&term.name) || self.section == Some(Section::Education);
+        // "Registered nurses" are other people.
+        let is_plural = text[at..at + term.end - term.start].ends_with('s')
+            && !term.form.ends_with('s')
+            && !DEGREES.contains(&term.name);
+        let is_own = matches!(self.own, Own::All) || !is_plural && self.is_own(text, at);
+        is_own && !self.is_open && !(is_study && self.is_unfinished)
+    }
+
+    /// True when a qualification that starts at `at` is the person's own: in a list of
+    /// qualifications, as a job title, or after words such as "I hold a".
+    fn is_own(&self, text: &str, at: usize) -> bool {
+        match &self.own {
+            Own::All => return true,
+            Own::At(starts) if starts.binary_search(&at).is_ok() => return true,
+            Own::At(_) => {}
+        }
+        let before = text[..at].trim_end();
+        let mut words = before
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .take(6)
+            .map(fold)
+            .skip_while(|word| BETWEEN.contains(&word.as_str()));
+        let holds = words.next();
+        let who = words.next();
+        // "Drivers have driving licences" is about others.
+        holds.is_some_and(|word| HOLDING.contains(&word.as_str()))
+            && who.is_none_or(|who| matches!(who.as_str(), "i" | "and" | "also"))
+    }
+}
+
+/// Where a qualification on a line can be the person's own without any word that says so.
+fn own(
+    document: &Document<'_>,
+    line: usize,
+    text: &str,
+    section: Option<Section>,
+    at_top: bool,
+) -> Own {
+    let has_titles = match section {
+        Some(Section::Education | Section::Certifications) => return Own::All,
+        None => true,
+        Some(Section::Top | Section::Summary | Section::Experience | Section::Volunteering) => {
+            document.starts_text(line)
+        }
+        Some(_) => false,
+    };
+    if !has_titles {
+        return Own::At(Vec::new());
+    }
+    let mut starts = Vec::new();
+    let mut is_start = true;
+    for (at, c) in text.char_indices() {
+        if c.is_alphanumeric() && is_start {
+            starts.push(at);
+        }
+        let parts = matches!(
+            c,
+            '|' | '\t' | '(' | '\u{2022}' | '\u{b7}' | '\u{2013}' | '\u{2014}'
+        );
+        is_start = parts
+            || c == ',' && at_top
+            || c == '-' && text[..at].ends_with(' ')
+            || c == ' ' && text[..at].ends_with('.')
+            || is_start && !c.is_alphanumeric();
+    }
+    Own::At(starts)
 }
 
 /// The parts of a line in which languages are spoken: next to a word such as "fluent", or all of
@@ -934,6 +1056,11 @@ mod tests {
             ("Experience\nWaiter, fluent in Spanish", "Spanish", "has"),
             (
                 "Skills\nFull UK driving licence",
+                "Full driving licence",
+                "possible",
+            ),
+            (
+                "Licences\nFull UK driving licence",
                 "Full driving licence",
                 "has",
             ),
@@ -1329,6 +1456,168 @@ mod tests {
         assert_eq!(line("Kafka"), None);
     }
 
+    /// A long line is cut around the word, so that it can be checked.
+    #[test]
+    fn the_quoted_line_has_the_word_in_it() {
+        let start = "Calm and organised ward nurse with eight years of experience on acute wards in two large hospitals";
+        let cv = format!(
+            "Ana Ruiz\n\nSummary\n{start}, who did phlebotomy and wound care every day, and trained new staff in both of them"
+        );
+        let job = "Requirements\n- Phlebotomy\n- Wound care\n";
+        let (comparison, _) = compare(&from_text(&cv).unwrap(), job);
+        for keyword in &comparison.keywords {
+            let line = keyword.line.as_deref().unwrap();
+            assert!(
+                line.to_lowercase().contains(&keyword.term.to_lowercase()),
+                "{line}"
+            );
+            assert!(line.chars().count() <= 96, "{line}");
+        }
+        assert_eq!(comparison.keywords.len(), 2);
+    }
+
+    /// A qualification is the person's own, and finished, or it is asked about.
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one table")]
+    fn a_qualification_counts_where_the_cv_says_that_the_person_has_it() {
+        let found = |cv: &str, job: &str| {
+            let cv = from_text(&format!("Ana Ruiz\nLeeds\n\n{cv}")).unwrap();
+            let (comparison, _) = compare(&cv, &format!("Requirements\n- {job}\n"));
+            let keyword = &comparison.keywords[0];
+            assert!(keyword.in_cv || keyword.confidence == CvConfidence::Possible);
+            keyword.in_cv
+        };
+        let mut wrong = Vec::new();
+        for (cv, job, want) in [
+            ("Education\nACCA part-qualified", "ACCA", false),
+            ("Education\nWorking toward CPA", "CPA", false),
+            ("Education\nACCA finalist", "ACCA", false),
+            ("Education\nCPA eligible", "CPA", false),
+            ("Certifications\nPMP exam booked", "PMP", false),
+            (
+                "Certifications\nNo driving licence yet",
+                "Driving licence",
+                false,
+            ),
+            (
+                "Education\nBSc Economics (predicted 2:1), University of Leeds",
+                "Bachelor's degree",
+                false,
+            ),
+            (
+                "Education\nBSc Nursing, University of Leeds, September 2024 - Present",
+                "Bachelor's degree",
+                false,
+            ),
+            (
+                "Education\nBSc Nursing, University of Leeds, 2024 - 2027",
+                "Bachelor's degree",
+                false,
+            ),
+            (
+                "Education\nBSc Nursing, June 2027",
+                "Bachelor's degree",
+                false,
+            ),
+            (
+                "Education\nBSc Nursing, graduating soon",
+                "Bachelor's degree",
+                false,
+            ),
+            (
+                "Education\nPursuing a Bachelor's degree in Biology, expected 2027",
+                "Degree in biology",
+                false,
+            ),
+            (
+                "Education\nBSc Biology, 2024 - Present",
+                "Degree in biology",
+                false,
+            ),
+            (
+                "Experience\n- Assisted registered nurses with wound care",
+                "Registered nurse",
+                false,
+            ),
+            (
+                "Experience\nAssisted registered nurses with wound care",
+                "Registered nurse",
+                false,
+            ),
+            (
+                "Experience\n- Supported the CPA who signs off tax returns",
+                "CPA",
+                false,
+            ),
+            (
+                "Experience\n- Checked driving licences and took deposits",
+                "Driving licence",
+                false,
+            ),
+            (
+                "Experience\n- Driving licence checks and deposits",
+                "Driving licence",
+                false,
+            ),
+            (
+                "Experience\n- Worked every day next to a team of doctors and with\nregistered nurses on the ward",
+                "Registered nurse",
+                false,
+            ),
+            (
+                "Summary\nCare assistant who supports registered nurses",
+                "Registered nurse",
+                false,
+            ),
+            (
+                "Experience\n- Wrote to people with a degree in biology",
+                "Degree in biology",
+                false,
+            ),
+            (
+                "Experience\nRegistered Nurse, Acme Hospital, 2019 - Present",
+                "Registered nurse",
+                true,
+            ),
+            (
+                "Experience\nAcme Hospital | Registered Nurse | 2019 - 2021",
+                "Registered nurse",
+                true,
+            ),
+            (
+                "Summary\nRegistered nurse with eight years on acute wards",
+                "Registered nurse",
+                true,
+            ),
+            (
+                "Summary\nI am a registered nurse with eight years on acute wards",
+                "Registered nurse",
+                true,
+            ),
+            (
+                "Summary\nCook. I hold a clean driving licence",
+                "Driving licence",
+                true,
+            ),
+            ("Experience\n- Passed the CPA exam in 2019", "CPA", true),
+            (
+                "Certifications\nFirst aid certificate, 2024 - Present",
+                "First aid certificate",
+                true,
+            ),
+            (
+                "Education\nBSc Nursing, University of Leeds, 2015 - 2018",
+                "Bachelor's degree",
+                true,
+            ),
+        ] {
+            if found(cv, job) != want {
+                wrong.push(format!("{cv:?}: {job}: want {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Someone who has one qualification may have written another in their own way.
     #[test]
     fn a_qualification_is_not_missing_from_a_cv_with_another() {
@@ -1443,7 +1732,7 @@ mod tests {
     #[test]
     fn plural_short_and_joined_forms_match() {
         let (matched, missing) = lists(
-            "Ana Ruiz\n\nSkills\nB.Sc. Nursing. Gave IV fluids. K8s, CI pipelines and a frontend in JS. Wound dressings.",
+            "Ana Ruiz\n\nEducation\nB.Sc. Nursing\n\nSkills\nGave IV fluids. K8s, CI pipelines and a frontend in JS. Wound dressings.",
             "Requirements\n- Bachelor's degree\n- Intravenous therapy\n- Kubernetes, continuous integration and JavaScript\n- Experience with front-end work and wound care\n",
         );
         assert_eq!(missing, Vec::<String>::new());

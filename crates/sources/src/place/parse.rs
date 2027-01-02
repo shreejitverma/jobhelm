@@ -449,8 +449,9 @@ fn join(before: &Named, after: &Named) -> Joined {
     Joined::Settled(known.map(Reading::City).chain(larger).collect())
 }
 
-/// True for "Boston, New York" and "Zurich, Bern": both are cities, and the larger
-/// ones of the first name are not in the region of the second.
+/// True for "Boston, New York" and "Zurich, Bern": both are cities, and the first
+/// is not in the region of the second. A town there is meant, as in "Troy, New
+/// York", unless it is tiny and the name is that of a large city elsewhere.
 fn is_second_city(before: &Named, after: &Named) -> bool {
     let own = |named: &Named| -> Vec<City> {
         let cities = named.readings.iter().filter_map(|reading| reading.city());
@@ -462,9 +463,18 @@ fn is_second_city(before: &Named, after: &Named) -> bool {
     let Some(largest) = first.iter().max_by_key(|city| city.thousands) else {
         return false;
     };
-    let inside = |reading: &Reading| Reading::City(*largest).is_in(*reading);
+    let least = if largest.thousands >= LARGE_CITY {
+        TOWN
+    } else {
+        0
+    };
+    let is_inside = before.readings.iter().any(|reading| {
+        let is_known = |city: City| city.own_name && city.thousands >= least;
+        reading.city().is_some_and(is_known)
+            && after.readings.iter().any(|larger| reading.is_in(*larger))
+    });
     let is_near = |city: &City| city.country == largest.country;
-    second.iter().any(is_near) && !after.readings.iter().any(inside)
+    second.iter().any(is_near) && !is_inside
 }
 
 fn largest(readings: &[Reading]) -> u32 {

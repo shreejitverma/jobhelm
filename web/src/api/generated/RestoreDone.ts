@@ -14,6 +14,10 @@ now: BackupSummary,
  */
 previous: string, 
 /**
+ * What was there before was damaged, and so is that file.
+ */
+previous_damaged: boolean, 
+/**
  * The AI connection was not taken over, and has to be made again. A backup
  * must not decide where a saved key or a CV goes.
  */

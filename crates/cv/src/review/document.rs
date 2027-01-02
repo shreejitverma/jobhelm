@@ -522,6 +522,8 @@ pub(super) struct Document<'a> {
     pub words: usize,
     /// False when the text is mostly in another language than English.
     pub english: bool,
+    /// The last month of this year, counted like those of [`DateRange`].
+    this_december: i32,
 }
 
 impl<'a> Document<'a> {
@@ -540,6 +542,7 @@ impl<'a> Document<'a> {
             durations: Vec::new(),
             words: count_words(&cv.text),
             english,
+            this_december: this_year * 12 + 11,
         };
         document.read_lines();
         document.read_items();
@@ -664,6 +667,28 @@ impl<'a> Document<'a> {
             }
         }
         self.items.extend(open);
+    }
+
+    /// True when a line has a date that is still to come, or goes on until now.
+    pub(super) fn is_unfinished(&self, line: usize) -> bool {
+        let first = self.ranges.partition_point(|(ranged, _)| *ranged < line);
+        let mut ranges = self.ranges[first..]
+            .iter()
+            .take_while(|(ranged, _)| *ranged == line);
+        let goes_on = |range: &DateRange| {
+            range.end > self.this_december
+                || range.end == self.this_december && range.styles.1.is_none()
+        };
+        ranges.any(|(_, range)| goes_on(range))
+            || dates::find(self.lines[line].text)
+                .iter()
+                .any(|date| date.first_month > self.this_december)
+    }
+
+    /// True when a paragraph or a job starts on a line, and no bullet point.
+    pub(super) fn starts_text(&self, line: usize) -> bool {
+        let item = self.items.binary_search_by_key(&line, |item| item.line);
+        item.is_ok_and(|item| !self.items[item].bullet)
     }
 
     pub(super) fn section_of(&self, line: usize) -> Section {

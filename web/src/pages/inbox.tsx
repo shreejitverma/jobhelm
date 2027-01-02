@@ -168,7 +168,7 @@ export function useMailSync() {
       const status = await api.syncMail();
       setResource("mail", status);
       // A suggestion can be about an application that this page does not know yet.
-      await invalidate("applications");
+      await invalidate("applications", "overview");
       const waiting = await api.suggestions();
       setResource("suggestions", waiting);
       if (status.failures.length > 0) notify.problem(m.inbox.checkedWithFailures);
@@ -272,14 +272,14 @@ export function SuggestionCard({
     try {
       await run();
       done();
-      await invalidate("suggestions");
+      await invalidate("suggestions", "overview");
     } catch (failure) {
       if (isShown.current) setError(messageOf(failure));
       else notify.problem(messageOf(failure));
       setBusy(false);
       // Something changed since this page loaded, so show how things are now.
       if (failure instanceof ApiError && [404, 409].includes(failure.status)) {
-        void invalidate("suggestions", "applications");
+        void invalidate("suggestions", "applications", "overview");
       }
     }
   };

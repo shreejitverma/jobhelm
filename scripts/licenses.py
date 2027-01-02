@@ -53,6 +53,11 @@ INTRO = f"""# Software inside JobHelm
 JobHelm is made with the packages below. Their licenses follow, as each package
 gives them. Where one offers a choice of licenses, JobHelm uses any of them.
 
+The packages of the web page come first, then those of the program. JobHelm
+changes none of them, and anyone can get their source code: for the web page at
+https://www.npmjs.com/package/NAME, and for the program, including option-ext
+under the MPL-2.0, at https://crates.io/crates/NAME/VERSION.
+
 This file is made by scripts/licenses.py. Do not edit it by hand.
 
 SQLite, which is inside libsqlite3-sys, is in the public domain.

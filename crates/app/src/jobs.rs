@@ -321,7 +321,7 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
                     && has(&posting.location, &given(&new.location))
         };
         if let Some(job) = known.filter(is_meant) {
-            return keep(app, job, is_new || !text.is_empty()).await;
+            return keep(app, job, is_new, is_new || !text.is_empty()).await;
         }
     }
     let posting = {
@@ -476,10 +476,17 @@ async fn read_for(app: &App, url: &str) -> Result<(), Problem> {
 /// Keeps a job from a board. When the board is not watched, its jobs are
 /// closed, and this one opens if the employer still lists it. That `is_known`
 /// when the board was read just now, or when the user pasted the job's text.
-/// What the board left out of the text is fetched.
-async fn keep(app: &App, job: Job, is_known: bool) -> Result<AddedJob, Problem> {
+/// What the board left out of the text is fetched. `is_new` when it was not
+/// stored before.
+async fn keep(app: &App, mut job: Job, is_new: bool, is_known: bool) -> Result<AddedJob, Problem> {
     if !boards::is_set_aside(app, &job).await? {
-        return finish(app, job, false).await;
+        let id = job.id;
+        if job.hidden {
+            app.with_store(move |store| store.set_hidden(id, false))
+                .await?;
+            job.hidden = false;
+        }
+        return finish(app, job, is_new).await;
     }
     if !is_known {
         let listed = boards::is_still_listed(app, &job).await?;

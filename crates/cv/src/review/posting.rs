@@ -5,6 +5,7 @@
 //! phrases after words such as "experience with" are only possible. Everything about the
 //! employer, pay, benefits, and the law is left out.
 
+use super::patterns::{GIVEN, NEEDED, NO, NO_NEED, NOT_NEEDED, PART_END};
 use super::posting_words::{
     ASIDE, ASKING, BRANCHES, BROAD_CUES, CUES, ENDS, FIELDS, NOT_SKILLS, PARTS, Part, SKILL_NOUNS,
     TEAMWORK, TOO_BROAD, VAGUE,
@@ -398,10 +399,16 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
             end: term.end,
         })
         .collect();
-    out.retain(|term| !is_waived(&folded, term.start, term.end));
+    out.retain_mut(|term| {
+        let need = need(&folded, term.start, term.end);
+        if need == Need::Unsure {
+            term.confidence = CvConfidence::Possible;
+        }
+        need != Need::Waived
+    });
     let tokens = tokens(sentence);
     let mut fields = fields_of_study(sentence, &tokens);
-    fields.retain(|(start, end)| !is_waived(&folded, *start, *end));
+    fields.retain(|(start, end)| need(&folded, *start, *end) != Need::Waived);
     for term in &mut out {
         term.is_field = fields.contains(&(term.start, term.end))
             && term
@@ -422,18 +429,23 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
         }
     };
     for (start, end) in fields {
-        add(start, end, CvConfidence::Clear, true);
+        let confidence = match need(&folded, start, end) {
+            Need::Unsure => CvConfidence::Possible,
+            Need::Asked | Need::Waived => CvConfidence::Clear,
+        };
+        add(start, end, confidence, true);
     }
     if !asked {
         return out;
     }
     for (start, end) in phrases(sentence, &tokens, listed) {
-        if !is_waived(&folded, start, end) {
+        if need(&folded, start, end) != Need::Waived {
             add(start, end, CvConfidence::Possible, false);
         }
     }
     for token in &tokens {
-        if is_abbreviation(sentence, token) && !is_waived(&folded, token.start, token.end) {
+        if is_abbreviation(sentence, token) && need(&folded, token.start, token.end) != Need::Waived
+        {
             add(token.start, token.end, CvConfidence::Possible, false);
         }
     }
@@ -453,18 +465,68 @@ fn clause(folded: &str, start: usize, end: usize) -> &str {
     &folded[first..last]
 }
 
-/// True when a sentence says that something is not asked for: "a degree is not required", "you do
-/// not need a car", or "no licence, card, or degree required".
-fn is_waived(folded: &str, start: usize, end: usize) -> bool {
-    let clause = clause(folded, start, end);
-    let before = format!(" {}", &folded[..start]);
-    let has_no = before
-        .rfind(" no ")
-        .is_some_and(|at| !before[at..].contains("required"));
-    clause.contains("not required")
-        || clause.contains("not need")
-        || has_no && folded[end..].contains("required")
+/// Whether a sentence asks for something that it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Asked,
+    /// Something is not needed, and it may be this.
+    Unsure,
+    Waived,
 }
+
+/// Finds out whether the part of a sentence around a term says that it is not needed: "a degree is
+/// not required", "you do not need a car", "no licence, card, or degree required", or "we will
+/// train you in first aid".
+fn need(folded: &str, start: usize, end: usize) -> Need {
+    let first = PART_END
+        .find_iter(&folded[..start])
+        .last()
+        .map_or(0, |found| found.end());
+    let last = PART_END
+        .find(&folded[end..])
+        .map_or(folded.len(), |found| end + found.end());
+    let (part, start, end) = (&folded[first..last], start - first, end - first);
+    let has_verb = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|word| VERBS.contains(&word))
+    };
+    if let Some(given) = GIVEN.find_iter(&part[..start]).last() {
+        let next = part[end..].split_whitespace().next();
+        if !has_verb(&part[given.end()..start]) && !next.is_some_and(|word| VERBS.contains(&word)) {
+            return Need::Waived;
+        }
+    }
+    let (named, is_plural) =
+        if let Some(not) = NOT_NEEDED.find(part).filter(|not| not.start() >= end) {
+            let rest = part[end..not.start()].trim_end_matches(" which");
+            (rest, not.as_str().starts_with("are"))
+        } else if let Some(not) = NO_NEED.find_iter(&part[..start]).last() {
+            if has_verb(&part[not.end()..start]) {
+                return Need::Unsure;
+            }
+            (&part[not.end()..], false)
+        } else if let Some(no) = NO.find_iter(&part[..start]).last()
+            && let Some(needed) = NEEDED.find(part)
+        {
+            (&part[no.end()..needed.start()], false)
+        } else {
+            return Need::Asked;
+        };
+    let named = named.trim_matches([' ', ',', '(']);
+    let words = || named.split_whitespace();
+    let is_one = !named.contains(',') && !words().any(|word| word == "and");
+    let is_list = is_one || words().any(|word| word == "or") || is_plural && !named.contains(',');
+    if is_list && !has_verb(named) && !named.contains('(') {
+        Need::Waived
+    } else {
+        Need::Unsure
+    }
+}
+
+/// Words that show that a part of a sentence says something new.
+const VERBS: &[&str] = &[
+    "are", "be", "can", "do", "has", "have", "is", "must", "need", "to", "we", "will", "you",
+];
 
 /// Lower case, with every position kept.
 fn fold_same_length(text: &str) -> String {
@@ -926,10 +988,80 @@ mod tests {
             ("No first aid, licence, or SQL required", vec![]),
             ("Python is not needed", vec![]),
             ("There is no travel. SQL is required", vec!["SQL"]),
+            ("You don't need a CSCS card", vec![]),
+            ("You don\u{2019}t need a CSCS card", vec![]),
+            ("You do not need to have a CSCS card", vec![]),
+            ("No forklift licence needed", vec![]),
+            ("No CDL is required", vec![]),
+            ("Python isn't required", vec![]),
+            ("Python (not required)", vec![]),
+            ("Python and SQL are not required", vec![]),
+            (
+                "A driving licence, which is not required, and Excel",
+                vec!["Excel"],
+            ),
+            (
+                "We'll train you in manual handling, first aid and medication administration",
+                vec![],
+            ),
+            ("We will pay for your CDL", vec![]),
+            (
+                "We will pay for your CDL, and you must know SQL",
+                vec!["SQL"],
+            ),
         ] {
             let job = format!("Requirements\n- {job}\n");
             assert_eq!(terms(&job), want, "{job}");
         }
+    }
+
+    /// Words about something else that is not needed take nothing away.
+    #[test]
+    fn what_is_needed_stays_next_to_what_is_not() {
+        use CvConfidence::{Clear, Possible};
+        for (job, want) in [
+            (
+                "No experience needed, but a driving licence is required",
+                vec![("driving licence", Clear)],
+            ),
+            (
+                "There is no travel, and Excel is required",
+                vec![("Excel", Possible)],
+            ),
+            (
+                "No agencies, please - first aid certificate required",
+                vec![("first aid", Clear)],
+            ),
+            (
+                "Night shifts are not required and a CDL is required",
+                vec![("CDL", Clear)],
+            ),
+            (
+                "You do not need to be an expert in Python but must know SQL",
+                vec![("Python", Possible), ("SQL", Clear)],
+            ),
+            (
+                "Python is preferred but not required",
+                vec![("Python", Clear)],
+            ),
+            (
+                "SQL is essential, Python is not required",
+                vec![("SQL", Clear)],
+            ),
+            (
+                "Excel, and Python is not required",
+                vec![("Excel", Possible)],
+            ),
+        ] {
+            let found = listed(&format!("Requirements\n- {job}\n"));
+            let found: Vec<(&str, CvConfidence)> = found
+                .iter()
+                .map(|(term, confidence, _)| (term.as_str(), *confidence))
+                .collect();
+            assert_eq!(found, want, "{job}");
+        }
+        let found = listed("Requirements\n- Python is preferred but not required\n");
+        assert_eq!(found[0].2, CvImportance::Preferred);
     }
 
     #[test]

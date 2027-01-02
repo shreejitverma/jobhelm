@@ -147,7 +147,9 @@ function Restored({ done }: { done: RestoreDone }) {
           </ul>
         </section>
       )}
-      <p className="mt-5 text-sm text-muted-foreground">{m.backup.previous}</p>
+      <p className="mt-5 text-sm text-muted-foreground">
+        {done.previous_damaged ? m.backup.previousDamaged : m.backup.previous}
+      </p>
       <p className="mt-1 font-mono text-xs break-all">{done.previous}</p>
     </Dialog>
   );

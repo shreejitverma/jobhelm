@@ -34,6 +34,9 @@ program="$work/unpacked/jobhelm"
 if [ -f "$program.exe" ]; then program="$program.exe"; fi
 [ -x "$program" ] || fail "there is no program in it"
 
+# Windows does not come with this library, and the computers that build JobHelm have it.
+if grep -qiaF vcruntime140 "$program"; then fail "it needs VCRUNTIME140.dll, which a new PC does not have"; fi
+
 # A Mac with an Apple chip needs Rosetta for the Intel build.
 if [ "$(uname -s)" = Darwin ] && grep -q x86_64 <<<"$(file "$program")" && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
   echo "::warning::$archive was packaged but NOT run: this Mac has no Rosetta."

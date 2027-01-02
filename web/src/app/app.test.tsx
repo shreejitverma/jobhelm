@@ -110,6 +110,52 @@ describe("the first visit", () => {
 });
 
 describe("Today", () => {
+  it("does not say that there is no news once news has arrived", async () => {
+    const server = useServer();
+    const waiting = server.state.suggestions.filter((each) => each.application_id !== null);
+    const about = server.state.applications.find((each) => each.id === waiting[0]?.application_id);
+    if (!about) throw new Error("no message about an application");
+    server.state.applications = [
+      {
+        ...about,
+        stage: "applied",
+        next_action: "",
+        next_action_on: null,
+        updated_at: hoursAgo(480),
+      },
+    ];
+    server.state.suggestions = [];
+    checkMail(server, 72);
+    const { user } = open("#/today");
+    expect(await screen.findByText(m.today.staleTitle)).toBeVisible();
+    server.state.suggestions = waiting.slice(0, 1);
+    // A message that waits counts as news in the overview.
+    server.state.applications = [{ ...about, updated_at: hoursAgo(1) }];
+    await user.click(await screen.findByRole("button", { name: m.inbox.check }));
+    expect(await screen.findByText(m.today.emailsTitle)).toBeVisible();
+    await waitFor(() => expect(screen.queryByText(m.today.staleTitle)).toBeNull());
+  });
+
+  it("leads to the page where the jobs in other places start", async () => {
+    const server = useServer();
+    setPreference("lookingFor", { text: "", place: "leeds", levels: [], workplaces: [] });
+    const [job] = server.state.jobs.filter((each) => each.title === "Ward nurse, surgery");
+    if (!job) throw new Error("no job");
+    const posted_on = today();
+    server.state.jobs = Array.from({ length: 40 }, (_, index) => ({
+      ...job,
+      id: 900 + index,
+      title: index < 30 ? `Near ${index}` : `Far ${index}`,
+      location: index < 30 ? "Leeds" : "York",
+      posted_on,
+      first_seen: hoursAgo(1),
+      application_id: null,
+    }));
+    const { user } = open("#/today");
+    await user.click(await screen.findByRole("link", { name: m.jobs.showMore }));
+    expect(await screen.findByRole("link", { name: "Far 30" })).toBeVisible();
+  });
+
   it("counts what needs attention and ticks off an action, with undo", async () => {
     const server = useServer();
     const { user } = open("#/today");

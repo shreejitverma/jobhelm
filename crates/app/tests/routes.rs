@@ -1454,6 +1454,43 @@ async fn a_partial_read_does_not_say_that_a_job_is_gone() {
     );
 }
 
+#[tokio::test]
+async fn a_new_job_of_a_followed_employer_is_new_and_a_hidden_one_is_shown() {
+    let desk = Desk::new();
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let both = [posting("1", "Nurse"), posting("2", "Cook")];
+    desk.board("greenhouse:acme", Ok(board_read(&both, true)));
+    let add = async |id: u8| {
+        let link = json!({ "url": format!("https://boards.example/acme/{id}") });
+        desk.post("/api/jobs", link).await.json()
+    };
+    assert_eq!(add(2).await["is_new"], true);
+    let again = add(2).await;
+    assert_eq!(again["is_new"], false);
+
+    let id = &again["job"]["id"];
+    desk.post(&format!("/api/jobs/{id}/hidden"), json!({ "hidden": true }))
+        .await;
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 1);
+    let shown = add(2).await;
+    assert_eq!(shown["is_new"], false);
+    assert_eq!(shown["job"]["hidden"], false);
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 2);
+
+    let text = json!({ "url": "", "title": "Cook", "company": "Initech", "text": "Cook for us" });
+    let mine = desk.post("/api/jobs", text.clone()).await.json();
+    let id = &mine["job"]["id"];
+    desk.post(&format!("/api/jobs/{id}/hidden"), json!({ "hidden": true }))
+        .await;
+    desk.post("/api/jobs", text).await;
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 3);
+}
+
 /// Adding a job by its link shows it, also when it was hidden before.
 #[tokio::test]
 async fn a_hidden_job_is_shown_when_its_link_is_added() {
@@ -3363,4 +3400,70 @@ async fn after_a_restore_mail_is_read_from_the_day_of_the_backup() {
     desk.post("/api/mail/sync", json!({})).await;
     let reads = desk.services.mail_reads.lock().unwrap();
     assert!(reads.last().unwrap().unread_since.is_some());
+}
+
+/// Gmail and most others take an address in any capitals.
+#[tokio::test]
+async fn the_day_since_which_mail_is_unread_is_found_in_any_capitals() {
+    let log = json!({ "last_sync": "2026-03-05T08:00:00Z", "failures": [] });
+    let account =
+        json!({ "address": "Sam@Mail.example", "host": "imap.mail.example", "port": 993 });
+    let backup = forged_backup(&[
+        ("mail_account:Sam@Mail.example", account),
+        ("mail_sync:Sam@Mail.example", log),
+    ])
+    .await;
+    for connected_before in [false, true] {
+        let desk = if connected_before {
+            with_account().await
+        } else {
+            Desk::new()
+        };
+        desk.post("/api/applications", application("Now", "applied"))
+            .await;
+        restore(&desk, backup.clone()).await;
+        let account = json!({ "address": "sam@mail.example", "password": PASSWORD });
+        desk.post("/api/mail/accounts", account).await;
+        desk.post("/api/mail/sync", json!({})).await;
+        let reads = desk.services.mail_reads.lock().unwrap();
+        let since = reads.last().unwrap().unread_since;
+        assert_eq!(since, Some("2026-03-04".parse().unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn a_running_app_goes_back_to_a_backup_over_damaged_data() {
+    let desk = with_account().await;
+    for number in 0..300 {
+        let mut new = application(&format!("Then {number}"), "applied");
+        // More than SQLite keeps in memory.
+        new["notes"] = "Call them back. ".repeat(1500).into();
+        desk.post("/api/applications", new).await;
+    }
+    let backup = desk.get("/api/backup").await.body;
+    desk.app
+        .with_store(jobhelm_core::Store::tidy_up)
+        .await
+        .unwrap();
+    let file = desk.folder.path().join("jobhelm.db");
+    let mut data = std::fs::read(&file).unwrap();
+    data[8192..].fill(0xff);
+    std::fs::write(&file, &data).unwrap();
+
+    let done = restore(&desk, backup).await;
+    assert_eq!(done["now"]["applications"], 300);
+    assert_eq!(done["previous_damaged"], true);
+    assert_eq!(
+        std::fs::read(done["previous"].as_str().unwrap()).unwrap(),
+        data
+    );
+    let all = desk.get("/api/applications").await.json();
+    assert_eq!(all.as_array().unwrap().len(), 300);
+    let more = desk
+        .post("/api/applications", application("Next", "applied"))
+        .await;
+    assert!(more.status.is_success());
+    drop(desk.app.with_store(jobhelm_core::Store::tidy_up).await);
+    let kept = jobhelm_core::Store::open(&file).unwrap();
+    assert_eq!(kept.applications().unwrap().len(), 301);
 }

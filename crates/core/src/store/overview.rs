@@ -330,8 +330,9 @@ fn track(
     let last_news = moved
         .map(|change| change.on)
         .chain(heard)
+        .chain(sent_on)
         .max()
-        .unwrap_or_else(|| sent_on.unwrap_or_else(|| local_day(application.created_at)));
+        .unwrap_or_else(|| local_day(application.created_at));
     Track {
         application,
         furthest,

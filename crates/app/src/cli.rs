@@ -15,7 +15,7 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use jiff::{Timestamp, tz::TimeZone};
-use jobhelm_core::Store;
+use jobhelm_core::{Store, StoreError};
 use jobhelm_cv::{CvReview, CvText};
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -106,7 +106,7 @@ pub enum Command {
         /// The file to create.
         file: PathBuf,
     },
-    /// Go back to a backup. Your current data is kept as a dated copy.
+    /// Go back to a backup. Your current data is kept in a dated file. Close JobHelm first.
     Restore {
         /// A file made with "backup".
         file: PathBuf,
@@ -183,9 +183,13 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
             print(out, &format!("{done}\n"))?;
         }
         None if cli.background => shortcut::start_in_background(&target).map_err(itself)?,
-        None => start(cli, &folder, parts, out).await?,
+        None => start(cli, &folder, &target, parts, out).await?,
         Some(command) => {
-            let app = open_app(&folder, parts.services, &parts.secrets)?;
+            let open = match command {
+                Command::Restore { .. } => Store::open_to_restore,
+                _ => Store::open,
+            };
+            let app = open_app(&folder, parts.services, &parts.secrets, open, &target)?;
             return perform(command, &app, out).await;
         }
     }
@@ -194,7 +198,13 @@ pub async fn run(cli: Cli, parts: Parts, out: &mut dyn Write) -> Result<ExitCode
 
 /// Starts the server and opens the browser. When JobHelm is running already,
 /// only the browser is opened.
-async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Result<(), Problem> {
+async fn start(
+    cli: Cli,
+    folder: &Path,
+    target: &Target,
+    parts: Parts,
+    out: &mut dyn Write,
+) -> Result<(), Problem> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
@@ -207,7 +217,8 @@ async fn start(cli: Cli, folder: &Path, parts: Parts, out: &mut dyn Write) -> Re
             return Ok(());
         }
     };
-    let app = open_app(folder, Arc::clone(&parts.services), &parts.secrets)?;
+    let services = Arc::clone(&parts.services);
+    let app = open_app(folder, services, &parts.secrets, Store::open, target)?;
     let url = address_of(&listener)?;
     print(out, &format!("JobHelm is running at {url}\n"))?;
     print(
@@ -287,10 +298,12 @@ async fn perform(command: Command, app: &App, out: &mut dyn Write) -> Result<Exi
                 count(done.now.people, "person", "people"),
             );
             print(out, &format!("Restored {held}.\n"))?;
-            print(
-                out,
-                &format!("Your data from before is in {}\n", done.previous),
-            )?;
+            let before = if done.previous_damaged {
+                "Your data from before was damaged. Nothing was deleted: it is in"
+            } else {
+                "Your data from before is in"
+            };
+            print(out, &format!("{before} {}\n", done.previous))?;
             if let Some(warning) = done.warning {
                 print(out, &format!("{warning}\n"))?;
             }
@@ -331,6 +344,8 @@ fn open_app(
     folder: &Path,
     services: Arc<dyn Services>,
     secrets: &SecretsFor,
+    open: fn(&Path) -> Result<Store, StoreError>,
+    target: &Target,
 ) -> Result<App, Problem> {
     let failed = |error: io::Error| {
         Problem::new(
@@ -355,12 +370,37 @@ fn open_app(
     let database = folder.join(DATABASE);
     options.open(&database).map_err(failed)?;
     let secrets = secrets(folder).map_err(failed)?;
-    Ok(App::new(
-        Store::open(&database)?,
-        folder.to_owned(),
-        services,
-        secrets,
-    ))
+    let store = open(&database).map_err(|error| {
+        if error.is_damage() {
+            is_damaged(&database, folder, target)
+        } else {
+            error.into()
+        }
+    })?;
+    Ok(App::new(store, folder.to_owned(), services, secrets))
+}
+
+/// Says how to go on when the data cannot be opened.
+fn is_damaged(database: &Path, folder: &Path, target: &Target) -> Problem {
+    let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
+    let (terminal, run) = if cfg!(windows) {
+        ("PowerShell", "& ")
+    } else {
+        ("a terminal", "")
+    };
+    Problem::new(
+        Kind::Internal,
+        format!(
+            "The file with your data is damaged, so JobHelm cannot open it: {}\n\
+             Nothing was deleted. To go back to a backup, type this in {terminal}, with the \
+             name of your backup at the end:\n\
+             {run}\"{}\" --data-dir \"{}\" restore \"jobhelm-backup.db\"\n\
+             JobHelm then keeps the damaged file under another name.",
+            database.display(),
+            target.program.display(),
+            folder.display(),
+        ),
+    )
 }
 
 fn address_of(listener: &TcpListener) -> Result<String, Problem> {

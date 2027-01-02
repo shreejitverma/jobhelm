@@ -573,7 +573,7 @@ export function PeopleList({ onOpen }: { onOpen: (person: Person) => void }) {
         );
         return (
           <div className="max-w-3xl">
-            {all.length > 8 && (
+            {(all.length > 8 || word !== "") && (
               <TextField
                 label={m.people.search}
                 type="search"

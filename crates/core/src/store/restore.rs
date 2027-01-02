@@ -10,6 +10,9 @@
 //! 4. Only then is the copy written into the database, in one transaction.
 //!    SQLite either finishes that or undoes it when the file is next opened.
 //!
+//! Data that is damaged can be neither copied nor written into. Then its files
+//! are moved aside as they are, and the finished copy takes their place.
+//!
 //! Stopping anywhere before the end of step 4, even by pulling the plug, leaves
 //! the current data as it was.
 
@@ -23,6 +26,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
+    config::DbConfig,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -56,8 +60,10 @@ pub struct BackupSummary {
 pub struct Restored {
     /// What the database holds now.
     pub summary: BackupSummary,
-    /// The copy of what it held before.
+    /// The file with what it held before.
     pub previous: PathBuf,
+    /// That was damaged, so the file is the damaged one itself and no copy.
+    pub previous_damaged: bool,
 }
 
 /// Changes a copy of a backup, or refuses it, before it is used.
@@ -105,9 +111,26 @@ impl Store {
         summarize(&copy.store.connection)
     }
 
+    /// Opens the database at `path` as [`Store::open`] does. When it is too
+    /// damaged for that, the store is good for nothing but [`Store::restore`].
+    pub fn open_to_restore(path: &Path) -> Result<Self> {
+        match Self::open(path) {
+            Err(error) if error.is_damage() => Self::unread(path),
+            opened => opened,
+        }
+    }
+
+    /// Names a database file, without looking into it.
+    fn unread(path: &Path) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        run_nothing(&connection)?;
+        Ok(Self { connection })
+    }
+
     /// Replaces everything with what a backup holds. The current data is first
-    /// kept as a dated copy in `folder`, which must be on the same computer's
-    /// disk and hold enough space.
+    /// kept as a dated copy in `folder`, which must be the folder of the
+    /// database and hold enough space. Damaged data is moved aside instead.
     ///
     /// `prepare` works on a copy of the backup before that takes the place of
     /// anything.
@@ -142,7 +165,17 @@ impl Store {
         let summary = summarize(&copy.store.connection)?;
         reached(Moment::CopyReady);
 
-        let previous = self.keep_previous(folder, now)?;
+        let previous = match self.keep_previous(folder, now) {
+            Err(error) if error.is_damage() => {
+                let previous = self.take_place(&copy.store, folder, now)?;
+                return Ok(Restored {
+                    summary,
+                    previous,
+                    previous_damaged: true,
+                });
+            }
+            kept => kept?,
+        };
         reached(Moment::PreviousKept);
 
         self.write_all_from(&copy.store.connection, reached)?;
@@ -158,22 +191,63 @@ impl Store {
                 why: error.to_string(),
             });
         }
-        Ok(Restored { summary, previous })
+        Ok(Restored {
+            summary,
+            previous,
+            previous_damaged: false,
+        })
+    }
+
+    /// Moves the damaged files of this database aside, and puts `from` in
+    /// their place. When that fails, they are back where they were.
+    fn take_place(&mut self, from: &Self, folder: &Path, now: Timestamp) -> Result<PathBuf> {
+        let own = self.connection.path().filter(|path| !path.is_empty());
+        let own = own.map(PathBuf::from).ok_or_else(|| {
+            StoreError::Invalid("The data is damaged, and is not in a file.".into())
+        })?;
+        let next = TemporaryFile(folder.join(format!(".jobhelm-next-{}.db", std::process::id())));
+        let _ = fs::remove_file(&next.0);
+        from.backup(&next.0)?;
+        sound(&Connection::open(&next.0)?)?;
+
+        let aside = dated(folder, "jobhelm-damaged", now)
+            .find(|path| !path.exists())
+            .ok_or_else(no_free_name)?;
+        // Closing must not move anything between the damaged files.
+        self.connection
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        self.connection = Connection::open_in_memory()?;
+        let mut moved = Vec::new();
+        let mut swap = || {
+            // The newest changes are in a file of their own. It goes first, because
+            // SQLite would write it into whatever has the name of the database.
+            for end in ["-wal", "-journal", "-shm", ""] {
+                let (here, there) = (with_end(&own, end), with_end(&aside, end));
+                if here.exists() {
+                    fs::rename(&here, &there)?;
+                    moved.push((here, there));
+                }
+            }
+            fs::rename(&next.0, &own)
+        };
+        if let Err(error) = swap() {
+            for (here, there) in moved.iter().rev() {
+                fs::rename(there, here)?;
+            }
+            *self = Self::unread(&own)?;
+            return Err(error.into());
+        }
+        let opened = sync_folder(folder).and_then(|()| Self::open(&own));
+        *self = opened.map_err(|error| StoreError::Replaced {
+            previous: aside.clone(),
+            why: error.to_string(),
+        })?;
+        Ok(aside)
     }
 
     /// Copies the current data to a new file that says when.
     fn keep_previous(&self, folder: &Path, now: Timestamp) -> Result<PathBuf> {
-        let when = now
-            .to_zoned_datetime(TimeZone::system())
-            .strftime("%Y-%m-%d-%H%M%S")
-            .to_string();
-        for number in 1..100 {
-            let more = if number == 1 {
-                String::new()
-            } else {
-                format!("-{number}")
-            };
-            let to = folder.join(format!("jobhelm-before-restore-{when}{more}.db"));
+        for to in dated(folder, "jobhelm-before-restore", now) {
             match self.backup(&to) {
                 Err(StoreError::Conflict(_)) => {}
                 done => {
@@ -183,9 +257,7 @@ impl Store {
                 }
             }
         }
-        Err(StoreError::Conflict(
-            "JobHelm could not find a free name for the copy of your current data.".into(),
-        ))
+        Err(no_free_name())
     }
 
     /// Replaces the content of this database in one transaction. Other copies
@@ -211,6 +283,31 @@ impl Store {
             }
         }
     }
+}
+
+/// Names for a file in `folder` that say when it was made.
+fn dated(folder: &Path, name: &str, now: Timestamp) -> impl Iterator<Item = PathBuf> {
+    let when = now
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d-%H%M%S");
+    let first = folder.join(format!("{name}-{when}"));
+    (1..100).map(move |number| match number {
+        1 => with_end(&first, ".db"),
+        _ => with_end(&first, &format!("-{number}.db")),
+    })
+}
+
+fn no_free_name() -> StoreError {
+    StoreError::Conflict(
+        "JobHelm could not find a free name to keep your current data under.".into(),
+    )
+}
+
+/// A path with something after its last letter.
+fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut path = path.as_os_str().to_owned();
+    path.push(end);
+    path.into()
 }
 
 /// A checked copy of a backup, brought up to date. The file goes away with it.
@@ -570,6 +667,57 @@ mod tests {
             .restore(&backup, folder.path(), &mut as_is, moment(5))
             .unwrap();
         assert_eq!(copies(folder.path()).len(), 2);
+    }
+
+    /// The newest changes can be in a second file. All of it is kept as it was.
+    #[test]
+    fn damaged_files_are_moved_aside_together() {
+        let (folder, live, backup) = setting();
+        let mut store = Store::open(&live).unwrap();
+        for _ in 0..200 {
+            add(&mut store, "Now");
+        }
+        store.tidy_up().unwrap();
+        add(&mut store, "Last");
+        let second = with_end(&live, "-wal");
+        let mut data = fs::read(&live).unwrap();
+        data[8192..].fill(0xff);
+        fs::write(&live, &data).unwrap();
+        let newest = fs::read(&second).unwrap();
+        assert_ne!(newest, [0_u8; 0]);
+
+        let done = store
+            .restore(&backup, folder.path(), &mut as_is, moment(5))
+            .unwrap();
+        assert!(done.previous_damaged);
+        assert_eq!(fs::read(&done.previous).unwrap(), data);
+        assert_eq!(fs::read(with_end(&done.previous, "-wal")).unwrap(), newest);
+        assert_eq!(companies(&store), ["Then"]);
+        add(&mut store, "Next");
+        drop(store);
+        assert_eq!(companies(&Store::open(&live).unwrap()).len(), 2);
+        let hidden = fs::read_dir(folder.path()).unwrap();
+        let mut names = hidden.map(|entry| entry.unwrap().file_name());
+        assert!(!names.any(|name| name.to_string_lossy().starts_with('.')));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn damaged_files_stay_when_they_cannot_be_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, live, backup) = setting();
+        fs::write(&live, "x".repeat(5000)).unwrap();
+        let mut store = Store::open_to_restore(&live).unwrap();
+        let mode = |mode| fs::set_permissions(folder.path(), fs::Permissions::from_mode(mode));
+        mode(0o500).unwrap();
+        let refused = store.restore(&backup, folder.path(), &mut as_is, moment(5));
+        mode(0o700).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(fs::read(&live).unwrap(), "x".repeat(5000).as_bytes());
+        store
+            .restore(&backup, folder.path(), &mut as_is, moment(5))
+            .unwrap();
+        assert_eq!(companies(&store), ["Then"]);
     }
 
     #[test]
