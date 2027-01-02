@@ -32,6 +32,7 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
     if (status.failures.length > 0) {
       notify.problem(m.refresh.finishedWithFailures(status.failures.length), {
         label: m.refresh.seeWhy,
+        leavesForm: true,
         run: () => navigate("settings", { section: "boards" }),
       });
     } else if (status.skipped === status.total) {
@@ -51,6 +52,7 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
           if (started.total === 0) {
             notify.say(m.refresh.noBoards, {
               label: m.jobs.chooseBoards,
+              leavesForm: true,
               run: () => navigate("settings", { section: "boards" }),
             });
             return;

@@ -121,7 +121,7 @@ def requests(server):
         "jobs of the last week": get("/api/jobs?limit=50&posted_within_days=7"),
         "jobs, all filters": get(
             "/api/jobs?limit=50&place=Leeds&text=nurse&states_pay=true&posted_within_days=30"
-            "&levels=senior,mid&include_closed=true&include_hidden=true"
+            "&levels=senior,entry&include_closed=true&include_hidden=true"
         ),
         "one job": get(f"/api/jobs/{job}"),
         "hide a job": post(f"/api/jobs/{job}/hidden", {"hidden": False}),

@@ -50,12 +50,12 @@ fn offers() {
             "Please find attached your offer letter. Sign and return it by Friday.",
         ),
         (
-            Offer,
+            Other,
             "Re: Chef de partie",
             "We would like to offer you the position. Unfortunately we cannot pay for parking.",
         ),
         (
-            Offer,
+            Other,
             "Update",
             "Unfortunately the start date is fixed, but we are happy to offer you the job.",
         ),
@@ -165,6 +165,109 @@ fn a_refusal_next_to_good_news_is_left_to_the_user() {
     ] {
         assert_eq!(classify(subject, &body), want, "{subject}: {body}");
     }
+}
+
+/// Each of these once said the opposite of what it means, or only that they have it.
+#[test]
+fn a_no_is_never_read_as_good_news() {
+    check(&[
+        (
+            Other,
+            "Nurse",
+            "Unfortunately we will not be progressing your application to interview stage.",
+        ),
+        (
+            Other,
+            "Nurse",
+            "Unfortunately you have not been invited to interview on this occasion.",
+        ),
+        (
+            Other,
+            "Nurse",
+            "After a long talk we have decided not to schedule an interview.",
+        ),
+        (
+            Other,
+            "Nurse",
+            "Thank you for applying. This time you won't be moving on to the next round.",
+        ),
+        (
+            Other,
+            "Interview",
+            "We have decided not to schedule an interview.",
+        ),
+        (Other, "You have not been invited to interview", ""),
+        (
+            Other,
+            "Analyst",
+            "We are unable to progress your application as you did not complete the online assessment.",
+        ),
+        (
+            Other,
+            "Cook",
+            "Unfortunately the Chef role has been filled, but we would like to invite you to an interview for the Cook role.",
+        ),
+        (
+            Other,
+            "Cook",
+            "The Chef role has been filled, but we would like to invite you to an interview for the Cook role.",
+        ),
+        (
+            Offer,
+            "Cook",
+            "We've selected you over other candidates and would like to offer you the job.",
+        ),
+        (
+            Other,
+            "Cook",
+            "Sorry, the interviewer is unwell, so we can't go ahead with your interview tomorrow. Could we do Thursday instead?",
+        ),
+        (
+            Other,
+            "Cook",
+            "The interviewer is unwell, so we can't go ahead with your interview tomorrow. Could we do Thursday instead?",
+        ),
+        (
+            Other,
+            "Acme",
+            "Thank you for your interest in Acme. We regret to inform you that you do not meet the criteria for this role.",
+        ),
+        (
+            Other,
+            "Acme",
+            "Thank you for your interest in Acme. We regret to inform you that another applicant has been appointed.",
+        ),
+        (
+            Other,
+            "Acme",
+            "Thank you for your application. Unfortunately we will not be progressing your application.",
+        ),
+        (
+            Other,
+            "Acme",
+            "Thank you for your application. We will not be progressing your application.",
+        ),
+        (
+            Other,
+            "Acme",
+            "The salary is not open to change, but we are pleased to offer you the job.",
+        ),
+        (
+            Received,
+            "Acme",
+            "Thank you for your application. Unfortunately, we cannot reply to every applicant.",
+        ),
+        (
+            Received,
+            "Acme",
+            "Thank you for your application. Unfortunately we are unable to give individual feedback.",
+        ),
+        (
+            Received,
+            "Acme",
+            "Thank you for your application. Please do not reply to this message.",
+        ),
+    ]);
 }
 
 /// Words of comfort after a refusal once looked like the job itself.
@@ -374,7 +477,7 @@ fn interviews() {
             "The panel would like to meet you. Your interview will take place on 12 May.",
         ),
         (
-            Interview,
+            Other,
             "Change of plan",
             "We are not going ahead with the interview on Monday, so please pick another time for your interview. We will reschedule.",
         ),

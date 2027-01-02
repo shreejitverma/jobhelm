@@ -8,7 +8,7 @@ use jobhelm_core::Level;
 
 use crate::fold::fold;
 
-/// Words for people who look after learners. With one of them, "internship" is what
+/// Words for people who teach or look after learners. With one of them, "internship" is what
 /// the job is about.
 const RUNS_PROGRAMMES: &[&str] = &[
     "administrator",
@@ -20,13 +20,17 @@ const RUNS_PROGRAMMES: &[&str] = &[
     "counselor",
     "counsellor",
     "director",
+    "faculty",
     "head",
     "instructor",
     "lead",
     "leader",
+    "lecturer",
     "manager",
     "mentor",
     "officer",
+    "physician",
+    "professor",
     "recruiter",
     "specialist",
     "supervisor",
@@ -34,6 +38,9 @@ const RUNS_PROGRAMMES: &[&str] = &[
     "trainer",
     "tutor",
 ];
+
+/// A "Senior Director" has two levels in one title, so it has none.
+const HIGH: &[&str] = &["chief", "director", "head", "president"];
 
 /// Words of someone who helps a person with a high title.
 const HELPERS: &[&str] = &["aide", "assistant", "ea", "pa", "secretary"];
@@ -79,13 +86,14 @@ const JOBS: &[&str] = &[
 
 /// The version of [`level_of`]. Raise it with every change to what it answers,
 /// so that stored jobs are looked at again.
-pub const LEVEL_RULE: u32 = 5;
+pub const LEVEL_RULE: u32 = 6;
 
 /// Judges a role's level from its title, or `None` when the title does not say so
 /// in one of these forms:
 ///
 /// - an intern or internship, an apprentice or apprenticeship, a trainee, or a
-///   graduate programme, unless the job is to run one;
+///   graduate programme, unless the job is to run one, or another part of the title
+///   names a job;
 /// - "junior" at the start, and "senior" at the start before a job;
 /// - "head of", "director of", "vice president", and "chief ... officer" at the start.
 ///
@@ -100,9 +108,12 @@ pub fn level_of(title: &str) -> Option<Level> {
     let runs_programmes = has(RUNS_PROGRAMMES);
     let helps = has(HELPERS);
     let mut found: Option<Level> = None;
-    for part in &parts {
+    for (at, part) in parts.iter().enumerate() {
         let words: Vec<&str> = part.iter().map(String::as_str).collect();
-        let Some(level) = learner(&words, runs_programmes).or_else(|| rank(&words, helps)) else {
+        let others = parts.iter().enumerate().filter(|(other, _)| *other != at);
+        let is_named = others.flat_map(|(_, part)| part).any(|word| is_job(word));
+        let runs_one = runs_programmes || is_named;
+        let Some(level) = learner(&words, runs_one).or_else(|| rank(&words, helps)) else {
             continue;
         };
         if found.is_some_and(|other| other != level) {
@@ -161,6 +172,11 @@ fn learner(words: &[&str], runs_programmes: bool) -> Option<Level> {
 /// The level of someone who has the job, by the words that open a part of the title.
 fn rank(words: &[&str], helps: bool) -> Option<Level> {
     match words {
+        ["junior" | "jr" | "senior" | "sr", rest @ ..]
+            if rest.iter().any(|word| HIGH.contains(word)) =>
+        {
+            None
+        }
         ["junior" | "jr", rest @ ..] => {
             let is_rank = rest.first().is_none_or(|next| !NOT_RANKS.contains(next));
             is_rank.then_some(Level::Entry)
@@ -183,7 +199,8 @@ fn is_job(word: &str) -> bool {
     const ENDINGS: &[&str] = &[
         "er", "or", "ist", "ian", "ant", "yst", "ect", "man", "woman",
     ];
-    JOBS.contains(&word) || ENDINGS.iter().any(|ending| word.ends_with(ending))
+    let is_season = matches!(word, "summer" | "winter");
+    JOBS.contains(&word) || !is_season && ENDINGS.iter().any(|ending| word.ends_with(ending))
 }
 
 #[cfg(test)]
@@ -196,6 +213,19 @@ mod tests {
         use Level::{Entry, Intern, Lead, Senior};
         let table: &[(&str, Option<Level>)] = &[
             ("Software Engineer Intern", Some(Intern)),
+            ("Senior Director, Product", None),
+            ("Senior Medical Director", None),
+            ("Senior Creative Director", None),
+            ("Senior Director of Engineering", None),
+            ("Senior Vice President, Sales", None),
+            ("Junior Vice President", None),
+            ("Professor, Graduate Program", None),
+            ("Professor of Nursing, Graduate Program", None),
+            ("Lecturer, Graduate Programme", None),
+            ("Adjunct Faculty - Graduate Program", None),
+            ("Physician, Internship Program", None),
+            ("Psychologist - Doctoral Internship Program", None),
+            ("Lecturer Graduate Programme", None),
             ("2027 Summer Internship - Finance", Some(Intern)),
             ("Product Manager Intern", Some(Intern)),
             ("Product Manager Internship (Summer 2027)", None),

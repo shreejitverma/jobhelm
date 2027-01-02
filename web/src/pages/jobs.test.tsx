@@ -66,12 +66,7 @@ describe("the Jobs page", () => {
     await user.click(screen.getByRole("checkbox", { name: m.workplaces.hybrid }));
     await user.selectOptions(screen.getByLabelText(m.jobs.posted), "7");
     await waitFor(async () =>
-      expect(await titles()).toEqual([
-        "Junior data analyst",
-        "Graduate trainee, city services",
-        "Graduate software engineer",
-        "Business support officer",
-      ]),
+      expect(await titles()).toEqual(["Junior data analyst", "Graduate trainee, city services"]),
     );
     expect(screen.getByRole("button", { name: m.jobs.filtersActive(3) })).toBeVisible();
 
@@ -242,6 +237,7 @@ describe("the Jobs page", () => {
     const server = useServer();
     const silent = server.state.jobs.find((each) => each.title === "Home care assistant");
     if (!silent) throw new Error("no job");
+    for (const job of server.state.jobs) job.level ??= "senior";
     silent.level = null;
     const { user } = open("#/jobs?levels=entry");
     const before = await titles();

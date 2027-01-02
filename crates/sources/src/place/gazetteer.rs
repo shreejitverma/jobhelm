@@ -78,7 +78,7 @@ const DIRECTIONS: [&str; 14] = [
 ];
 
 /// A folded name with "st" for "saint" and "sankt", which people write either way.
-fn short_saint(folded: &str) -> String {
+pub(super) fn short_saint(folded: &str) -> String {
     let short = |word| match word {
         "saint" | "sankt" => "st",
         "sainte" => "ste",

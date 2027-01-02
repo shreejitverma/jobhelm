@@ -45,7 +45,10 @@ fn job(&self, id: i64) -> Result<Option<Job>>;
 fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
 fn close_unlisted(&mut self, source: &str, since: Timestamp, now: Timestamp) -> Result<u32>; // for feeds: closes what no read has listed since
 fn close_board(&mut self, source: &str, now: Timestamp) -> Result<()>;
-fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()>;      // undoes close_board
+fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<Vec<i64>>; // undoes close_board, and returns what it opened
+fn close_jobs(&mut self, ids: &[i64], now: Timestamp) -> Result<()>;  // these postings, and no others of their board
+fn open_job(&mut self, id: i64) -> Result<()>;           // one of a board that is not watched, as it is stored
+fn was_listed(&self, id: i64, read_at: Timestamp, closed_at: Timestamp) -> Result<bool>; // in the last read, and closed only because its board is not watched
 fn set_description(&mut self, job_id: i64, description: &str, now: Timestamp) -> Result<Job>; // fetched on its own; an empty one from a later read does not replace it
 fn claim_description(&mut self, job_id: i64, pause: SignedDuration, now: Timestamp) -> Result<bool>; // false when its service was asked less than `pause` ago
 fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)>; // one the user added, and whether it is new; `add_text` in crates/app/src/jobs.rs asks before it replaces one
@@ -108,7 +111,10 @@ fn tidy_up(&mut self) -> Result<()>;                     // one file, before the
 
 Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
 Shared mail domains (applicant-tracking systems, free mail) never identify a company.
+A sentence with a "not", an "unfortunately", or a "however" in it is never read as good news.
 A refusal in a message that also has any sign of an interview, a test, or an offer proposes no stage, and the person reads it.
+So does a message with regret and no plain refusal.
+"No change needed" is said only when the application has already reached what the email is about.
 A place in a talent pool is no offer, so a no that it softens is still a no.
 When two applications match equally, leave `application_id` empty and let the user choose.
 Never propose moving an application backwards, or out of a closed stage.
@@ -335,7 +341,8 @@ This includes reading a board for one pasted link, and an employer that turned o
 A single description is fetched when the job is opened, again when it is a week old, and at most once a minute.
 Removing a board and adding it again does not get around that: its jobs close, and open again.
 `cv check --job LINK` looks for a saved job first, and then reads the board under the same rule, watched or not.
-The jobs of a board that is not watched are kept closed, like those of a removed board, so checking again needs no second read.
+The jobs of a board that is not watched are kept closed, like those of a removed board, so checking again soon needs no second read.
+A link to such a job asks the board again when that is allowed, and the job opens only if the last read listed it.
 A feed job closes when no read has listed it for 30 days.
 
 A pasted link is read only when it is on a board JobHelm may read.

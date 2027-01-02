@@ -14,7 +14,12 @@ import { Button, IconButton } from "./button.tsx";
 import { runPastForms, useOpenDialogs } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 
-type Action = { label: string; run: () => void };
+type Action = {
+  label: string;
+  run: () => void;
+  /** It closes or replaces a form that is open, which may have unsaved text. */
+  leavesForm?: boolean;
+};
 type Toast = { id: number; text: string; tone: "info" | "bad"; action: Action | undefined };
 type Notify = {
   say: (text: string, action?: Action) => void;
@@ -133,6 +138,11 @@ function ToastCard({
   onHold: (isHeld: boolean) => void;
   onDone: () => void;
 }) {
+  const { action } = toast;
+  const act = () => {
+    action?.run();
+    onDone();
+  };
   const hold = useRef(onHold);
   hold.current = onHold;
   // A card that goes from under the pointer never hears that the pointer left.
@@ -151,19 +161,14 @@ function ToastCard({
     >
       {toast.tone === "bad" && <Icon name="warning" className="size-4 text-bad" />}
       <p className="min-w-0 flex-1 py-1.5">{toast.text}</p>
-      {toast.action && (
+      {action && (
         <Button
           size="small"
           look="quiet"
           className="text-accent!"
-          onClick={() =>
-            runPastForms(() => {
-              toast.action?.run();
-              onDone();
-            })
-          }
+          onClick={() => (action.leavesForm ? runPastForms(act) : act())}
         >
-          {toast.action.label}
+          {action.label}
         </Button>
       )}
       <IconButton icon="close" label={m.common.dismissMessage} onClick={onDone} />

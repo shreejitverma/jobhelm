@@ -31,6 +31,15 @@ export function movesForward(from: Stage, to: Stage): boolean {
   return !isClosed(from) && (isClosed(to) || ALL_STAGES.indexOf(to) > ALL_STAGES.indexOf(from));
 }
 
+/** True when an application in the first stage has been through the second, or is in it. */
+export function hasReached(stage: Stage, past: Stage): boolean {
+  if (stage === past) return true;
+  if (past === "applied") return isSent(stage);
+  return (
+    !isClosed(stage) && !isClosed(past) && ALL_STAGES.indexOf(stage) > ALL_STAGES.indexOf(past)
+  );
+}
+
 /** The parts of an application the user can change, ready to send back. */
 export function draftOf(application: Application): ApplicationDraft {
   // Whatever the server adds to an application is taken off, so a new field the user can set is

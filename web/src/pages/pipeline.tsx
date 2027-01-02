@@ -4,7 +4,7 @@ import { useApplications, useTracker } from "../app/data.ts";
 import { usePanels } from "../app/panels.tsx";
 import { daysFromToday, formatDate, formatNumber, formatRelativeDay } from "../lib/format.ts";
 import { href, navigate, useRoute } from "../lib/router.ts";
-import { ALL_STAGES, CLOSED_STAGES, isClosed, OPEN_STAGES } from "../lib/stages.ts";
+import { ALL_STAGES, CLOSED_STAGES, isClosed, isSent, OPEN_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { Checkbox, RadioChips } from "../ui/form.tsx";
@@ -290,7 +290,9 @@ function BoardCard({
         <span className="label-mono whitespace-nowrap">
           {applied_on
             ? m.pipeline.sentOn(formatDate(applied_on))
-            : m.pipeline.savedOn(formatDate(created_at))}
+            : isSent(application.stage)
+              ? m.pipeline.sentUnknown
+              : m.pipeline.savedOn(formatDate(created_at))}
         </span>
         <ChoiceMenu
           label={m.pipeline.moveLabel(role, company)}
@@ -393,7 +395,9 @@ function Table({ applications }: { applications: Application[] }) {
                 {application.applied_on ? (
                   formatDate(application.applied_on)
                 ) : (
-                  <span className="text-muted-foreground">{m.pipeline.notSent}</span>
+                  <span className="text-muted-foreground">
+                    {application.stage === "saved" ? m.pipeline.notSent : m.pipeline.dayUnknown}
+                  </span>
                 )}
               </td>
               <td className={`px-4 py-3 ${columnClass.next_action_on}`}>

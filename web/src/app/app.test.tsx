@@ -262,6 +262,7 @@ describe("Today", () => {
     setPreference("lookingFor", { text: "", place: "", levels: ["senior"], workplaces: [] });
     const silent = server.state.jobs.find((each) => each.title === "Home care assistant");
     if (!silent) throw new Error("no job");
+    for (const job of server.state.jobs) job.level ??= "entry";
     silent.level = null;
     open("#/today");
     const jobs = within(await screen.findByRole("list", { name: m.today.newJobsTitle }));

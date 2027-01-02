@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
-use jobhelm_core::{BoardOutcome, Posting, Store, StoreError};
+use jobhelm_core::{BoardOutcome, Job, Posting, Store, StoreError};
 use jobhelm_sources::{CatalogEntry, SourceError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -429,6 +429,37 @@ pub(crate) struct Read {
 /// lists is stored, so look for the job there afterwards.
 pub(crate) async fn read_for_job(app: &App, key: String) -> Result<Read, Problem> {
     read_board(app, key).await
+}
+
+/// True when a job is stored closed because nobody watches its board. Whether the
+/// employer still has it is then known only from the board.
+pub(crate) async fn is_set_aside(app: &App, job: &Job) -> Result<bool, Problem> {
+    let source = &job.posting.source;
+    let is_closed = job.closed_at.is_some() && app.services().board_rules(source).is_some();
+    Ok(is_closed && !is_watched(app, source).await?)
+}
+
+/// Says whether the employer still lists a job that [`is_set_aside`], from a new
+/// read of the board or, when that is not allowed yet, from the last one. The
+/// inner error says why that is not known.
+pub(crate) async fn is_still_listed(app: &App, job: &Job) -> Result<Result<bool, String>, Problem> {
+    let (id, key) = (job.id, job.posting.source.clone());
+    read_board(app, key.clone()).await?;
+    app.with_store(move |store| {
+        let log: Log = store.get(&format!("{LOG}{key}"))?.unwrap_or_default();
+        if log.is_gone {
+            return Ok(Ok(false));
+        }
+        match (log.read_at, log.removed_at) {
+            (Some(read_at), Some(removed_at)) if log.tried_at.is_none_or(|at| at <= read_at) => {
+                store.was_listed(id, read_at, removed_at).map(Ok)
+            }
+            _ => Ok(Err(log.error.unwrap_or_else(|| {
+                "JobHelm could not ask this employer about the job.".to_owned()
+            }))),
+        }
+    })
+    .await
 }
 
 /// Says whether a board's service asked JobHelm to stay away for now.

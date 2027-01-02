@@ -284,7 +284,8 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
     }
     if !url.is_empty() {
         let mut known = stored(app, &url).await?;
-        if known.is_none() && text.is_empty() {
+        let is_new = known.is_none() && text.is_empty();
+        if is_new {
             read_for(app, &url).await?;
             known = stored(app, &url).await?;
             if known.is_none() {
@@ -307,7 +308,7 @@ pub async fn add(app: &App, new: NewJob) -> Result<AddedJob, Problem> {
                     && has(&posting.location, &given(&new.location))
         };
         if let Some(job) = known.filter(is_meant) {
-            return keep(app, job).await;
+            return keep(app, job, is_new || !text.is_empty()).await;
         }
     }
     let posting = {
@@ -460,22 +461,26 @@ async fn read_for(app: &App, url: &str) -> Result<(), Problem> {
 }
 
 /// Keeps a job from a board. When the board is not watched, its jobs are
-/// closed, and this one opens. Its text is fetched if the board left it out.
-async fn keep(app: &App, job: Job) -> Result<AddedJob, Problem> {
-    let is_new = job.closed_at.is_some()
-        && job.posting.source != ADDED
-        && !boards::is_watched(app, &job.posting.source).await?;
-    if !is_new {
+/// closed, and this one opens if the employer still lists it. That `is_known`
+/// when the board was read just now, or when the user pasted the job's text.
+/// What the board left out of the text is fetched.
+async fn keep(app: &App, job: Job, is_known: bool) -> Result<AddedJob, Problem> {
+    if !boards::is_set_aside(app, &job).await? {
         return finish(app, job, false).await;
     }
-    let posting = job.posting;
-    let (job, _) = app
-        .with_store(move |store| store.add_job(&posting, Timestamp::now()))
-        .await?;
-    let opened = open(app, job.id).await?;
+    if !is_known {
+        let listed = boards::is_still_listed(app, &job).await?;
+        if !listed.map_err(|error| needs_text(&error))? {
+            return finish(app, job, false).await;
+        }
+    }
+    let id = job.id;
+    app.with_store(move |store| store.open_job(id)).await?;
+    let opened = open(app, id).await?;
+    let is_new = opened.job.closed_at.is_none();
     Ok(AddedJob {
         job: opened,
-        ..finish(app, job, true).await?
+        ..finish(app, job, is_new).await?
     })
 }
 

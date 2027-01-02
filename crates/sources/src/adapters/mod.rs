@@ -321,16 +321,9 @@ fn workplace_in(location: &str) -> Option<Workplace> {
             .split(|c: char| !c.is_alphanumeric())
             .any(|part| part == word)
     };
-    let words = format!(
-        " {} ",
-        fold(&location)
-            .replace(" a week ", " ")
-            .replace(" per week ", " ")
-    );
-    let is_partly = ["day", "days", "part", "partly", "partially"]
-        .iter()
-        .any(|word| words.contains(&format!(" {word} remote ")));
-    if says("hybrid") || is_partly {
+    let is_partly = ["day", "days", "partly", "partially"].into_iter().any(says)
+        || fold(&location).contains("part remote");
+    if says("hybrid") || is_remote && is_partly {
         Some(Workplace::Hybrid)
     } else if is_remote {
         Some(Workplace::Remote)

@@ -106,6 +106,33 @@ describe("email suggestions", () => {
     expect(changes(server)[0]?.body).toEqual({ action: "dismiss" });
   });
 
+  it.each([
+    ["interview", "other"],
+    ["rejected", "offer"],
+    ["applied", "other"],
+  ] as const)("at %s with the signal %s ask the user to read them", async (stage, signal) => {
+    const server = useServer();
+    server.state.applications = server.state.applications.map((each) =>
+      each.id === 4 ? { ...each, stage } : each,
+    );
+    server.state.suggestions = server.state.suggestions.map((each) =>
+      each.reply.subject === INTERVIEW ? { ...each, reply: { ...each.reply, signal } } : each,
+    );
+    const { user } = open("#/today");
+    const reading = m.inbox.suggestReading("Copperline Electric", m.stages[stage]);
+    expect(await screen.findByText(reading)).toBeVisible();
+
+    window.location.hash = "#/inbox";
+    const email = await card(INTERVIEW);
+    expect(email.getByText(reading)).toBeVisible();
+    expect(email.queryByRole("button", { name: m.inbox.gotItLabel(INTERVIEW) })).toBeNull();
+    await user.click(email.getByRole("button", { name: m.inbox.dismissLabel(INTERVIEW) }));
+    await user.click(email.getByRole("button", { name: m.inbox.dismissNo }));
+    await user.click(email.getByRole("button", { name: m.inbox.openLabel("Copperline Electric") }));
+    expect(await screen.findByRole("button", { name: m.application.save })).toBeVisible();
+    expect(changes(server)).toEqual([]);
+  });
+
   it("show a refusal and then how things are now", async () => {
     const server = useServer();
     const { user } = open("#/inbox");

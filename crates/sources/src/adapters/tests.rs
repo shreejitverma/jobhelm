@@ -1035,6 +1035,11 @@ async fn one_host_gets_two_requests_at_a_time() {
 fn some_days_at_home_are_hybrid_work() {
     for (location, want) in [
         ("Leeds (2 days remote)", Some(Workplace::Hybrid)),
+        ("Leeds (remote 2 days a week)", Some(Workplace::Hybrid)),
+        ("Remote (1 day a week in office)", Some(Workplace::Hybrid)),
+        ("Leeds (2 days WFH)", Some(Workplace::Hybrid)),
+        ("Remote, part-time", Some(Workplace::Remote)),
+        ("Leeds, 4 days a week", None),
         ("Leeds, 3 days a week remote", Some(Workplace::Hybrid)),
         ("Partially remote, Leeds", Some(Workplace::Hybrid)),
         ("Partly remote - UK", Some(Workplace::Hybrid)),

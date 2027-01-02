@@ -121,6 +121,8 @@ pub struct Place {
     named: Vec<Vec<Spot>>,
     /// Some of its words are not understood, and could name one more place.
     unclear: bool,
+    /// The location itself, folded.
+    words: String,
     /// The work can be done from anywhere in the places named, or from
     /// anywhere at all when none is.
     pub remote: bool,
@@ -137,10 +139,18 @@ impl Place {
 /// Where someone wants to work: any of several places.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wanted {
-    any: Vec<Place>,
+    any: Vec<Choice>,
     /// The same, when a "remote" at the end is one more choice: "London, remote"
     /// can be remote work in London, or work in London and remote work.
-    or_remote: Vec<Place>,
+    or_remote: Vec<Choice>,
+}
+
+/// One of the places that someone asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Choice {
+    place: Place,
+    /// Each city it can mean, by its usual name and by the one that was typed.
+    names: Vec<(String, Spot)>,
 }
 
 impl Wanted {
@@ -171,13 +181,14 @@ pub enum Match {
 ///
 /// A name that several places share, such as "Dublin", is a maybe for each of
 /// them, unless someone asks for it by the same name. A job whose location has
-/// words that are not understood is never a no for where it is.
+/// words that are not understood is never a no for where it is, and neither is one
+/// that names the city, as in "Manchester City Centre", in the right region.
 ///
 /// A wanted place that names nothing matches everything. When someone typed a
 /// name and `wanted` is not [`Wanted::is_known`], say so instead of filtering.
 #[must_use]
 pub fn matches(place: &Place, wanted: &Wanted) -> Match {
-    let best = |choices: &[Place]| {
+    let best = |choices: &[Choice]| {
         choices
             .iter()
             .map(|wanted| matches_one(place, wanted))
@@ -189,7 +200,13 @@ pub fn matches(place: &Place, wanted: &Wanted) -> Match {
     }
 }
 
-fn matches_one(place: &Place, wanted: &Place) -> Match {
+fn matches_one(
+    place: &Place,
+    Choice {
+        place: wanted,
+        names,
+    }: &Choice,
+) -> Match {
     if wanted.remote && !place.remote {
         return Match::No;
     }
@@ -208,10 +225,22 @@ fn matches_one(place: &Place, wanted: &Place) -> Match {
         .max()
         .unwrap_or(Match::No);
     match fit {
-        Match::No if place.unclear => Match::Maybe,
+        Match::No if place.unclear || names_one_of(place, names) => Match::Maybe,
         Match::Yes if wanted.unclear => Match::Maybe,
         fit => fit,
     }
+}
+
+/// True when a location has the name of a city in it, and can be in its region.
+fn names_one_of(place: &Place, names: &[(String, Spot)]) -> bool {
+    let words = format!(" {} ", place.words);
+    names.iter().any(|(name, city)| {
+        let fits = |given: &Spot| {
+            given.country == city.country
+                && (given.region.is_none() || city.region.is_none() || given.region == city.region)
+        };
+        words.contains(&format!(" {name} ")) && place.named.iter().flatten().any(fits)
+    })
 }
 
 /// Compares two names by everything that they can mean.

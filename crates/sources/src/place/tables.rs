@@ -426,7 +426,11 @@ pub(super) const CITIES: &[(&str, &str)] = &[
     ("hull", "kingston upon hull"),
     ("newcastle", "newcastle upon tyne"),
     ("gurgaon", "gurugram"),
+    ("londonderry", "derry"),
 ];
+
+/// Names in [`CITIES`] that take in the towns around the city.
+pub(super) const WIDE: &[&str] = &["delhi ncr", "ncr"];
 
 /// Areas: whole continents by GeoNames' code, and single countries.
 pub(super) struct Area {

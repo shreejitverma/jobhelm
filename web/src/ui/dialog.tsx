@@ -203,8 +203,8 @@ type OpenForm = { hasChanges: () => boolean; close: () => void; ask: (go: () => 
 const openForms = new Map<symbol, OpenForm>();
 
 /**
- * Runs something that did not come from the open form, such as the button of a message. It can close
- * or replace the form, so each one with unsaved text asks its usual question first.
+ * Runs something that closes or replaces the open form and did not come from it, such as the button
+ * of a message. So each form with unsaved text asks its usual question first.
  */
 export function runPastForms(run: () => void, passed: readonly OpenForm[] = []): void {
   const form = [...openForms.values()]
@@ -270,7 +270,10 @@ export function useUnsaved(changed: boolean, close: () => void, inPage = false) 
         body={m.application.discardBody}
         confirm={m.application.discard}
         cancel={m.application.keepEditing}
-        onConfirm={next}
+        onConfirm={() => {
+          setNext(undefined);
+          next();
+        }}
         onCancel={() => setNext(undefined)}
       />
     ),

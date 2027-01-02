@@ -194,8 +194,9 @@ Everything between is asked about, as a possible term:
 - short letters that often mean something else, such as AR, IV, MD, BA, and BS, unless the words around them settle it ("BA History", or a BA in the education section);
 - the same words in another form, such as "planned lessons" for lesson planning, or MySQL for SQL;
 - another degree, or the subject of one, when the CV names any degree or university;
-- another licence or professional status, when the CV names any;
-- a language that is not in a section for languages, in a line of nothing but languages, or in a line with a word such as "fluent";
+- another licence or professional status, when the CV names any, also by its letters, such as CDL;
+- a kind of tool and a product of that kind, such as CRM and Salesforce, in both directions;
+- a language that is not in a section for languages, in a line of nothing but languages, or next to a word such as "fluent";
 - a tool that is also in the person's name at the top or in a page header.
 
 A heading, such as "Education" or "Work History", shows nothing.

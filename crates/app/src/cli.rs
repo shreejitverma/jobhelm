@@ -565,6 +565,13 @@ async fn job_description(app: &App, job: &str) -> Result<String, Problem> {
             fs::read_to_string(file).map_err(|error| unreadable(file, &error))
         };
     }
+    let url = job.to_owned();
+    if let Some(stored) = app.with_store(move |store| store.job_by_url(&url)).await? {
+        // The employer may have changed it since. What is stored is used either way.
+        if boards::is_set_aside(app, &stored).await? {
+            boards::read_for_job(app, stored.posting.source).await?;
+        }
+    }
     if let Some(saved) = saved_job(app, job).await? {
         return Ok(saved);
     }

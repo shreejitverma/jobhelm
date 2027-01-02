@@ -179,7 +179,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
 }
 
 fn not_understood() -> Problem {
-    Problem::invalid("JobHelm did not understand that request. Reload the page and try again.")
+    Problem::invalid(UNCLEAR)
 }
 
 /// The version the user was looking at, as `?based_on=` in the address of a

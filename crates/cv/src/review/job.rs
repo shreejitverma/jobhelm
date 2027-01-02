@@ -4,6 +4,7 @@ use super::checks::{self, JOB_TERMS_MISSING, JOB_TEXT_UNCLEAR};
 use super::document::{Document, Section};
 use super::posting::{Ask, asks, fields_of_study, sentences};
 use super::posting_words::FIELDS;
+use super::spelling::NAME_LINES;
 use crate::model::{CvConfidence, CvImportance, CvJobMatch, CvKeyword};
 use crate::terms::{self, FoundTerm, TermKind};
 use crate::words::{fold, key, phrases, tokens};
@@ -86,6 +87,16 @@ enum Found {
 
 const DEGREES: &[&str] = &["bachelor's degree", "master's degree", "doctorate"];
 
+const SCHOOLS: &[&str] = &[
+    "academy",
+    "college",
+    "faculty",
+    "institute",
+    "polytechnic",
+    "school",
+    "university",
+];
+
 /// What a CV says, for asking whether it shows a term.
 struct Evidence {
     text: String,
@@ -136,8 +147,15 @@ impl Evidence {
         phrases(&text, &all_tokens, |key, _, _| {
             written.insert(key.to_owned());
         });
-        let names_degree = words_of(&text).any(names_a_degree);
-        let names_status = words_of(&text).any(names_a_status);
+        // "HGV Class 1" is a licence, although it does not say so.
+        let names = |names: fn(&str) -> bool| {
+            let mut held = known
+                .iter()
+                .filter(|(term, _)| term.kind == TermKind::Qualification);
+            words_of(&text).any(names) || held.any(|(term, _)| is_named_so(term.name, names))
+        };
+        let names_degree = names(names_a_degree);
+        let names_status = names(names_a_status);
         let mut evidence = Self {
             known,
             written,
@@ -169,15 +187,6 @@ impl Evidence {
     /// Finds the subjects of degrees in a line. A school's name is no subject: "London School of
     /// Economics".
     fn read_subjects(&mut self, line: &str, has_degree: bool, in_education: bool) {
-        const SCHOOLS: &[&str] = &[
-            "academy",
-            "college",
-            "faculty",
-            "institute",
-            "polytechnic",
-            "school",
-            "university",
-        ];
         let words = |text: &str| -> Vec<String> {
             let tokens = tokens(text);
             tokens
@@ -284,17 +293,11 @@ impl Evidence {
     /// that something is missing when they may have written it in their own way.
     fn may_say(&self, term: &FoundTerm) -> bool {
         let spellings = terms::spellings(term.name);
-        if term.kind == TermKind::Qualification {
-            let has = |names: fn(&str) -> bool| {
-                let mut words = spellings
-                    .iter()
-                    .flat_map(|(_, spelling)| words_of(spelling));
-                words.any(names)
-            };
-            if self.names_degree && has(names_a_degree) || self.names_status && has(names_a_status)
-            {
-                return true;
-            }
+        if term.kind == TermKind::Qualification
+            && (self.names_degree && is_named_so(term.name, names_a_degree)
+                || self.names_status && is_named_so(term.name, names_a_status))
+        {
+            return true;
         }
         let is_part = |word: &str| {
             let word = root(&fold(word));
@@ -303,12 +306,12 @@ impl Evidence {
                 && word.chars().count() >= 3
                 && self.lines_with.keys().any(|other| other.ends_with(&word))
         };
-        let in_office = OFFICE.contains(&term.name)
-            && self
-                .known
-                .iter()
-                .any(|(found, _)| found.name == "Microsoft Office");
-        in_office
+        let is_related = PRODUCTS.iter().any(|(category, products)| {
+            let has = |name: &str| self.known.iter().any(|(found, _)| found.name == name);
+            *category == term.name && products.iter().any(|product| has(product))
+                || products.contains(&term.name) && has(category)
+        });
+        is_related
             || is_part(term.form)
             || spellings.iter().any(|(form, spelling)| {
                 let initials: String = words_of(spelling)
@@ -342,8 +345,26 @@ impl Evidence {
     }
 }
 
-/// Programs that come with Microsoft Office.
-const OFFICE: &[&str] = &["Excel", "Microsoft Word", "PowerPoint", "Outlook"];
+/// Kinds of tools, and products of each kind. Someone who names one may well know the other.
+const PRODUCTS: &[(&str, &[&str])] = &[
+    (
+        "Microsoft Office",
+        &["Excel", "Microsoft Word", "PowerPoint", "Outlook"],
+    ),
+    (
+        "spreadsheets",
+        &["Excel", "Microsoft Office", "Google Workspace"],
+    ),
+    (
+        "Adobe Creative Suite",
+        &["Photoshop", "Illustrator", "InDesign"],
+    ),
+    ("CRM", &["Salesforce", "HubSpot"]),
+    ("ERP", &["SAP", "NetSuite"]),
+    ("ERP system", &["SAP", "NetSuite"]),
+    ("CAD", &["AutoCAD", "SolidWorks"]),
+    ("electronic patient records", &["Epic", "Cerner"]),
+];
 /// Words of a term that say little about what it is.
 const GENERAL: &[&str] = &[
     "a",
@@ -373,6 +394,12 @@ const GENERAL: &[&str] = &[
 fn words_of(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '\'' | '\u{2019}'))
         .filter(|word| !word.is_empty())
+}
+
+/// True when a term is written with a word of this kind in any of its spellings.
+fn is_named_so(term: &str, names: fn(&str) -> bool) -> bool {
+    let mut spellings = terms::spellings(term).iter();
+    spellings.any(|(_, spelling)| words_of(spelling).any(names))
 }
 
 /// True for a word about studying, or the letters of a degree.
@@ -419,6 +446,7 @@ fn names_a_degree(word: &str) -> bool {
         "msci",
         "msn",
         "mtech",
+        "pgce",
         "phd",
     ];
     /// Words or names in small letters.
@@ -494,8 +522,9 @@ struct LineFacts<'a> {
     is_name: bool,
     /// Parts that can be a name: "Ruby Patel | Leeds".
     names: Vec<(usize, usize)>,
-    /// The languages in it are spoken, and not a kitchen or a school.
-    is_spoken: bool,
+    names_school: bool,
+    /// Where its languages are spoken, and not a kitchen or a school.
+    spoken: Vec<(usize, usize)>,
 }
 
 impl<'a> LineFacts<'a> {
@@ -509,7 +538,12 @@ impl<'a> LineFacts<'a> {
             words(text).take(5).count() <= 4
                 && words(text).all(|word| word.starts_with(char::is_uppercase))
         };
-        let at_top = section.is_none() || line == 0 && document.lines.len() > 1;
+        let at_top = match section {
+            None => true,
+            Some(section) => {
+                section == Section::Top && line < NAME_LINES && document.lines.len() > 1
+            }
+        };
         let mut names = Vec::new();
         if at_top {
             let mut start = 0;
@@ -525,42 +559,44 @@ impl<'a> LineFacts<'a> {
             line,
             text,
             section,
-            is_name: at_top && is_name(text),
+            is_name: at_top && (section.is_none() || line == 0) && is_name(text),
             names,
-            is_spoken: is_spoken(words(text)),
+            names_school: words(text).any(|word| SCHOOLS.contains(&fold(word).as_str())),
+            spoken: spoken(text),
         }
     }
 
     /// True when a term that starts at `at` is surely meant.
     fn is_clear(&self, term: &FoundTerm, at: usize) -> bool {
         // A name at the top can hold any word: "Ruby Patel".
-        let part = self.names.partition_point(|(start, _)| *start <= at);
-        let in_name = part
-            .checked_sub(1)
-            .is_some_and(|part| at < self.names[part].1);
-        if self.is_name || in_name && term.kind != TermKind::Qualification {
+        let is_in = |parts: &[(usize, usize)]| {
+            let part = parts.partition_point(|(start, _)| *start <= at);
+            part.checked_sub(1).is_some_and(|part| at < parts[part].1)
+        };
+        if self.is_name || is_in(&self.names) && term.kind != TermKind::Qualification {
             return false;
         }
         if term.is_language {
             return match self.section {
                 None => false,
                 Some(Section::Languages) => true,
-                Some(_) => self.is_spoken,
+                Some(_) => is_in(&self.spoken),
             };
         }
         let in_education = self.section == Some(Section::Education);
         if term.doubtful && DEGREES.contains(&term.name) && in_education {
-            // "Boston, MA" is a place.
+            // "Boston, MA" is a place, and "MS PowerPoint" is a program.
             let before = self.text[..at].trim_start_matches(['-', ' ']);
-            return term.name == "bachelor's degree" || before.is_empty() || before.ends_with(": ");
+            let opens = before.is_empty() || before.ends_with(": ");
+            return term.name == "bachelor's degree" || opens && self.names_school;
         }
         !term.doubtful
     }
 }
 
-/// True when a line says that someone speaks the languages in it: with a word such as "fluent",
-/// or because it is a list of languages and nothing else.
-fn is_spoken<'a>(words: impl Iterator<Item = &'a str>) -> bool {
+/// The parts of a line in which languages are spoken: next to a word such as "fluent", or all of
+/// it when it is a list of languages and nothing else.
+fn spoken(text: &str) -> Vec<(usize, usize)> {
     const SPOKEN: &[&str] = &[
         "bilingual",
         "conversational",
@@ -569,6 +605,7 @@ fn is_spoken<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         "speak",
         "speaker",
         "speaking",
+        "speaks",
         "spoken",
     ];
     /// These are written next to a kitchen or a school too.
@@ -583,6 +620,7 @@ fn is_spoken<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         "beginner",
         "c1",
         "c2",
+        "in",
         "intermediate",
         "language",
         "languages",
@@ -596,15 +634,38 @@ fn is_spoken<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         "working",
         "written",
     ];
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    // The part that is open: where it starts and ends, and whether it says that it is spoken.
+    let mut open: Option<(usize, usize, bool)> = None;
     let mut is_list = true;
-    for word in words {
-        let folded = fold(word);
-        if SPOKEN.contains(&folded.as_str()) {
-            return true;
+    let mut start = 0;
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let at = start;
+        start += word.len();
+        start += text[start..].chars().next().map_or(0, char::len_utf8);
+        if word.is_empty() {
+            continue;
         }
-        is_list = is_list && (LEVELS.contains(&folded.as_str()) || terms::names_a_language(word));
+        let folded = fold(word);
+        let says_so = SPOKEN.contains(&folded.as_str());
+        if says_so || LEVELS.contains(&folded.as_str()) || terms::names_a_language(word) {
+            let (from, _, before) = open.unwrap_or((at, at, false));
+            open = Some((from, at + word.len(), before || says_so));
+        } else {
+            is_list = false;
+            parts.extend(
+                open.take()
+                    .filter(|part| part.2)
+                    .map(|part| (part.0, part.1)),
+            );
+        }
     }
-    is_list
+    parts.extend(open.filter(|part| part.2).map(|part| (part.0, part.1)));
+    if is_list {
+        vec![(0, text.len())]
+    } else {
+        parts
+    }
 }
 
 /// The share of clear terms the CV has, and what to do about the rest.
@@ -624,10 +685,11 @@ fn summarise(keywords: Vec<CvKeyword>) -> (CvJobMatch, Option<checks::Found>) {
     let coverage = (shown * 100)
         .checked_div(all)
         .and_then(|share| u32::try_from(share).ok());
+    let things = if all == 1 { "thing" } else { "things" };
     let mut advice = match coverage {
         None => "JobHelm is not sure what this job text asks for, so it does not compare the two. Read the text yourself for what matters most.".to_owned(),
         Some(_) => format!(
-            "Your CV shows {shown} of the {all} things JobHelm picked out of the job text. A third to a half is common, and in one large sample a higher share did not bring more interviews. {}",
+            "Your CV shows {shown} of the {all} {things} JobHelm is sure about in the job text. A third to a half is common, and in one large sample a higher share did not bring more interviews. {}",
             if missing.is_empty() {
                 "Check that each one is easy to see."
             } else {
@@ -639,7 +701,7 @@ fn summarise(keywords: Vec<CvKeyword>) -> (CvJobMatch, Option<checks::Found>) {
         .iter()
         .any(|keyword| keyword.confidence == CvConfidence::Possible && !keyword.in_cv);
     if unsure {
-        advice.push_str(" JobHelm is less sure about the possible ones. Skip any that do not sound like part of the job.");
+        advice.push_str(" JobHelm is less sure about the possible ones, and they are not in that count. Check whether your CV already says them in other words, and skip any that do not sound like part of the job.");
     }
     let found = (coverage.is_some_and(|share| share < LOW_COVERAGE) && !missing.is_empty()).then(|| {
         let list = missing.iter().take(5).copied().collect::<Vec<_>>().join(", ");
@@ -952,6 +1014,21 @@ mod tests {
             ("Excel", &["Microsoft Office", "word, excel and outlook"]),
             ("Spanish", &["Worked in spanish kitchens"]),
             ("Patient care", &["Cared for 12 patients"]),
+            ("Microsoft Office", &["Excel, PowerPoint"]),
+            (
+                "Spreadsheets",
+                &["Skills\nExcel", "Skills\nMicrosoft Office"],
+            ),
+            ("Adobe Creative Suite", &["Photoshop"]),
+            ("Photoshop", &["Adobe Creative Suite"]),
+            ("CRM", &["Salesforce"]),
+            ("Salesforce", &["CRM"]),
+            ("ERP", &["SAP"]),
+            ("CAD", &["SolidWorks"]),
+            ("Electronic patient records", &["Skills\nEpic"]),
+            ("Full UK driving licence", &["HGV Class 1, CPC"]),
+            ("Driver's license", &["Class A CDL"]),
+            ("Bachelor's degree", &["PGCE"]),
             ("Lesson planning", &["Planned lessons"]),
         ] {
             for cv in cvs {
@@ -999,6 +1076,98 @@ mod tests {
             check(cv, job, asked, want);
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The CV has the words, and says something else with them.
+    #[test]
+    fn words_about_something_else_are_no_evidence() {
+        let degree = |field: &str| format!("Degree in {field}");
+        for (cv, job, want) in [
+            (
+                "Ana Ruiz\n\nDegree-educated marketing professional",
+                degree("marketing"),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nDegree-qualified engineer working in finance",
+                degree("finance"),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nBSc (Hons) Biology, 2012",
+                degree("biology"),
+                true,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nBSc First Class Honours in Biology",
+                degree("biology"),
+                true,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nDegree in applied biology",
+                degree("biology"),
+                true,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nTaught conversational English to Japanese adults",
+                "Japanese".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nGuest speaker at the German Chamber of Commerce",
+                "German".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nWaiter, fluent in French and German",
+                "German".into(),
+                true,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\n- MS PowerPoint, 2015",
+                "Master's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\n- MS Project, 2015",
+                "Master's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nMS Kinesiology, Ohio State University",
+                "Master's degree".into(),
+                true,
+            ),
+            (
+                "Curriculum Vitae\nTom Jenkins\n\nExperience\nCook",
+                "Jenkins".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\nPython\n\nExperience\nCook",
+                "Python".into(),
+                true,
+            ),
+        ] {
+            let (comparison, _) =
+                compare(&from_text(cv).unwrap(), &format!("Requirements\n- {job}\n"));
+            assert_eq!(comparison.keywords[0].in_cv, want, "{cv}: {job}");
+        }
+    }
+
+    #[test]
+    fn the_total_is_only_of_what_is_sure() {
+        let job = "Requirements\n- Excel\n- Salesforce\n- Spanish\n";
+        let (comparison, _) = compare(&from_text("Excel. Used CRM.").unwrap(), job);
+        let advice = &comparison.advice;
+        assert!(
+            advice.contains("1 of the 2 things JobHelm is sure about"),
+            "{advice}"
+        );
+        assert!(
+            advice.contains("whether your CV already says them"),
+            "{advice}"
+        );
     }
 
     /// Contact details are often in a Word header.

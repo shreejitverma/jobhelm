@@ -236,6 +236,7 @@ export function useTracker() {
             stage === "saved" ? m.jobs.savedToast(job.title) : m.jobs.appliedToast(job.title);
           notify.say(message, {
             label: m.common.undo,
+            leavesForm: true,
             run: async () => {
               try {
                 await saving.get(added.id);
@@ -269,6 +270,7 @@ export function useTracker() {
           await invalidate("jobs");
           notify.say(m.jobs.removedToast(job.title), {
             label: m.common.undo,
+            leavesForm: true,
             run: async () => {
               try {
                 const { title, company, location, url, description: text } = job;

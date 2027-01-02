@@ -1,7 +1,7 @@
 //! Reads a location as it was written.
 
 use super::gazetteer::{self, City, Region};
-use super::{CountryCode, Place, Reach, Spot, Wanted, tables};
+use super::{Choice, CountryCode, Place, Reach, Spot, Wanted, tables};
 use crate::fold::fold;
 use crate::text;
 
@@ -117,6 +117,7 @@ pub fn place_of(location: &str) -> Place {
     let remote = says_remote(location);
     let mut place = Place {
         remote,
+        words: gazetteer::short_saint(&fold(location)),
         ..Place::default()
     };
     for group in choices(location) {
@@ -135,13 +136,19 @@ pub fn place_of(location: &str) -> Place {
 /// which is enough: "Leeds or remote". "Remote, India" is one choice.
 #[must_use]
 pub fn wanted_of(text: &str) -> Wanted {
-    let known = |text: &str| Some(place_of(text)).filter(Place::is_known);
+    let known = |text: &str| {
+        let place = Some(place_of(text)).filter(Place::is_known)?;
+        let names = names_of(&place, text);
+        Some(Choice { place, names })
+    };
     let choices = choices(text::start(text, 2_000));
-    let any: Vec<Place> = choices.iter().filter_map(|choice| known(choice)).collect();
+    let any: Vec<Choice> = choices.iter().filter_map(|choice| known(choice)).collect();
     let or_remote = choices.iter().flat_map(|choice| {
         let apart = choice.rsplit_once(',').and_then(|(before, last)| {
             let (before, last) = (known(before)?, known(last)?);
-            (!before.remote && last.remote && last.named.is_empty()).then_some([before, last])
+            let is_choice =
+                !before.place.remote && last.place.remote && last.place.named.is_empty();
+            is_choice.then_some([before, last])
         });
         apart.map_or_else(|| known(choice).into_iter().collect(), Vec::from)
     });
@@ -149,6 +156,34 @@ pub fn wanted_of(text: &str) -> Wanted {
         or_remote: or_remote.collect(),
         any,
     }
+}
+
+/// The cities that a wanted place can mean, by each name that a location can have for them.
+fn names_of(place: &Place, text: &str) -> Vec<(String, Spot)> {
+    let typed: Vec<String> = text
+        .split(',')
+        .map(|part| gazetteer::short_saint(&fold(part)))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let mut names = Vec::new();
+    for spot in place.named.iter().flatten() {
+        let Some(city) = spot.city else { continue };
+        let is_this = |part: &&String| {
+            let mut cities = gazetteer::cities_named(part).into_iter();
+            cities.any(|other| (other.name, other.country) == (city, spot.country))
+        };
+        let usual = gazetteer::short_saint(&fold(spot.district.unwrap_or(city)));
+        names.push((usual, spot.clone()));
+        if spot.district.is_none() {
+            names.extend(
+                typed
+                    .iter()
+                    .filter(is_this)
+                    .map(|part| (part.clone(), spot.clone())),
+            );
+        }
+    }
+    names
 }
 
 /// The parts of a text that do not refer to each other.
@@ -687,6 +722,14 @@ fn look_up(name: &str) -> Option<Part> {
         cities
             .filter(|city| city.own_name)
             .max_by_key(|city| city.thousands)
+            .map(|city| City {
+                reach: if tables::WIDE.contains(&folded) {
+                    Reach::Country
+                } else {
+                    city.reach
+                },
+                ..city
+            })
     });
     readings.extend(meant.chain(districts).map(Reading::City));
     // "US" and "UK" are words of their own, never a local code.

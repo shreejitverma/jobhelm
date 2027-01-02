@@ -114,22 +114,32 @@ fn jobs(store: &mut Store, now: Timestamp) -> Result<(), Box<dyn Error>> {
         let source = format!("greenhouse:board{board}");
         let postings: Vec<Posting> = numbers
             .iter()
-            .map(|&n| Posting {
-                source: source.clone(),
-                external_id: n.to_string(),
-                company: company(board),
-                title: format!("{} {}", pick(ROLES, n), n % 7),
-                url: format!("https://boards.example.com/{board}/{n}"),
-                location: pick(PLACES, n % 1000 * 7 + board).into(),
-                workplace: pick(&[None, Some(Workplace::Remote), Some(Workplace::OnSite)], n),
-                level: pick(&[None, Some(Level::Senior), Some(Level::Mid)], n),
-                posted_on: (n % 4 != 0).then(|| today.saturating_sub(i64::from(n % 90).days())),
-                // About 4,000 letters, as real postings have.
-                description: (0..64)
-                    .map(|i| pick(SENTENCES, n + i * 3))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                pay: (n % 5 == 0).then(|| "USD 50,000 to 60,000 a year".into()),
+            .map(|&n| {
+                let (rank, level) = pick(
+                    &[
+                        ("", None),
+                        ("Senior ", Some(Level::Senior)),
+                        ("Junior ", Some(Level::Entry)),
+                    ],
+                    n,
+                );
+                Posting {
+                    source: source.clone(),
+                    external_id: n.to_string(),
+                    company: company(board),
+                    title: format!("{rank}{} {}", pick(ROLES, n), n % 7),
+                    url: format!("https://boards.example.com/{board}/{n}"),
+                    location: pick(PLACES, n % 1000 * 7 + board).into(),
+                    workplace: pick(&[None, Some(Workplace::Remote), Some(Workplace::OnSite)], n),
+                    level,
+                    posted_on: (n % 4 != 0).then(|| today.saturating_sub(i64::from(n % 90).days())),
+                    // About 4,000 letters, as real postings have.
+                    description: (0..64)
+                        .map(|i| pick(SENTENCES, n + i * 3))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    pay: (n % 5 == 0).then(|| "USD 50,000 to 60,000 a year".into()),
+                }
             })
             .collect();
         store.record_board(&source, &postings, true, now)?;

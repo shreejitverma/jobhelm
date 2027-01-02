@@ -1334,6 +1334,80 @@ async fn a_job_on_a_supported_board_needs_only_its_link() {
     assert!(gone.error().contains("Copy the text"));
 }
 
+/// What was stored long ago is not shown as today's job.
+#[tokio::test]
+async fn a_link_to_a_stored_job_asks_the_employer_again() {
+    let desk = Desk::new();
+    let old = [
+        posting("1", "Nurse"),
+        posting("2", "Cook"),
+        posting("3", "Baker"),
+    ];
+    desk.board("greenhouse:acme", Ok(board_read(&old, true)));
+    let add = async |id: u8| {
+        let link = json!({ "url": format!("https://boards.example/acme/{id}") });
+        desk.post("/api/jobs", link).await
+    };
+    let reads = || desk.services.board_reads.lock().unwrap().len();
+    assert_eq!(add(1).await.json()["is_new"], true);
+    assert_eq!(reads(), 1);
+
+    // The page changed since, and no longer has the baker.
+    let mut cook = posting("2", "Cook");
+    cook.description = "Now with a new text.".into();
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse"), cook], true)),
+    );
+    let added = add(2).await.json();
+    assert_eq!(reads(), 2);
+    assert_eq!(added["is_new"], true);
+    assert_eq!(added["job"]["description"], "Now with a new text.");
+    let gone = add(3).await.json();
+    assert_eq!(gone["is_new"], false);
+    assert_ne!(gone["job"]["closed_at"], json!(null));
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 2);
+
+    // Without an answer, JobHelm does not say that the job is there.
+    desk.board(
+        "greenhouse:acme",
+        Err(SourceError::Format {
+            host: "boards.example".into(),
+        }),
+    );
+    let unknown = add(3).await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    desk.board(
+        "greenhouse:acme",
+        Err(SourceError::NotFound {
+            board: "greenhouse:acme".into(),
+        }),
+    );
+    assert_eq!(add(3).await.json()["is_new"], false);
+}
+
+/// A job that its employer closed does not open again from its link.
+#[tokio::test]
+async fn a_link_to_a_job_that_was_closed_says_so() {
+    let desk = Desk::new();
+    *desk.services.min_interval.lock().unwrap() = Duration::from_hours(6);
+    let mut nurse = posting("1", "Nurse");
+    nurse.description = String::new();
+    desk.board("greenhouse:acme", Ok(board_read(&[nurse], true)));
+    desk.services
+        .descriptions
+        .lock()
+        .unwrap()
+        .insert("1".into(), Err(SourceError::JobClosed));
+    let link = json!({ "url": "https://boards.example/acme/1" });
+    for _ in 0..2 {
+        let added = desk.post("/api/jobs", link.clone()).await.json();
+        assert_eq!(added["is_new"], false);
+        assert_ne!(added["job"]["closed_at"], json!(null));
+    }
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 0);
+}
+
 #[tokio::test]
 async fn a_job_from_anywhere_else_is_kept_as_text() {
     let desk = Desk::new();

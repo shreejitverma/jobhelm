@@ -219,6 +219,23 @@ impl Store {
         Ok(())
     }
 
+    /// Opens one posting of a board that is not watched, as it is stored.
+    pub fn open_job(&mut self, id: i64) -> Result<()> {
+        self.connection
+            .execute("UPDATE jobs SET closed_at = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// True when a posting was listed by the read at `read_at`, and is closed only
+    /// because its board was not watched at `closed_at`.
+    pub fn was_listed(&self, id: i64, read_at: Timestamp, closed_at: Timestamp) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND last_listed = ?2 AND closed_at = ?3)",
+            params![id, At(read_at), At(closed_at)],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Stores one posting, and returns it with whether it is new. One with the
     /// same source and id is brought up to date, and opens again.
     pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {

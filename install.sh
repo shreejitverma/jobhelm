@@ -43,11 +43,14 @@ fi
 tar -xzf "$work/$file" -C "$work" jobhelm || fail "the download could not be unpacked."
 # It can be built for a newer system than this one. Find out before anything is replaced.
 "$work/jobhelm" --version >/dev/null 2>&1 || fail "the program does not start on this computer. See Build it yourself in the README."
+was_here=""
+[ ! -e "$bin/jobhelm" ] || was_here=yes
 mkdir -p "$bin"
 mv -f "$work/jobhelm" "$bin/jobhelm"
 chmod 755 "$bin/jobhelm"
 
 echo "JobHelm is installed."
+[ -z "$was_here" ] || echo "If JobHelm is open now, quit it in its Settings and start it again. Until then, the earlier version keeps running."
 # A shortcut to this program stays as it is, with the data folder or port it was made for.
 mac="$HOME/Applications/JobHelm.app/Contents/MacOS/start-jobhelm"
 linux="${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.shreejitverma.jobhelm.desktop"

@@ -307,7 +307,7 @@ const NEAR_A_CALENDER: &[&str] = &[
 ];
 
 /// Lines at the top that hold the person's name, address, and links.
-const NAME_LINES: usize = 5;
+pub(super) const NAME_LINES: usize = 5;
 
 /// Words longer than this are no slips, and looking them up takes long.
 const LONGEST_QUESTIONED: usize = 30;

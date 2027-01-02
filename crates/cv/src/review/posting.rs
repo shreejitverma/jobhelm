@@ -484,22 +484,57 @@ fn is_asked_for(folded: &str, term: &FoundTerm, listed: bool) -> bool {
     is_named || is_cued || (listed && words <= 5) || words <= 3
 }
 
-/// Words that go on with a list of fields after a comma or "and".
+/// Words that can stand between a degree and its field.
 const JOINS: &[&str] = &[
     "a",
     "an",
     "and",
     "any",
     "another",
+    "arts",
+    "as",
+    "class",
+    "discipline",
+    "field",
+    "first",
+    "honors",
+    "honours",
+    "hons",
     "ideally",
     "in",
+    "of",
     "or",
     "other",
     "preferably",
+    "preferred",
     "related",
+    "relevant",
+    "required",
+    "science",
+    "second",
     "similar",
+    "subject",
     "such",
     "the",
+    "upper",
+];
+const DEGREES: &[&str] = &[
+    "degree",
+    "degrees",
+    "bachelor's",
+    "bachelors",
+    "bachelor",
+    "master's",
+    "masters",
+    "master",
+    "phd",
+    "bs",
+    "ba",
+    "bsc",
+    "msc",
+    "ms",
+    "ma",
+    "diploma",
 ];
 
 /// "Degree in biology, chemistry or a related field".
@@ -508,26 +543,8 @@ pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, u
         |index: usize| fold(&sentence[tokens[index].start..tokens[index].end]).replace('.', "");
     let engineering = (0..tokens.len()).rfind(|&index| word(index) == "engineering");
     let before_engineering = |index: usize| engineering.is_some_and(|last| index < last);
-    let Some(degree) = (0..tokens.len()).find(|&index| {
-        let word = word(index);
-        [
-            "degree",
-            "degrees",
-            "bachelor's",
-            "bachelors",
-            "bachelor",
-            "master's",
-            "masters",
-            "phd",
-            "bs",
-            "ba",
-            "bsc",
-            "msc",
-            "ms",
-            "diploma",
-        ]
-        .contains(&word.as_str())
-    }) else {
+    let is_degree = |index: usize| DEGREES.contains(&word(index).as_str());
+    let Some(degree) = (0..tokens.len()).find(|&index| is_degree(index)) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -560,9 +577,13 @@ pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, u
                 index = last;
             }
             None => {
-                let gap = &sentence[tokens[index - 1].end..tokens[index].start];
-                let goes_on = gap.contains(',') || word(index - 1) == "and";
-                if goes_on && !JOINS.contains(&word(index).as_str()) {
+                let here = word(index);
+                let joins = JOINS.contains(&here.as_str())
+                    || is_degree(index)
+                    || here.bytes().all(|byte| byte.is_ascii_digit())
+                    // "Degree in clinical psychology"
+                    || matches!(word(index - 1).as_str(), "in" | "of");
+                if !joins {
                     break;
                 }
             }

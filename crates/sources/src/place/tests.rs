@@ -533,6 +533,42 @@ fn a_shared_name_never_hides_a_job() {
     }
 }
 
+/// Whoever types a city finds the jobs whose location has its name in it.
+#[test]
+fn a_part_of_a_city_that_names_it_is_never_hidden() {
+    use Match::{Maybe, No, Yes};
+    for (job, wanted, want) in [
+        ("Manchester City Centre, UK", "Manchester", Maybe),
+        ("Melbourne CBD, VIC, Australia", "Melbourne", Maybe),
+        ("Sydney Central Business District", "Sydney", Maybe),
+        ("Downtown Vancouver, BC", "Vancouver", Maybe),
+        ("Downtown Brooklyn, NY", "Brooklyn", Maybe),
+        ("Chicago Loop, IL", "Chicago", Maybe),
+        ("Paris 9e, France", "Paris", Maybe),
+        ("Paris 15e Arrondissement, France", "Paris", Maybe),
+        ("Amsterdam Zuid", "Amsterdam", Maybe),
+        ("Liverpool City Centre", "Liverpool", Maybe),
+        ("Delhi NCR", "Noida", Maybe),
+        ("Delhi NCR", "Gurgaon", Maybe),
+        ("Delhi NCR", "Ghaziabad", Maybe),
+        ("NCR", "Gurugram", Maybe),
+        ("Delhi NCR", "Delhi", Yes),
+        ("Derry, UK", "Londonderry", Yes),
+        ("Londonderry, UK", "Derry", Yes),
+        ("New London, CT", "London, UK", No),
+        ("New York, NY", "York, UK", No),
+        ("Vancouver, WA", "Vancouver, BC", No),
+        ("Manchester City Centre, UK", "Leeds", No),
+        ("Downtown Vancouver, BC", "Toronto", No),
+    ] {
+        assert_eq!(
+            matches(&place_of(job), &wanted_of(wanted)),
+            want,
+            "{job:?} for {wanted:?}"
+        );
+    }
+}
+
 /// Each of these was hidden once.
 #[test]
 fn a_job_that_can_fit_is_never_hidden() {
@@ -735,7 +771,7 @@ fn no_text_can_break_the_readers() {
 #[ignore = "measures time; run with --release"]
 fn reading_places_is_fast() {
     let start = std::time::Instant::now();
-    assert_eq!(place_of("warm up"), Place::default());
+    assert!(!place_of("warm up").is_known());
     eprintln!("first place, table included: {:?}", start.elapsed());
     let samples = [
         "Vienna, VA",

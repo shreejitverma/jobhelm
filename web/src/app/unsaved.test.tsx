@@ -139,6 +139,24 @@ describe("the button of a message over a form with typed text", () => {
   });
 });
 
+it("undoes something else in place, and keeps what was typed", async () => {
+  const server = useServer();
+  const { user } = open("#/jobs?job=5");
+  const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+  await user.click(
+    within(detail).getByRole("button", { name: m.jobs.hideLabel("Software engineer") }),
+  );
+  await screen.findByText(m.jobs.hiddenToast("Software engineer"));
+  await user.click(screen.getAllByRole("link", { name: m.pages.pipeline })[0] as Element);
+  await user.click(await screen.findByRole("button", { name: m.pipeline.add }));
+  await user.type(screen.getByLabelText(m.application.company), "Acme");
+  await user.click(await screen.findByRole("button", { name: m.common.undo }));
+  expect(await screen.findByText(m.common.undone)).toBeVisible();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByLabelText(m.application.company)).toHaveValue("Acme");
+  expect(server.state.jobs.find((job) => job.id === 5)?.hidden).toBe(false);
+});
+
 it("keeps what was typed about an application that another window deletes", async () => {
   const server = useServer();
   const { user } = open("#/jobs?job=5");

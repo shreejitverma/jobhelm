@@ -231,6 +231,18 @@ it("moves a card that is dropped on another column", async () => {
   expect(changes(server)[0]).toMatchObject({ body: { stage: "offer" } });
 });
 
+it("says that the day is not known when an application was sent without one", async () => {
+  const server = useServer();
+  changeElsewhere(server, 4, { applied_on: null });
+  const { user } = open("#/pipeline");
+  await screen.findByRole("button", { name: ELECTRICIAN });
+  expect(column("applied").getByText(m.pipeline.sentUnknown)).toBeVisible();
+  await user.click(screen.getByText(m.pipeline.table));
+  const row = (await screen.findByRole("rowheader", { name: /Copperline Electric/ })).closest("tr");
+  expect(row).toHaveTextContent(m.pipeline.dayUnknown);
+  expect(row).not.toHaveTextContent(m.pipeline.notSent);
+});
+
 describe("the application panel", () => {
   it("saves notes and the next step", async () => {
     const server = useServer();

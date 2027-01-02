@@ -9,7 +9,7 @@ import {
   useMail,
   useSuggestions,
 } from "../app/data.ts";
-import { describe, senderOf } from "../app/inbox-text.ts";
+import { describe, saysNothingNew, senderOf } from "../app/inbox-text.ts";
 import { usePanels } from "../app/panels.tsx";
 import { formatAgo, formatList, formatMoment, formatRelativeDay } from "../lib/format.ts";
 import { href, useRoute } from "../lib/router.ts";
@@ -234,6 +234,7 @@ export function SuggestionCard({
   const matched = applications.find((each) => each.id === suggestion.application_id);
   const proposed = suggestion.proposed_stage;
   const moves = matched !== undefined && proposed !== null && proposed !== matched.stage;
+  const isUnclear = matched !== undefined && !moves && !saysNothingNew(suggestion, matched);
 
   const [mode, setMode] = useState<Mode>("offer");
   // The button that opened a choice comes back when the choice is left, and so does the focus.
@@ -292,6 +293,7 @@ export function SuggestionCard({
         const text = to === application.stage ? m.inbox.approvedSame : m.inbox.approved;
         notify.say(text(application.company, m.stages[to]), {
           label: m.inbox.viewApplication,
+          leavesForm: true,
           run: () => openApplication(application.id),
         });
         void applicationsChanged();
@@ -360,8 +362,18 @@ export function SuggestionCard({
                 {m.inbox.approve}
               </Button>
             )}
-            {matched && !moves && (
-              // Nothing is proposed, so nothing is lost and there is no question to ask.
+            {isUnclear && (
+              <Button
+                look="primary"
+                disabled={busy}
+                aria-label={m.inbox.openLabel(matched.company)}
+                onClick={() => openApplication(matched.id)}
+              >
+                {m.inbox.openApplication}
+              </Button>
+            )}
+            {matched && !moves && !isUnclear && (
+              // The application is already there, so nothing is lost and there is no question to ask.
               <Button
                 look="primary"
                 icon="check"
@@ -383,7 +395,7 @@ export function SuggestionCard({
             >
               {matched ? m.inbox.change : m.inbox.choose}
             </Button>
-            {(moves || !matched) && (
+            {(moves || isUnclear || !matched) && (
               <Button
                 look="quiet"
                 autoFocus={left === "dismiss"}

@@ -3,7 +3,7 @@
 <h1 align="center">JobHelm</h1>
 
 <p align="center"><strong>Your whole job search in one free app.</strong><br>
-Find roles, check your CV, catch every employer reply, and always know what to do next.</p>
+Find roles, check your CV, catch employer replies, and always know what to do next.</p>
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -44,6 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/shreejitverma/jobhelm/main/install.
 ```
 
 It goes into `~/.local/bin`.
+To get a newer version later, quit JobHelm in its Settings and run the same line again.
 To choose another folder, put `JOBHELM_BIN=/your/folder` before `sh`. To choose a version, put `JOBHELM_VERSION=v0.1.0` there.
 
 **Windows.** Download `jobhelm-windows-x64.zip` from the [latest release](https://github.com/shreejitverma/jobhelm/releases/latest), unzip it, and open `jobhelm.exe`.

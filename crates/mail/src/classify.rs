@@ -25,9 +25,17 @@ static POLITE: Pattern = Pattern::new(
     r"\bif\ (you\ are | you're | this | that | the\ (time | date) | it)\ (still\ |this\ |is\ |time\ |works\ )*(available | interested | free | happy | works?\b | suits? | convenient | ok | unable)
     | \bif\ you\ (have\ any\ questions | need\ (to\ reschedule | any | a\ different | another))",
 );
+/// A sentence with one of these says no good news, whatever else is in it.
 static NEGATED: Pattern = Pattern::new(
-    r"\b(not | unable | unfortunately | cannot | can't | won't | wouldn't | never | regret | no\ longer | without | declined | withdraw\w*)\b",
+    r"\b(not | unable | cannot | \w+n't | never | no\ longer | without | declined | withdraw\w* | however | unfortunately | sadly | regret\w* | afraid | sorry)\b",
 );
+static REGRET: Pattern = Pattern::new(r"\b(unfortunately | sadly | regret\w* | afraid | sorry)\b");
+/// What is said to everyone who applies: "we cannot reply to every applicant".
+static TO_EVERYONE: Pattern = Pattern::new(
+    r"\b(every\w* | each | all | individual\w* | only)\b.{0,40}\b(feedback | repl\w+ | respon\w+ | contact\w* | shortlisted | successful)\b
+    | \b(feedback | reply | respond | contact | write | answer)\b.{0,40}\b(every\w* | each | all | individual\w* | only | shortlisted | successful)\b",
+);
+static YOUR_APPLICATION: Pattern = Pattern::new(r"\byour\ (\w+\ )?(application | candidacy)\b");
 
 static OFFER: Pattern = Pattern::new(
     r"\b(pleased | delighted | happy | excited | thrilled | glad | proud | like | love | honou?red | pleasure)\ to\ (formally\ |officially\ |now\ |be\ able\ to\ )*
@@ -63,7 +71,7 @@ static REJECTION: Pattern = Pattern::new(
     r"\b(not | won't | unable\ to | cannot | can't | no\ longer | against)\ (currently\ |able\ to\ |in\ a\ position\ to\ |to\ |be\ |been\ |going\ to\ )*
         (mov(e | ing) | go(ing)? | proceed(ing)? | progress(ing | ed)? | advanc(e | ing | ed) | continu(e | ing) | tak(e | ing | en) | pursu(e | ing | ed) | consider(ed | ing)?)\ 
         (you(r\ application | r\ candidacy | r\ profile | r\ interest)?\ |this\ |it\ |the\ application\ |any\ )*
-        (forward | ahead | further | with\ (you | your | the\ (application | recruitment | hiring | process)) | to\ the\ (next | interview | final) | for\ (this | the)\ (role | position | post | job | vacancy | opening) | on\ this\ occasion | at\ this\ (time | stage | point))
+        (forward | ahead | further | with\ (you | your\ (application | candidacy | profile | interest) | the\ (application | recruitment | hiring | process)) | to\ the\ (next | interview | final) | for\ (this | the)\ (role | position | post | job | vacancy | opening) | on\ this\ occasion | at\ this\ (time | stage | point))
     | \b(mov\w+ | go(ing | ne)? | went | proceed\w* | progress\w*)\ (forward\ |ahead\ )?with\ (an)?(other | different | stronger | alternative | internal | some\ other | the\ other)?\ ?(more\ (experienced | suitable | qualified)\ )?(candidate | applicant | individual)s?\b
     | \b(mov\w+ | go(ing | ne)? | went | proceed\w* | progress\w* | continu\w+)\ (forward\ |ahead\ )?with\ (candidates? | applicants? | someone | people)\ (else | who | whose | that | with)\b
     | \b(in | go(ing | ne)? | mov\w+ | took | taken)\ (in\ )?(a | another)\ different\ direction\b | \b(in | go(ing)?)\ another\ direction\b
@@ -88,7 +96,7 @@ static REJECTION: Pattern = Pattern::new(
 );
 /// A plan changed or new applications are refused, but this one goes on.
 static REJECTION_TRAP: Pattern = Pattern::new(
-    r"\b(reschedul\w* | postpon\w* | another\ (date | time | day) | (different | alternative)\ (interview\ )?(date | time | day | slot)s? | expenses | sponsor\w* | relocation | technical\ issue
+    r"\b((have | we've | had)\ (chosen | selected | picked)\ you | with\ (your | the | our | this)\ (\w+\ )?(interview | call | meeting | chat | visit) | reschedul\w* | postpon\w* | another\ (date | time | day) | (different | alternative)\ (interview\ )?(date | time | day | slot)s? | expenses | sponsor\w* | relocation | technical\ issue
         | (cannot | can't | unable\ to | not\ able\ to)\ (proceed | progress | continue | move | take | go | consider)\b.{0,80}\b(until | unless | without) | application\ (window | period | deadline)
         | no\ longer\ available\ (to | for | on | online))\b",
 );
@@ -157,10 +165,13 @@ static RECEIVED_SUBJECT: Pattern = Pattern::new(
 );
 
 #[cfg(test)]
-static ALL: [&Pattern; 21] = [
+static ALL: [&Pattern; 24] = [
     &HYPOTHETICAL,
     &POLITE,
     &NEGATED,
+    &REGRET,
+    &TO_EVERYONE,
+    &YOUR_APPLICATION,
     &OFFER,
     &OFFERED,
     &BEFORE,
@@ -184,44 +195,89 @@ static ALL: [&Pattern; 21] = [
 /// Judges what a job message says, from its subject and the start of its text.
 ///
 /// The most important reading wins: an offer, a test, an interview, and a
-/// receipt. A no counts only when nothing next to it is about an offer, a test,
-/// or an interview. Otherwise the user reads it. A place in a talent pool is no
-/// offer, so a no that it softens stays one. English phrasing is understood;
-/// anything else is [`Signal::Other`], which changes nothing until the user decides.
+/// receipt. A sentence with a "not" or an "unfortunately" in it is never good
+/// news. A no next to good news, and regret without a plain no, are left to the
+/// user. A place in a talent pool is no offer, so a no that it softens stays one.
+/// English phrasing is understood; anything else is [`Signal::Other`], which
+/// changes nothing until the user decides.
 #[must_use]
 pub fn classify(subject: &str, body: &str) -> Signal {
     let subject = tidy(subject);
     let sentences = sentences(body);
     let any = |test: &dyn Fn(&str) -> bool| sentences.iter().any(|sentence| test(sentence));
-    let titled =
-        |pattern: &Pattern, trap: &Pattern| pattern.is_match(&subject) && !trap.is_match(&subject);
-
-    // "We cannot invite you to an interview" is no sign of one.
-    let says =
-        |test: &dyn Fn(&str) -> bool| any(&|sentence| test(sentence) && !is_rejection(sentence));
-    let next = if says(&is_offer) || titled(&OFFER_SUBJECT, &OFFER_SUBJECT_TRAP) {
-        Some(Signal::Offer)
-    } else if says(&is_assessment) {
-        Some(Signal::Assessment)
-    } else if says(&is_interview) {
-        Some(Signal::Interview)
-    } else if titled(&ASSESSMENT_SUBJECT, &ASSESSMENT_SUBJECT_TRAP) {
-        Some(Signal::Assessment)
-    } else if titled(&INTERVIEW_SUBJECT, &INTERVIEW_SUBJECT_TRAP) {
-        Some(Signal::Interview)
-    } else {
-        None
+    let titled = || {
+        let says = |pattern: &Pattern, trap: &Pattern| {
+            pattern.is_match(&subject) && !trap.is_match(&subject) && !NEGATED.is_match(&subject)
+        };
+        if says(&OFFER_SUBJECT, &OFFER_SUBJECT_TRAP) {
+            Some(Signal::Offer)
+        } else if says(&ASSESSMENT_SUBJECT, &ASSESSMENT_SUBJECT_TRAP) {
+            Some(Signal::Assessment)
+        } else if says(&INTERVIEW_SUBJECT, &INTERVIEW_SUBJECT_TRAP) {
+            Some(Signal::Interview)
+        } else {
+            None
+        }
     };
-    let refuses = any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject);
-    if let Some(next) = next {
-        if refuses { Signal::Other } else { next }
-    } else if refuses {
-        Signal::Rejection
-    } else if any(&|sentence| RECEIVED.is_match(sentence)) || RECEIVED_SUBJECT.is_match(&subject) {
+
+    if any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject) {
+        return if any(&has_good_news) || titled().is_some() {
+            Signal::Other
+        } else {
+            Signal::Rejection
+        };
+    }
+    if any(&is_regret) || is_regret(&subject) {
+        return Signal::Other;
+    }
+    let in_body = [is_offer, is_assessment, is_interview]
+        .iter()
+        .zip([Signal::Offer, Signal::Assessment, Signal::Interview])
+        .find(|(says, _)| any(&|sentence| says(sentence) && !NEGATED.is_match(sentence)))
+        .map(|(_, signal)| signal);
+    let about_an_offer = titled().filter(|signal| *signal == Signal::Offer);
+    if let Some(signal) = about_an_offer.or(in_body) {
+        return signal;
+    }
+    if any(&is_doubtful) {
+        return Signal::Other;
+    }
+    if let Some(signal) = titled() {
+        return signal;
+    }
+    if any(&|sentence| RECEIVED.is_match(sentence)) || RECEIVED_SUBJECT.is_match(&subject) {
         Signal::Received
     } else {
         Signal::Other
     }
+}
+
+/// True when a part of a sentence is good news, although another part may not be:
+/// "the Chef role has been filled, but we would like to invite you".
+fn has_good_news(sentence: &str) -> bool {
+    let divided = [" but ", " and ", " so ", ": "]
+        .iter()
+        .fold(sentence.to_owned(), |text, word| text.replace(word, ","));
+    let is_news = |text: &str| is_offer(text) || is_assessment(text) || is_interview(text);
+    is_news(sentence)
+        && divided
+            .split(',')
+            .any(|part| is_news(part.trim()) && !NEGATED.is_match(part))
+}
+
+fn is_regret(sentence: &str) -> bool {
+    let is_general = TO_EVERYONE.is_match(sentence) && !YOUR_APPLICATION.is_match(sentence);
+    REGRET.is_match(sentence) && !is_general
+}
+
+/// True when a sentence takes back a next step, or says what is not done with the application.
+fn is_doubtful(sentence: &str) -> bool {
+    NEGATED.is_match(sentence)
+        && !is_hypothetical(sentence)
+        && (is_offer(sentence)
+            || is_assessment(sentence)
+            || is_interview(sentence)
+            || YOUR_APPLICATION.is_match(sentence))
 }
 
 fn is_hypothetical(sentence: &str) -> bool {
@@ -229,16 +285,10 @@ fn is_hypothetical(sentence: &str) -> bool {
 }
 
 fn is_offer(sentence: &str) -> bool {
-    OFFER.find(sentence).is_some_and(|at| {
-        // "Unfortunately the salary is fixed, but we are pleased to offer you" is an offer.
-        let before = sentence.get(..at).unwrap_or_default();
-        let clause = before.rsplit([',', ':']).next().unwrap_or_default();
-        !NEGATED.is_match(clause)
-            && !is_one_step_further(sentence)
-            && (offers_a_job(sentence) || !OFFERED.is_match(sentence))
-            && !is_hypothetical(sentence)
-            && !REJECTION.is_match(sentence)
-    })
+    OFFER.is_match(sentence)
+        && !is_one_step_further(sentence)
+        && (offers_a_job(sentence) || !OFFERED.is_match(sentence))
+        && !is_hypothetical(sentence)
 }
 
 /// Names for a job.
