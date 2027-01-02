@@ -10,7 +10,9 @@ use jiff::{SignedDuration, Timestamp};
 use jobhelm_core::{
     Job, JobQuery, Level, Locations, Posting, Store, StoreError, Whereabouts, Workplace,
 };
-use jobhelm_sources::{LEVEL_RULE, Match, Place, SourceError, level_of, matches, place_of};
+use jobhelm_sources::{
+    LEVEL_RULE, Match, Place, SourceError, level_of, matches, place_of, wanted_of,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -123,7 +125,7 @@ pub(crate) type Places = HashMap<String, Place>;
 /// Jobs that fit the query, newest first, and that are in `place` or may be.
 pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Problem> {
     let place = place.trim();
-    let wanted = place_of(place);
+    let wanted = wanted_of(place);
     let place_unknown = !place.is_empty() && !wanted.is_known();
     if place.is_empty() || place_unknown {
         let page = app.with_store(move |store| store.jobs(&query)).await?;
@@ -146,13 +148,21 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
                     let place = known
                         .entry(location.clone())
                         .or_insert_with_key(|location| place_of(location));
-                    // Many boards say in a field of its own that the work is remote.
-                    let fit = if workplace == Some(Workplace::Remote) && !place.remote {
-                        let mut place = place.clone();
-                        place.remote = true;
-                        matches(&place, &wanted)
-                    } else {
-                        matches(place, &wanted)
+                    // Many boards have a field of its own for remote work. When the
+                    // two disagree, what the field does not say is unclear.
+                    let stated = workplace.map(|workplace| workplace == Workplace::Remote);
+                    let fit = match stated {
+                        Some(remote) if remote != place.remote => {
+                            let mut as_stated = place.clone();
+                            as_stated.remote = remote;
+                            let fit = matches(&as_stated, &wanted);
+                            if remote {
+                                fit
+                            } else {
+                                fit.max(matches(place, &wanted).min(Match::Maybe))
+                            }
+                        }
+                        _ => matches(place, &wanted),
                     };
                     ((location, workplace), fit)
                 })

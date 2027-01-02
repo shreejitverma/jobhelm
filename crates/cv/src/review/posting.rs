@@ -484,6 +484,24 @@ fn is_asked_for(folded: &str, term: &FoundTerm, listed: bool) -> bool {
     is_named || is_cued || (listed && words <= 5) || words <= 3
 }
 
+/// Words that go on with a list of fields after a comma or "and".
+const JOINS: &[&str] = &[
+    "a",
+    "an",
+    "and",
+    "any",
+    "another",
+    "ideally",
+    "in",
+    "or",
+    "other",
+    "preferably",
+    "related",
+    "similar",
+    "such",
+    "the",
+];
+
 /// "Degree in biology, chemistry or a related field".
 pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
     let word =
@@ -532,9 +550,22 @@ pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, u
                 // "Electrical, Mechanical, or Computer Engineering"
                 || (before_engineering(last) && BRANCHES.contains(&phrase.as_str()))
         });
-        if let Some(last) = longest {
-            out.push((tokens[index].start, tokens[last].end));
-            index = last;
+        let next = |last: usize| (last + 1 < tokens.len()).then(|| word(last + 1));
+        let is_skill = |last: usize| next(last).is_some_and(|word| word.starts_with("skill"));
+        match longest {
+            // "Bachelor's degree and communication skills"
+            Some(last) if is_skill(last) => break,
+            Some(last) => {
+                out.push((tokens[index].start, tokens[last].end));
+                index = last;
+            }
+            None => {
+                let gap = &sentence[tokens[index - 1].end..tokens[index].start];
+                let goes_on = gap.contains(',') || word(index - 1) == "and";
+                if goes_on && !JOINS.contains(&word(index).as_str()) {
+                    break;
+                }
+            }
         }
         index += 1;
     }

@@ -1,7 +1,7 @@
 //! Reads a location as it was written.
 
 use super::gazetteer::{self, City, Region};
-use super::{CountryCode, Place, Reach, Spot, tables};
+use super::{CountryCode, Place, Reach, Spot, Wanted, tables};
 use crate::fold::fold;
 use crate::text;
 
@@ -109,21 +109,55 @@ struct Named {
 ///
 /// Several places, as in "Chicago, London" or "Berlin; Munich", are each kept.
 /// A name that several places share, such as "Cambridge", keeps all of them.
-/// Words that are not places are ignored.
+/// Words that are not understood are only noted.
 #[must_use]
 pub fn place_of(location: &str) -> Place {
     // Some jobs list dozens of cities.
     let location = text::start(location, 2_000);
     let remote = says_remote(location);
-    let divided = location.replace(" or ", ";").replace(" oder ", ";");
-    let groups = divided.split([';', '/', '|', '\n', '\u{2022}', '\u{b7}', '+']);
-    let mut named: Vec<Vec<Spot>> = Vec::new();
-    for spots in groups.flat_map(|group| read_group(group, remote)) {
-        if !named.contains(&spots) {
-            named.push(spots);
+    let mut place = Place {
+        remote,
+        ..Place::default()
+    };
+    for group in choices(location) {
+        let parts = parts(&group);
+        place.unclear |= parts.iter().any(|part| matches!(part, Part::Unknown));
+        for spots in read_group(parts, remote) {
+            if !place.named.contains(&spots) {
+                place.named.push(spots);
+            }
         }
     }
-    Place { named, remote }
+    place
+}
+
+/// Reads where someone wants to work. Words such as "or" divide choices, each of
+/// which is enough: "Leeds or remote". "Remote, India" is one choice.
+#[must_use]
+pub fn wanted_of(text: &str) -> Wanted {
+    let known = |text: &str| Some(place_of(text)).filter(Place::is_known);
+    let choices = choices(text::start(text, 2_000));
+    let any: Vec<Place> = choices.iter().filter_map(|choice| known(choice)).collect();
+    let or_remote = choices.iter().flat_map(|choice| {
+        let apart = choice.rsplit_once(',').and_then(|(before, last)| {
+            let (before, last) = (known(before)?, known(last)?);
+            (!before.remote && last.remote && last.named.is_empty()).then_some([before, last])
+        });
+        apart.map_or_else(|| known(choice).into_iter().collect(), Vec::from)
+    });
+    Wanted {
+        or_remote: or_remote.collect(),
+        any,
+    }
+}
+
+/// The parts of a text that do not refer to each other.
+fn choices(text: &str) -> Vec<String> {
+    let divided = text.replace(" or ", ";").replace(" oder ", ";");
+    divided
+        .split([';', '/', '|', '\n', '\u{2022}', '\u{b7}', '+'])
+        .map(str::to_owned)
+        .collect()
 }
 
 /// True when a text says that the work is remote, and not that it is "not remote".
@@ -138,8 +172,10 @@ pub(crate) fn says_remote(text: &str) -> bool {
 }
 
 /// What a place can be, without repeating a town whose name is twice in one region.
-fn spots(readings: Vec<Reading>) -> Vec<Spot> {
+fn spots(readings: Vec<Reading>, is_settled: bool) -> Vec<Spot> {
     let largest = largest(&readings);
+    // "Milan, MI" is as good for Michigan as for Italy.
+    let is_open = is_settled && readings.len() > 1;
     let mut spots: Vec<Spot> = Vec::new();
     for reading in readings {
         let (city, region) = match reading {
@@ -157,7 +193,8 @@ fn spots(readings: Vec<Reading>) -> Vec<Spot> {
             city: city.map(|city| city.name),
             district: city.and_then(|city| city.district),
             reach: city.map_or(Reach::City, |city| city.reach),
-            likely: city.is_none_or(|city| city.thousands.saturating_mul(DOMINANT) >= largest),
+            likely: !is_open
+                && city.is_none_or(|city| city.thousands.saturating_mul(DOMINANT) >= largest),
         };
         if !spots.iter().any(|other| other.is_same(&spot)) {
             spots.push(spot);
@@ -168,8 +205,7 @@ fn spots(readings: Vec<Reading>) -> Vec<Spot> {
 
 /// Reads one group of parts that may refer to each other, as "Vienna, VA, USA"
 /// do. Each item returned is one place with all its meanings.
-fn read_group(group: &str, remote: bool) -> Vec<Vec<Spot>> {
-    let parts = parts(group);
+fn read_group(parts: Vec<Part>, remote: bool) -> Vec<Vec<Spot>> {
     let american = |reading: &Reading| matches!(reading.country().as_str(), "US" | "CA");
     let is_abroad = parts
         .iter()
@@ -184,7 +220,7 @@ fn read_group(group: &str, remote: bool) -> Vec<Vec<Spot>> {
             Part::Area(area) => found.extend(
                 members(area)
                     .into_iter()
-                    .map(|code| spots(vec![Reading::Country(code)])),
+                    .map(|code| spots(vec![Reading::Country(code)], false)),
             ),
             Part::Named(part) | Part::TimeZone(part) => named.push(part),
         }
@@ -214,7 +250,10 @@ fn read_group(group: &str, remote: bool) -> Vec<Vec<Spot>> {
             Some((Joined::Apart, _)) | None => places.push(part),
         }
     }
-    let meant = |place: Named| spots(meanings(&place.readings, place.is_settled));
+    let meant = |place: Named| {
+        let meanings = meanings(&place.readings, place.is_settled);
+        spots(meanings, place.is_settled)
+    };
     found.extend(places.into_iter().map(meant));
     found
 }
@@ -278,11 +317,20 @@ fn join(before: &Named, after: &Named) -> Joined {
             let mut cities = fitting.iter().filter(|one| one.city().is_some());
             region.region().is_some() && cities.any(|city| city.is_in(*region))
         };
-        let fitting = fitting
-            .iter()
-            .copied()
-            .filter(|one| !has_city(one))
-            .collect();
+        let fitting = fitting.iter().copied().filter(|one| !has_city(one));
+        // "Milan, MI" is a town in Michigan, or Milan with its own short form.
+        let is_short = |city: City| {
+            let name = fold(city.name);
+            let mut regions = after.readings.iter().filter_map(|one| one.region());
+            regions.any(|region| {
+                region.country != city.country && name.starts_with(&region.code.to_lowercase())
+            })
+        };
+        let abroad = before.readings.iter().copied().filter(|one| {
+            let large = |city: City| city.own_name && city.thousands >= LARGE_CITY;
+            after.is_code && one.city().is_some_and(|city| large(city) && is_short(city))
+        });
+        let fitting = fitting.chain(abroad).collect();
         return if after.is_code {
             Joined::Settled(fitting)
         } else {
@@ -443,9 +491,9 @@ fn parts(group: &str) -> Vec<Part> {
 
 /// A word that surrounds a place's name. `IN` and `OR` are states, unlike "in" and "or".
 fn is_around(word: &str) -> bool {
-    let folded = fold(word);
-    let word_around = |words: &[&str]| words.contains(&folded.as_str());
-    (folded.is_empty() || word_around(tables::AROUND) || word_around(tables::SIDES))
+    fold(word)
+        .split_whitespace()
+        .all(|word| tables::AROUND.contains(&word) || tables::SIDES.contains(&word))
         && regions_coded(word).next().is_none()
 }
 

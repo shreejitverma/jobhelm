@@ -367,7 +367,7 @@ fn words_that_are_not_places_are_ignored() {
         "Nationwide",
         "\u{1f600}",
     ] {
-        assert_eq!(place_of(location), Place::default(), "{location}");
+        assert!(!place_of(location).is_known(), "{location}");
     }
     let long = "Berlin, ".repeat(10_000);
     assert_eq!(place_of(&long).named.len(), 1);
@@ -432,7 +432,7 @@ fn a_job_is_compared_with_what_is_wanted() {
         ("Chicago", "Bay Area", No),
     ] {
         assert_eq!(
-            matches(&place_of(job), &place_of(wanted)),
+            matches(&place_of(job), &wanted_of(wanted)),
             want,
             "{job:?} for {wanted:?}"
         );
@@ -484,7 +484,7 @@ fn a_shared_name_never_hides_a_job() {
         ("London", "Croydon"),
     ] {
         assert_eq!(
-            matches(&place_of(job), &place_of(wanted)),
+            matches(&place_of(job), &wanted_of(wanted)),
             Match::Maybe,
             "{job:?} for {wanted:?}"
         );
@@ -508,7 +508,7 @@ fn a_shared_name_never_hides_a_job() {
         ("Croydon, UK", "London"),
     ] {
         assert_eq!(
-            matches(&place_of(job), &place_of(wanted)),
+            matches(&place_of(job), &wanted_of(wanted)),
             Match::Yes,
             "{job:?} for {wanted:?}"
         );
@@ -526,11 +526,62 @@ fn a_shared_name_never_hides_a_job() {
         ("Home Office, London", "remote"),
     ] {
         assert_eq!(
-            matches(&place_of(job), &place_of(wanted)),
+            matches(&place_of(job), &wanted_of(wanted)),
             Match::No,
             "{job:?} for {wanted:?}"
         );
     }
+}
+
+/// Each of these was hidden once.
+#[test]
+fn a_job_that_can_fit_is_never_hidden() {
+    use Match::{Maybe, No, Yes};
+    for (job, wanted, want) in [
+        ("Leeds, UK", "Leeds or remote", Yes),
+        ("Leeds, UK", "Leeds; remote", Yes),
+        ("Leeds, UK", "remote / Leeds", Yes),
+        ("Remote - US", "Leeds or remote", Yes),
+        ("Remote - US", "Leeds, Ontario, or remote", Yes),
+        ("York, UK", "Leeds or remote", No),
+        ("London, UK", "London, remote", Maybe),
+        ("Remote - UK", "London, remote", Yes),
+        ("Leeds, UK", "London, remote", No),
+        ("Bengaluru", "remote, India", No),
+        ("Remote - India", "remote, India", Yes),
+        ("Bengaluru", "India (remote)", No),
+        ("South East", "United Kingdom", Maybe),
+        ("South East", "London", Maybe),
+        ("South East", "Kent", Maybe),
+        ("South-East", "United Kingdom", Maybe),
+        ("South West", "Bristol", Maybe),
+        ("North West", "Manchester", Maybe),
+        ("St. Louis, MO", "Saint Louis", Yes),
+        ("Saint Louis", "United States", Maybe),
+        ("St Louis", "Saint Louis", Yes),
+        ("St Albans, UK", "Saint Albans", Yes),
+        ("Saint Albans, UK", "St. Albans, UK", Yes),
+        ("St. Lucia", "Saint Lucia", Yes),
+        ("Milan, MI", "Italy", Maybe),
+        ("Milan, MI", "Michigan", Maybe),
+        ("Milan, Italy", "Milan, MI", Maybe),
+        ("Milan, MI", "France", No),
+        ("Canary Wharf", "London", Yes),
+        ("City of London, UK", "London", Yes),
+        ("Smallvillage Quay", "London", Maybe),
+        ("Leeds, Smallvillage Quay", "London", Maybe),
+        ("Leeds and Smallvillage", "London", Maybe),
+        ("London", "Smallvillage Quay, London", Maybe),
+        ("Leeds (on-site)", "London", No),
+        ("Leeds (2 days a week in the office)", "London", No),
+    ] {
+        assert_eq!(
+            matches(&place_of(job), &wanted_of(wanted)),
+            want,
+            "{job:?} for {wanted:?}"
+        );
+    }
+    assert!(!wanted_of("Qwertyville").is_known());
 }
 
 /// The table says where each town is, so a job there fits its country, however it is written.
@@ -549,7 +600,7 @@ fn no_town_is_hidden_from_someone_who_asks_for_its_country() {
         if thousands < 15 || is_larger || is_list || folded.len() < 3 {
             continue;
         }
-        let wanted = place_of(country.name());
+        let wanted = wanted_of(country.name());
         for job in [
             name.to_owned(),
             format!("{name}, {country}"),
@@ -671,7 +722,7 @@ fn no_text_can_break_the_readers() {
             place.named.iter().all(|spots| !spots.is_empty()),
             "{text:?}"
         );
-        assert_eq!(matches(&place, &Place::default()), Match::Yes, "{text:?}");
+        assert_eq!(matches(&place, &Wanted::default()), Match::Yes, "{text:?}");
         // Searching reads the whole directory, which is slow without optimization.
         if round % 60 == 0 {
             assert!(crate::search_directory(&text, 3).len() <= 3);

@@ -188,10 +188,7 @@ async fn lever_reads_until_nothing_new_comes() {
         (job.company.as_str(), job.location.as_str()),
         ("Brightwire", "Porto; Braga")
     );
-    assert_eq!(
-        (job.workplace, job.level),
-        (Some(Workplace::OnSite), Some(Level::Lead))
-    );
+    assert_eq!((job.workplace, job.level), (Some(Workplace::OnSite), None));
     assert_eq!(job.posted_on, Some("2026-08-11".parse().unwrap()));
     assert_eq!(
         job.description,
@@ -240,10 +237,7 @@ async fn ashby_skips_unlisted_postings() {
         (job.company.as_str(), job.location.as_str()),
         ("Tidy Books", "Dublin; Cork")
     );
-    assert_eq!(
-        (job.workplace, job.level),
-        (Some(Workplace::Hybrid), Some(Level::Entry))
-    );
+    assert_eq!((job.workplace, job.level), (Some(Workplace::Hybrid), None));
 }
 
 #[tokio::test]
@@ -1035,4 +1029,20 @@ async fn one_host_gets_two_requests_at_a_time() {
     }
     assert_eq!(server.asked().len(), 6);
     assert_eq!(server.busiest.lock().unwrap().1, 2);
+}
+
+#[test]
+fn some_days_at_home_are_hybrid_work() {
+    for (location, want) in [
+        ("Leeds (2 days remote)", Some(Workplace::Hybrid)),
+        ("Leeds, 3 days a week remote", Some(Workplace::Hybrid)),
+        ("Partially remote, Leeds", Some(Workplace::Hybrid)),
+        ("Partly remote - UK", Some(Workplace::Hybrid)),
+        ("Hybrid Remote - Leeds, UK", Some(Workplace::Hybrid)),
+        ("Remote - UK", Some(Workplace::Remote)),
+        ("Leeds (on-site)", Some(Workplace::OnSite)),
+        ("Leeds", None),
+    ] {
+        assert_eq!(super::workplace_in(location), want, "{location}");
+    }
 }

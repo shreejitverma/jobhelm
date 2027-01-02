@@ -29,7 +29,7 @@ workplaces: Array<Workplace>,
  */
 posted_within_days: number | null, 
 /**
- * Only postings that say what they pay.
+ * Only postings whose employer published the pay in a field of its own.
  */
 states_pay: boolean, 
 /**

@@ -11,7 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "./button.tsx";
-import { useTopDialog } from "./dialog.tsx";
+import { runPastForms, useOpenDialogs } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 
 type Action = { label: string; run: () => void };
@@ -26,6 +26,7 @@ const Context = createContext<Notify | null>(null);
 const SHOWN_FOR_MS = 5_000;
 // Long enough to read, decide, and reach Undo.
 const SHOWN_WITH_ACTION_MS = 12_000;
+const FILLED_AFTER_MS = 100;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -52,49 +53,100 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const dialog = useTopDialog();
-  const area = (
-    // Always in the page, so screen readers hear each message as it arrives.
+  const dialogs = useOpenDialogs();
+  // The message that the pointer or the keyboard is on.
+  const [held, setHeld] = useState<number | null>(null);
+  const cards = toasts.map((toast) => (
+    <ToastCard
+      key={toast.id}
+      toast={toast}
+      onHold={(isHeld) => setHeld(isHeld ? toast.id : null)}
+      onDone={() => remove(toast.id)}
+    />
+  ));
+  return (
+    <Context value={notify}>
+      {children}
+      {toasts.map((toast) => (
+        <Clock key={toast.id} toast={toast} held={held === toast.id} onDone={remove} />
+      ))}
+      <Area>{dialogs.length === 0 && cards}</Area>
+      {dialogs.map((dialog, at) =>
+        createPortal(
+          <DialogArea>{at === dialogs.length - 1 && cards}</DialogArea>,
+          dialog,
+          String(at),
+        ),
+      )}
+    </Context>
+  );
+}
+
+/** Screen readers hear a message only when it arrives in an area that was there before it. */
+function Area({ children }: { children: ReactNode }) {
+  return (
     <div
       role="status"
       aria-live="polite"
       className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col items-center gap-2 nav:bottom-6"
     >
-      {toasts.map((toast) => (
-        <ToastCard key={toast.id} toast={toast} onDone={() => remove(toast.id)} />
-      ))}
-    </div>
-  );
-  return (
-    <Context value={notify}>
       {children}
-      {dialog ? createPortal(area, dialog) : area}
-    </Context>
+    </div>
   );
 }
 
-function ToastCard({ toast, onDone }: { toast: Toast; onDone: () => void }) {
-  const [held, setHeld] = useState(false);
-  const done = useRef(onDone);
-  done.current = onDone;
-
+/** The area of a dialog, which is empty for a moment after the dialog opens. */
+function DialogArea({ children }: { children: ReactNode }) {
+  const [isReady, setIsReady] = useState(false);
   useEffect(() => {
-    // The clock stops while the pointer or the keyboard is on the message.
-    if (held || toast.tone === "bad") return;
-    const time = toast.action ? SHOWN_WITH_ACTION_MS : SHOWN_FOR_MS;
-    const timer = setTimeout(() => done.current(), time);
+    const timer = setTimeout(() => setIsReady(true), FILLED_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [held, toast]);
+  }, []);
+  return <Area>{isReady && children}</Area>;
+}
+
+/** Takes a message away in time. It is apart from the card, which moves when a dialog opens. */
+function Clock({
+  toast,
+  held,
+  onDone,
+}: {
+  toast: Toast;
+  held: boolean;
+  onDone: (id: number) => void;
+}) {
+  useEffect(() => {
+    if (held || toast.tone === "bad") return undefined;
+    const time = toast.action ? SHOWN_WITH_ACTION_MS : SHOWN_FOR_MS;
+    const timer = setTimeout(() => onDone(toast.id), time);
+    return () => clearTimeout(timer);
+  }, [held, toast, onDone]);
+  return null;
+}
+
+function ToastCard({
+  toast,
+  onHold,
+  onDone,
+}: {
+  toast: Toast;
+  onHold: (isHeld: boolean) => void;
+  onDone: () => void;
+}) {
+  const hold = useRef(onHold);
+  hold.current = onHold;
+  // A card that goes from under the pointer never hears that the pointer left.
+  useEffect(() => () => hold.current(false), []);
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls
     <div
       role="group"
       aria-label={toast.text}
-      onPointerEnter={() => setHeld(true)}
-      onPointerLeave={() => setHeld(false)}
-      onFocus={() => setHeld(true)}
-      onBlur={() => setHeld(false)}
+      onPointerEnter={() => onHold(true)}
+      onPointerLeave={() => onHold(false)}
+      onFocus={() => onHold(true)}
+      onBlur={() => onHold(false)}
       className={`pointer-events-auto flex w-full max-w-md items-center gap-2 rounded-card border bg-card py-1.5 pr-1.5 pl-4 text-sm shadow-lg shadow-black/30 ${toast.tone === "bad" ? "border-bad/60" : "border-control/60"}`}
     >
       {toast.tone === "bad" && <Icon name="warning" className="size-4 text-bad" />}
@@ -104,10 +156,12 @@ function ToastCard({ toast, onDone }: { toast: Toast; onDone: () => void }) {
           size="small"
           look="quiet"
           className="text-accent!"
-          onClick={() => {
-            toast.action?.run();
-            onDone();
-          }}
+          onClick={() =>
+            runPastForms(() => {
+              toast.action?.run();
+              onDone();
+            })
+          }
         >
           {toast.action.label}
         </Button>

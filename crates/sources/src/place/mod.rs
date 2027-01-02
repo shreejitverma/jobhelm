@@ -14,8 +14,8 @@ use std::fmt;
 
 use serde::{Serialize, Serializer};
 
-pub use parse::place_of;
 pub(crate) use parse::says_remote;
+pub use parse::{place_of, wanted_of};
 
 /// A country's two-letter code (ISO 3166-1), such as `GB`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -119,6 +119,8 @@ pub struct Place {
     /// The places named, each with everything that its name can mean. An area such
     /// as "EMEA" is one place for each of its countries.
     named: Vec<Vec<Spot>>,
+    /// Some of its words are not understood, and could name one more place.
+    unclear: bool,
     /// The work can be done from anywhere in the places named, or from
     /// anywhere at all when none is.
     pub remote: bool,
@@ -130,20 +132,22 @@ impl Place {
     pub fn is_known(&self) -> bool {
         self.remote || !self.named.is_empty()
     }
+}
 
-    /// The countries of the places whose names leave no doubt about it, each once.
+/// Where someone wants to work: any of several places.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Wanted {
+    any: Vec<Place>,
+    /// The same, when a "remote" at the end is one more choice: "London, remote"
+    /// can be remote work in London, or work in London and remote work.
+    or_remote: Vec<Place>,
+}
+
+impl Wanted {
+    /// False when the text names no place and does not ask for remote work.
     #[must_use]
-    pub fn countries(&self) -> Vec<CountryCode> {
-        let mut found: Vec<CountryCode> = Vec::new();
-        for spots in &self.named {
-            if let [first, others @ ..] = spots.as_slice()
-                && others.iter().all(|spot| spot.country == first.country)
-                && !found.contains(&first.country)
-            {
-                found.push(first.country);
-            }
-        }
-        found
+    pub fn is_known(&self) -> bool {
+        !self.any.is_empty()
     }
 }
 
@@ -158,20 +162,34 @@ pub enum Match {
     Yes,
 }
 
-/// Compares a job's place with the place someone asks for. Both come from
-/// [`place_of`], so "India", "Ontario", "Cambridge, UK", and "remote" all work.
+/// Compares a job's place, from [`place_of`], with the places someone asks for,
+/// from [`wanted_of`]: "India", "Cambridge, UK", and "Leeds or remote" all work.
 ///
 /// Keep the jobs that answer [`Match::Maybe`] too, and say so, rather than hide
 /// work that could fit: "London" wanted and "United Kingdom" given is a maybe.
 /// Remote work in a country is a yes for every city in it.
 ///
 /// A name that several places share, such as "Dublin", is a maybe for each of
-/// them, unless someone asks for it by the same name.
+/// them, unless someone asks for it by the same name. A job whose location has
+/// words that are not understood is never a no for where it is.
 ///
 /// A wanted place that names nothing matches everything. When someone typed a
-/// name and `wanted` is not [`Place::is_known`], say so instead of filtering.
+/// name and `wanted` is not [`Wanted::is_known`], say so instead of filtering.
 #[must_use]
-pub fn matches(place: &Place, wanted: &Place) -> Match {
+pub fn matches(place: &Place, wanted: &Wanted) -> Match {
+    let best = |choices: &[Place]| {
+        choices
+            .iter()
+            .map(|wanted| matches_one(place, wanted))
+            .max()
+    };
+    match (best(&wanted.any), best(&wanted.or_remote)) {
+        (one, other) if one == other => one.unwrap_or(Match::Yes),
+        _ => Match::Maybe,
+    }
+}
+
+fn matches_one(place: &Place, wanted: &Place) -> Match {
     if wanted.remote && !place.remote {
         return Match::No;
     }
@@ -185,10 +203,15 @@ pub fn matches(place: &Place, wanted: &Place) -> Match {
         .named
         .iter()
         .flat_map(|wanted| place.named.iter().map(move |given| (given, wanted)));
-    pairs
+    let fit = pairs
         .map(|(given, wanted)| compare(given, wanted, place.remote))
         .max()
-        .unwrap_or(Match::No)
+        .unwrap_or(Match::No);
+    match fit {
+        Match::No if place.unclear => Match::Maybe,
+        Match::Yes if wanted.unclear => Match::Maybe,
+        fit => fit,
+    }
 }
 
 /// Compares two names by everything that they can mean.

@@ -3,10 +3,10 @@ import type { LookingFor } from "../lib/preferences.ts";
 import { m } from "../messages.ts";
 import { ChipGroup, TextField } from "../ui/form.tsx";
 
-const LEVELS = (Object.keys(m.levels) as Level[]).map((value) => ({
-  value,
-  label: m.levels[value],
-}));
+/** The levels that a title can state. */
+export const LEVELS = (Object.keys(m.levels) as Level[])
+  .filter((value) => value !== "mid")
+  .map((value) => ({ value, label: m.levels[value] }));
 const WORKPLACES = (Object.keys(m.workplaces) as Workplace[]).map((value) => ({
   value,
   label: m.workplaces[value],

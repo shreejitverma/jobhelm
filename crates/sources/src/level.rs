@@ -1,522 +1,189 @@
-//! How senior a role is, judged from its title alone.
+//! How senior a role is, when its title alone leaves no doubt.
+//!
+//! A wrong level hides a job from everyone who asks for the right one, while a job
+//! without a level is offered to all. So only a few plain forms count, and every
+//! other title says nothing: a "Manager" can lead fifty people or none.
 
 use jobhelm_core::Level;
 
 use crate::fold::fold;
 
-/// Words that make a programme for learners the subject of a job, not its
-/// level: an "Internship Coordinator" is not an intern.
+/// Words for people who look after learners. With one of them, "internship" is what
+/// the job is about.
 const RUNS_PROGRAMMES: &[&str] = &[
     "administrator",
     "adviser",
     "advisor",
     "assessor",
-    "consultant",
+    "assistant",
     "coordinator",
     "counselor",
     "counsellor",
     "director",
     "head",
-    "hiring",
     "instructor",
     "lead",
+    "leader",
     "manager",
     "mentor",
     "officer",
-    "outreach",
-    "partnerships",
     "recruiter",
-    "recruiting",
-    "recruitment",
-    "relations",
     "specialist",
     "supervisor",
-    "talent",
+    "teacher",
     "trainer",
     "tutor",
 ];
 
-/// The same after a word for the learners themselves. A "Graduate Consultant"
-/// is a graduate, unlike a "Graduate Recruiter".
-const LOOKS_AFTER_LEARNERS: &[&str] = &[
-    "adviser",
-    "advisor",
-    "coordinator",
-    "counselor",
-    "counsellor",
-    "director",
-    "head",
-    "hiring",
-    "instructor",
-    "lead",
-    "manager",
-    "mentor",
-    "outreach",
-    "partnerships",
-    "recruiter",
-    "recruiting",
-    "recruitment",
-    "relations",
-    "supervisor",
-    "talent",
-    "trainer",
-];
+/// Words of someone who helps a person with a high title.
+const HELPERS: &[&str] = &["aide", "assistant", "ea", "pa", "secretary"];
 
-/// More words that, after "program", name the person who runs it.
-const AFTER_PROGRAMME: &[&str] = &[
-    "analyst",
-    "assistant",
-    "associate",
-    "chair",
-    "executive",
-    "liaison",
-    "operations",
-    "owner",
-    "planner",
-    "representative",
-    "support",
-];
-
-/// Words for interns that are never about someone else, folded. German and
-/// Dutch compounds are found by their ending.
-const INTERNS: &[&str] = &[
-    "becaria",
-    "becarias",
-    "becario",
-    "becarios",
-    "estagiaria",
-    "estagiario",
-    "estagio",
-    "estagios",
-    "stagiair",
-    "stagiaire",
-    "stagiaires",
-    "stagiairs",
-    "tirocinante",
-    "tirocinio",
-    "praktyki",
-    "praktykant",
-    "stazysta",
-    "stazystka",
-];
-
-/// The same for apprentices and trainees.
-const APPRENTICES: &[&str] = &[
-    "alternance",
-    "alternant",
-    "alternante",
-    "aprendiz",
-    "apprenti",
-    "apprentie",
-    "apprenties",
-    "apprentis",
-    "apprentissage",
-    "ausbildung",
-    "ausbildungsberuf",
-    "ausbildungsplatz",
-    "ausbildungsprogramm",
-    "auszubildende",
-    "auszubildenden",
-    "auszubildender",
-    "azubi",
-    "azubis",
-    "berufsausbildung",
-    "lehrausbildung",
-    "traineeprogramm",
-    "traineeprogramma",
-];
-
-/// Words that make "placement" a time at work for a student.
-const STUDENT_PLACEMENTS: &[&str] = &[
-    "industrial",
-    "month",
-    "sandwich",
-    "student",
-    "summer",
-    "undergraduate",
+/// What follows "junior" or "senior" when it is about a school or about age.
+const NOT_RANKS: &[&str] = &[
+    "achievement",
+    "care",
+    "center",
+    "centre",
+    "citizen",
+    "citizens",
+    "college",
+    "community",
+    "companion",
+    "high",
+    "home",
+    "homes",
+    "housing",
+    "league",
+    "living",
+    "school",
+    "schools",
+    "services",
+    "varsity",
     "year",
 ];
 
-/// Words next to "co-op" that make it a term at work for a student, and not a shop
-/// or a company that belongs to its members.
-const TERMS: &[&str] = &[
-    "autumn", "fall", "semester", "spring", "student", "students", "summer", "term", "winter",
+/// Names of jobs without one of the endings in [`is_job`].
+const JOBS: &[&str] = &[
+    "agent",
+    "associate",
+    "attorney",
+    "chef",
+    "clerk",
+    "cook",
+    "counsel",
+    "executive",
+    "nurse",
+    "paralegal",
+    "representative",
 ];
-
-/// What follows "graduate" when it names a part of a university.
-const GRADUATE_SUBJECTS: &[&str] = &[
-    "admissions",
-    "affairs",
-    "education",
-    "housing",
-    "life",
-    "medical",
-    "school",
-    "schools",
-    "studies",
-    "student",
-    "students",
-];
-
-/// Stands for a comma, bracket, dash, or slash between two parts of a title.
-const BREAK: &str = "|";
 
 /// The version of [`level_of`]. Raise it with every change to what it answers,
 /// so that stored jobs are looked at again.
-pub const LEVEL_RULE: u32 = 4;
+pub const LEVEL_RULE: u32 = 5;
 
-/// Judges a role's level from its title, or `None` when the title does not say.
+/// Judges a role's level from its title, or `None` when the title does not say so
+/// in one of these forms:
 ///
-/// - A person who is an intern, trainee, apprentice, or junior is one whatever
-///   else the title holds: "Product Manager Intern" is [`Level::Intern`].
-/// - Otherwise a manager or senior word wins over campus wording: "University
-///   Programs Manager" and "Internship Program Manager" are [`Level::Lead`].
-/// - "Staff" means senior only in technical roles, never in "Staff Nurse".
+/// - an intern or internship, an apprentice or apprenticeship, a trainee, or a
+///   graduate programme, unless the job is to run one;
+/// - "junior" at the start, and "senior" at the start before a job;
+/// - "head of", "director of", "vice president", and "chief ... officer" at the start.
 ///
-/// - An internship, apprenticeship, or trainee programme is something one joins,
-///   unless the title is about running it.
-///
-/// Titles in English are covered, with the most common words for internships
-/// and apprenticeships in German, French, Dutch, Spanish, Portuguese, Italian,
-/// and Polish.
+/// A title that names two levels, such as "Junior/Senior Accountant", says neither.
 #[must_use]
 pub fn level_of(title: &str) -> Option<Level> {
-    let title = Title::new(title);
-    if title.any(Title::is_intern) {
-        Some(Level::Intern)
-    } else if title.any(Title::is_beginner) {
-        Some(Level::Entry)
-    } else if title.any(Title::is_lead) {
-        Some(Level::Lead)
-    } else if title.any(Title::is_senior) {
-        Some(Level::Senior)
-    } else if title.any(Title::is_graduate) {
-        Some(Level::Entry)
-    } else if title.any(Title::is_mid) {
-        Some(Level::Mid)
-    } else {
-        None
+    let parts = parts(title);
+    let has = |words: &[&str]| {
+        let mut all = parts.iter().flatten();
+        all.any(|word| words.contains(&word.as_str()))
+    };
+    let runs_programmes = has(RUNS_PROGRAMMES);
+    let helps = has(HELPERS);
+    let mut found: Option<Level> = None;
+    for part in &parts {
+        let words: Vec<&str> = part.iter().map(String::as_str).collect();
+        let Some(level) = learner(&words, runs_programmes).or_else(|| rank(&words, helps)) else {
+            continue;
+        };
+        if found.is_some_and(|other| other != level) {
+            return None;
+        }
+        found = Some(level);
     }
+    let has_two = has(&["junior", "jr", "mid", "entry"]) && has(&["senior", "sr"]);
+    found.filter(|_| !has_two)
 }
 
-/// A title as lower-case words, with [`BREAK`] between its parts.
-struct Title {
-    words: Vec<String>,
-}
-
-impl Title {
-    fn new(title: &str) -> Self {
-        let title = title
-            .to_lowercase()
-            .replace(['\'', '\u{2019}', '.'], "")
-            .replace(" - ", BREAK);
-        let mut words: Vec<String> = Vec::new();
-        for part in title.split([
+/// The words of each part of a title, folded. A comma, bracket, dash, or slash ends a part.
+fn parts(title: &str) -> Vec<Vec<String>> {
+    title
+        .replace(['\'', '\u{2019}', '.'], "")
+        .replace(" - ", "|")
+        .split([
             ',', ';', ':', '(', ')', '[', ']', '/', '|', '\u{2013}', '\u{2014}',
-        ]) {
-            let before = words.len();
-            if before > 0 {
-                words.push(BREAK.to_owned());
-            }
-            words.extend(
-                part.split(|c: char| !c.is_alphanumeric())
-                    .filter(|word| !word.is_empty())
-                    .map(fold),
-            );
-            if words.last().is_some_and(|last| last == BREAK) {
-                words.pop();
-            }
-        }
-        // "Assistant to the Director" and "Assistant, Office of the CEO" say whom they
-        // help, not who they are.
-        let helps = ["assistant", "aide", "secretary", "pa", "ea"];
-        let whom = (0..words.len()).find(|&i| {
-            let next = words.get(i + 1).map(String::as_str);
-            words[i] == "to" || (words[i] == "office" && next == Some("of"))
-        });
-        if let Some(whom) = whom
-            && words[..whom]
-                .iter()
-                .any(|word| helps.contains(&word.as_str()))
-        {
-            words.truncate(whom);
-        }
-        Self { words }
-    }
-
-    fn any(&self, test: impl Fn(&Self, usize) -> bool) -> bool {
-        (0..self.words.len()).any(|i| test(self, i))
-    }
-
-    /// The word at `i`, or an empty one past either end.
-    fn at(&self, i: usize) -> &str {
-        self.words.get(i).map_or("", String::as_str)
-    }
-
-    fn before(&self, i: usize) -> &str {
-        i.checked_sub(1).map_or("", |i| self.at(i))
-    }
-
-    /// Nothing follows in this part of the title.
-    fn ends_at(&self, i: usize) -> bool {
-        matches!(self.at(i), "" | BREAK)
-    }
-
-    fn has(&self, words: &[&str]) -> bool {
-        self.words.iter().any(|word| words.contains(&word.as_str()))
-    }
-
-    /// The phrase from `i` to before `end`, such as "internship", is what the
-    /// job is about rather than the job. `runs` are the words that say so.
-    fn is_topic(&self, i: usize, end: usize, runs: &[&str]) -> bool {
-        match self.at(end) {
-            // Several programmes are what someone looks after.
-            "programs" | "programmes" => true,
-            // One programme is something to join, unless someone runs it.
-            "program" | "programme" | "programm" | "programma" | "scheme" => {
-                let next = self.at(end + 1);
-                self.is_led_before(i)
-                    || RUNS_PROGRAMMES.contains(&next)
-                    || AFTER_PROGRAMME.contains(&next)
-            }
-            "and" => runs.contains(&self.at(end + 2)),
-            next => runs.contains(&next),
-        }
-    }
-
-    /// An earlier part names who is in charge: "Manager, Internship Program",
-    /// "Director of Internships". In "Store Manager Trainee" they are one phrase.
-    fn is_led_before(&self, i: usize) -> bool {
-        let words = &self.words[..i.min(self.words.len())];
-        let apart = words
-            .iter()
-            .rposition(|word| matches!(word.as_str(), BREAK | "of" | "for"));
-        apart.is_some_and(|apart| {
-            words[..apart]
-                .iter()
-                .any(|word| RUNS_PROGRAMMES.contains(&word.as_str()))
-        })
-    }
-
-    /// "Co-op", from `i` to before `end`, is a term at work for a student.
-    fn is_student_term(&self, i: usize, end: usize) -> bool {
-        let apart = |word: &str| word == BREAK;
-        let before = self.words[..i].iter().rev().find(|word| !apart(word));
-        let after = self.words.iter().skip(end).find(|word| !apart(word));
-        before.into_iter().chain(after).any(|word| {
-            TERMS.contains(&word.as_str()) || (word.len() == 4 && word.starts_with("20"))
-        })
-    }
-
-    /// The word starts its part of the title.
-    fn starts_at(&self, i: usize) -> bool {
-        matches!(self.before(i), "" | BREAK)
-    }
-
-    fn is_intern(&self, i: usize) -> bool {
-        let (word, next, before) = (self.at(i), self.at(i + 1), self.before(i));
-        if INTERNS.contains(&word)
-            || word.starts_with("werkstud")
-            || word.contains("praktikum")
-            || word.contains("praktikant")
-        {
-            return true;
-        }
-        match word {
-            "intern" => !self.is_topic(i, i + 1, LOOKS_AFTER_LEARNERS),
-            "interns" | "internships" | "externships" => {
-                !self.is_led_before(i) && !self.is_topic(i, i + 1, RUNS_PROGRAMMES)
-            }
-            "internship" | "externship" => !self.is_topic(i, i + 1, RUNS_PROGRAMMES),
-            "coop" => !self.is_topic(i, i + 1, RUNS_PROGRAMMES) && self.is_student_term(i, i + 1),
-            "co" if next == "op" || next == "ops" => {
-                !self.is_topic(i, i + 2, RUNS_PROGRAMMES) && self.is_student_term(i, i + 2)
-            }
-            "working" => matches!(next, "student" | "students"),
-            // Banks call their internships this.
-            "summer" if matches!(next, "analyst" | "associate" | "student") => {
-                !self.is_topic(i, i + 2, LOOKS_AFTER_LEARNERS)
-            }
-            "placement" if matches!(next, "student" | "year") => true,
-            "placement" | "placements" => {
-                (STUDENT_PLACEMENTS.contains(&before) || next.starts_with("20"))
-                    && !self.is_topic(i, i + 1, RUNS_PROGRAMMES)
-                    && !self.is_led_before(i)
-            }
-            // French and Dutch for internship, and English for a part of a theatre, so only
-            // when it stands alone or says how long it lasts.
-            "stage" if self.starts_at(i) => {
-                let lasts = matches!(self.at(i + 2), "mois" | "mesi" | "months" | "maanden");
-                self.ends_at(i + 1) || (next.starts_with(|c: char| c.is_ascii_digit()) && lasts)
-            }
-            // Also at the end of a French "(H/F) STAGE".
-            "stage" => matches!(
-                before,
-                "de" | "di"
-                    | "en"
-                    | "f"
-                    | "h"
-                    | "hbo"
-                    | "jaars"
-                    | "mbo"
-                    | "meewerk"
-                    | "mlo"
-                    | "wo"
-                    | "x"
-            ),
-            "meewerkstage" | "afstudeerstage" => true,
-            // Spanish: "Estudiante en prácticas", but not "buenas prácticas".
-            "practicas" => self.starts_at(i) || before == "en",
-            _ => false,
-        }
-    }
-
-    /// Beginners by role, whatever the role is called.
-    fn is_beginner(&self, i: usize) -> bool {
-        let next = self.at(i + 1);
-        let word = self.at(i);
-        // "Par apprentissage" is machine learning, among others.
-        if APPRENTICES.contains(&word) && self.before(i) != "par" {
-            return true;
-        }
-        match word {
-            "apprentice" => !self.is_topic(i, i + 1, LOOKS_AFTER_LEARNERS),
-            // A "Trainee Manager" is learning to manage.
-            "trainee" => !self.is_topic(i, i + 1, &["coordinator"]),
-            "apprentices" | "trainees" | "apprenticeships" | "traineeships" => {
-                !self.is_led_before(i) && !self.is_topic(i, i + 1, RUNS_PROGRAMMES)
-            }
-            "apprenticeship" | "traineeship" => !self.is_topic(i, i + 1, RUNS_PROGRAMMES),
-            // Anywhere else it is a part of a name, as in "Martin Luther King Jr. Hospital".
-            "junior" | "jr" => {
-                self.starts_at(i)
-                    && !matches!(
-                        next,
-                        "high" | "school" | "college" | "varsity" | "achievement" | "league"
-                    )
-            }
-            "entry" => next == "level",
-            _ => false,
-        }
-    }
-
-    /// Beginners by where they come from. Senior and manager words win over these.
-    fn is_graduate(&self, i: usize) -> bool {
-        let next = self.at(i + 1);
-        match self.at(i) {
-            "grad" | "grads" | "graduate" | "graduates" => {
-                !self.is_topic(i, i + 1, LOOKS_AFTER_LEARNERS) && !GRADUATE_SUBJECTS.contains(&next)
-            }
-            "ncg" | "nqt" | "ect" => true,
-            "newly" => next == "qualified" || next == "licensed",
-            "early" if next == "career" => !self.is_topic(i, i + 2, RUNS_PROGRAMMES),
-            "campus" if matches!(next, "hire" | "hires") => {
-                !self.is_topic(i, i + 2, RUNS_PROGRAMMES)
-            }
-            _ => false,
-        }
-    }
-
-    fn is_lead(&self, i: usize) -> bool {
-        let next = self.at(i + 1);
-        match self.at(i) {
-            "manager" | "managers" | "mgr" | "director" | "directors" | "vp" | "svp" | "evp"
-            | "avp" | "president" | "chief" | "ceo" | "cfo" | "coo" | "cto" | "cio" | "ciso"
-            | "cmo" | "cpo" | "chro" | "supervisor" | "superintendent" | "foreman"
-            | "forewoman" | "foreperson" | "dean" | "leader" | "headteacher" | "headmaster"
-            | "headmistress" => true,
-            "lead" => !matches!(
-                next,
-                "generation" | "gen" | "qualification" | "abatement" | "paint" | "time" | "hazard"
-            ),
-            "head" => matches!(
-                next,
-                "of" | "chef"
-                    | "coach"
-                    | "teacher"
-                    | "nurse"
-                    | "librarian"
-                    | "cashier"
-                    | "gardener"
-            ),
-            "managing" => matches!(next, "partner" | "editor" | "attorney" | "principal"),
-            // A school's principal leads it; a principal engineer is senior.
-            "principal" => self.words.len() == 1 || self.is_school_principal(i),
-            _ => false,
-        }
-    }
-
-    fn is_school_principal(&self, i: usize) -> bool {
-        matches!(
-            self.before(i),
-            "vice" | "assistant" | "deputy" | "school" | "academy" | "resident" | "founding"
-        ) && !self.is_technical()
-    }
-
-    fn is_senior(&self, i: usize) -> bool {
-        let next = self.at(i + 1);
-        match self.at(i) {
-            "senior" => {
-                let about_age = matches!(
-                    next,
-                    "living"
-                        | "center"
-                        | "centre"
-                        | "citizen"
-                        | "citizens"
-                        | "services"
-                        | "housing"
-                        | "community"
-                        | "home"
-                        | "homes"
-                        | "companion"
-                        | "high"
-                        | "helpers"
-                );
-                // "Senior Care" looks after older people; a "Senior Care Assistant" is senior.
-                let care = next == "care" && !matches!(self.at(i + 2), "assistant" | "worker");
-                !about_age && !care
-            }
-            "sr" | "distinguished" => true,
-            "principal" => !self.is_lead(i),
-            "staff" => self.at(0) != "member" && next != "augmentation" && self.is_technical(),
-            _ => false,
-        }
-    }
-
-    fn is_technical(&self) -> bool {
-        self.has(&[
-            "engineer",
-            "engineering",
-            "scientist",
-            "developer",
-            "designer",
-            "architect",
-            "programmer",
-            "researcher",
-            "technologist",
-            "sre",
-            "software",
-            "data",
-            "product",
         ])
-    }
+        .map(|part| {
+            let words = part.split(|c: char| !c.is_alphanumeric());
+            words.filter(|word| !word.is_empty()).map(fold).collect()
+        })
+        .collect()
+}
 
-    fn is_mid(&self, i: usize) -> bool {
-        match self.at(i) {
-            "mid" => {
-                self.ends_at(i + 1)
-                    || matches!(self.at(i + 1), "level" | "weight" | "career" | "senior")
-            }
-            "midlevel" | "midweight" => true,
-            // "Intermediate Care" and "Phase II" are no levels of a person.
-            "intermediate" => {
-                self.starts_at(i) && (self.ends_at(i + 1) || self.at(i + 1) == "level")
-            }
-            "ii" | "iii" => self.ends_at(i + 1) && !matches!(self.before(i), "phase" | "type"),
-            _ => false,
-        }
+/// The level of someone who learns the job.
+fn learner(words: &[&str], runs_programmes: bool) -> Option<Level> {
+    let is_year = |word: &&str| word.bytes().all(|byte| byte.is_ascii_digit());
+    let end = words.iter().rposition(|word| !is_year(word))? + 1;
+    let (words, is_programme) = match &words[..end] {
+        [words @ .., "program" | "programme" | "scheme"] => (words, true),
+        words => (words, false),
+    };
+    let last = *words.last()?;
+    let of_a_person = |word: &str| match word {
+        "intern" => Some(Level::Intern),
+        "apprentice" | "trainee" => Some(Level::Entry),
+        _ => None,
+    };
+    if !is_programme && let Some(level) = of_a_person(last) {
+        return Some(level);
     }
+    if runs_programmes {
+        return None;
+    }
+    match last {
+        "internship" => Some(Level::Intern),
+        "apprenticeship" => Some(Level::Entry),
+        "graduate" if is_programme => Some(Level::Entry),
+        // "Apprentice Plumber"
+        _ => of_a_person(last).or_else(|| of_a_person(words[0])),
+    }
+}
+
+/// The level of someone who has the job, by the words that open a part of the title.
+fn rank(words: &[&str], helps: bool) -> Option<Level> {
+    match words {
+        ["junior" | "jr", rest @ ..] => {
+            let is_rank = rest.first().is_none_or(|next| !NOT_RANKS.contains(next));
+            is_rank.then_some(Level::Entry)
+        }
+        ["senior" | "sr", next, ..] => {
+            let is_rank =
+                !NOT_RANKS.contains(next) && words.last().is_some_and(|last| is_job(last));
+            is_rank.then_some(Level::Senior)
+        }
+        _ if helps => None,
+        ["head" | "director", "of", _, ..]
+        | ["vice", "president", ..]
+        | ["chief", _, .., "officer"] => Some(Level::Lead),
+        _ => None,
+    }
+}
+
+/// True for a word that names a job, by how such words end.
+fn is_job(word: &str) -> bool {
+    const ENDINGS: &[&str] = &[
+        "er", "or", "ist", "ian", "ant", "yst", "ect", "man", "woman",
+    ];
+    JOBS.contains(&word) || ENDINGS.iter().any(|ending| word.ends_with(ending))
 }
 
 #[cfg(test)]
@@ -526,25 +193,24 @@ mod tests {
     #[test]
     #[expect(clippy::too_many_lines, reason = "one table")]
     fn levels_from_titles() {
-        use Level::{Entry, Intern, Lead, Mid, Senior};
+        use Level::{Entry, Intern, Lead, Senior};
         let table: &[(&str, Option<Level>)] = &[
-            // Internships and placements.
             ("Software Engineer Intern", Some(Intern)),
             ("2027 Summer Internship - Finance", Some(Intern)),
             ("Product Manager Intern", Some(Intern)),
-            ("Product Manager Internship (Summer 2027)", Some(Intern)),
+            ("Product Manager Internship (Summer 2027)", None),
             ("Nursing Internship", Some(Intern)),
-            ("Working Student - Marketing", Some(Intern)),
-            ("Working Student Marketing", Some(Intern)),
+            ("Working Student - Marketing", None),
+            ("Working Student Marketing", None),
             ("Intern, Program Management", Some(Intern)),
-            ("Werkstudent (m/w/d) Buchhaltung", Some(Intern)),
-            ("Praktikum Personalwesen", Some(Intern)),
-            ("Industrial Placement - Chemistry", Some(Intern)),
-            ("12-Month Placement, Supply Chain", Some(Intern)),
-            ("Summer 2027 Co-op - Finance", Some(Intern)),
-            ("Software Co-op (Fall 2027)", Some(Intern)),
-            ("Marketing Placement 2027", Some(Intern)),
-            ("Investment Banking Summer Analyst", Some(Intern)),
+            ("Werkstudent (m/w/d) Buchhaltung", None),
+            ("Praktikum Personalwesen", None),
+            ("Industrial Placement - Chemistry", None),
+            ("12-Month Placement, Supply Chain", None),
+            ("Summer 2027 Co-op - Finance", None),
+            ("Software Co-op (Fall 2027)", None),
+            ("Marketing Placement 2027", None),
+            ("Investment Banking Summer Analyst", None),
             ("Graduate Intern, Automation", Some(Intern)),
             ("Summer Internship Program", Some(Intern)),
             ("Internship Programme", Some(Intern)),
@@ -552,122 +218,110 @@ mod tests {
                 "Student Intern Program, Summer 2027 - Engineering",
                 Some(Intern),
             ),
-            ("Digital Producer Internships - Summer 2027", Some(Intern)),
-            ("Finance Interns 2027", Some(Intern)),
-            (
-                "Industrial & Summer Placements, Civil Engineering",
-                Some(Intern),
-            ),
-            ("Veterinary Student Externship - Ohio", Some(Intern)),
-            ("Summer Student Programme 2027", Some(Intern)),
-            ("Working Students, Logistics", Some(Intern)),
-            ("Werkstudent Recruiting (w/m/d)", Some(Intern)),
-            ("Werkstudententätigkeit im Vertrieb", Some(Intern)),
-            ("Pflichtpraktikum im Einkauf", Some(Intern)),
-            ("Schülerpraktikant (m/w/d)", Some(Intern)),
-            ("Stage - Chargé de communication (F/H)", Some(Intern)),
-            ("STAGE - Assistant(e) Project Manager", Some(Intern)),
-            ("Assistant Ingénieur Environnement en stage", Some(Intern)),
-            ("MBO Stage Mechatronica", Some(Intern)),
-            ("Chargé de recrutement F/H - Stage 6 mois", Some(Intern)),
-            ("Receptionist turnante M/F STAGE", Some(Intern)),
-            ("Opportunità di Stage", Some(Intern)),
-            ("Stagiair Online Marketing", Some(Intern)),
-            ("HR stagiair(e)", Some(Intern)),
-            ("Estudiante en prácticas - Logística", Some(Intern)),
-            ("Prácticas F&B Kitchen", Some(Intern)),
-            ("Programa de Estágio 2027 - Engenharia", Some(Intern)),
-            // First jobs.
-            ("New Grad Software Engineer", Some(Entry)),
-            ("New College Grad - Hardware Engineer", Some(Entry)),
-            ("Recent Graduate, Policy Analyst", Some(Entry)),
-            ("AI Research Engineer, New PhD Graduate", Some(Entry)),
-            ("New Graduate Registered Nurse", Some(Entry)),
-            ("Graduate Teacher of Mathematics", Some(Entry)),
+            ("Digital Producer Internships - Summer 2027", None),
+            ("Finance Interns 2027", None),
+            ("Industrial & Summer Placements, Civil Engineering", None),
+            ("Veterinary Student Externship - Ohio", None),
+            ("Summer Student Programme 2027", None),
+            ("Working Students, Logistics", None),
+            ("Werkstudent Recruiting (w/m/d)", None),
+            ("Werkstudententätigkeit im Vertrieb", None),
+            ("Pflichtpraktikum im Einkauf", None),
+            ("Schülerpraktikant (m/w/d)", None),
+            ("Stage - Chargé de communication (F/H)", None),
+            ("STAGE - Assistant(e) Project Manager", None),
+            ("Assistant Ingénieur Environnement en stage", None),
+            ("MBO Stage Mechatronica", None),
+            ("Chargé de recrutement F/H - Stage 6 mois", None),
+            ("Receptionist turnante M/F STAGE", None),
+            ("Opportunità di Stage", None),
+            ("Stagiair Online Marketing", None),
+            ("HR stagiair(e)", None),
+            ("Estudiante en prácticas - Logística", None),
+            ("Prácticas F&B Kitchen", None),
+            ("Programa de Estágio 2027 - Engenharia", None),
+            ("New Grad Software Engineer", None),
+            ("New College Grad - Hardware Engineer", None),
+            ("Recent Graduate, Policy Analyst", None),
+            ("AI Research Engineer, New PhD Graduate", None),
+            ("New Graduate Registered Nurse", None),
+            ("Graduate Teacher of Mathematics", None),
             ("Graduate Programme 2027", Some(Entry)),
             ("Insurance Graduate Program", Some(Entry)),
-            ("Data Analyst, Early Career", Some(Entry)),
-            ("Early-Career Civil Engineer", Some(Entry)),
+            ("Data Analyst, Early Career", None),
+            ("Early-Career Civil Engineer", None),
             ("Electrician Apprentice", Some(Entry)),
             ("Apprentice Plumber", Some(Entry)),
             ("Plumbing Apprenticeship", Some(Entry)),
             ("Management Trainee", Some(Entry)),
-            ("Trainee Manager", Some(Entry)),
+            ("Trainee Manager", None),
             ("Trainee Accountant", Some(Entry)),
             ("Junior Accountant", Some(Entry)),
             ("Jr. Graphic Designer", Some(Entry)),
             ("Junior Project Manager", Some(Entry)),
-            ("Entry-Level Carpenter", Some(Entry)),
-            ("Newly Qualified Teacher", Some(Entry)),
+            ("Entry-Level Carpenter", None),
+            ("Newly Qualified Teacher", None),
             ("Electrician Apprenticeship Program", Some(Entry)),
             ("Management Trainee Programme", Some(Entry)),
-            ("Store Manager Trainee Program", Some(Entry)),
+            ("Store Manager Trainee Program", None),
             ("Development Trainee Program - Finance", Some(Entry)),
-            ("Industrial Trainees for Lean Manufacturing", Some(Entry)),
-            ("Electrical Apprentices 2027", Some(Entry)),
-            ("Plumbing Apprenticeships", Some(Entry)),
+            ("Industrial Trainees for Lean Manufacturing", None),
+            ("Electrical Apprentices 2027", None),
+            ("Plumbing Apprenticeships", None),
             ("Trainee Recruitment Consultant", Some(Entry)),
-            ("Apprentice Administrator", Some(Entry)),
-            ("Acoustics Graduate Consultant - Summer 2027", Some(Entry)),
-            ("Graduate Specialist Program - Logistics", Some(Entry)),
-            ("Berufsausbildung Mechatroniker (m/w/d)", Some(Entry)),
-            ("Lehrausbildung Metalltechnik", Some(Entry)),
-            ("Traineeprogramm zum Betriebsleiter (m/w/d)", Some(Entry)),
-            ("Apprenti(e) Ingénieur Qualité F/H", Some(Entry)),
-            // Middle.
-            ("Mid-Level Accountant", Some(Mid)),
-            ("Software Engineer II", Some(Mid)),
-            ("Architect - Intermediate", Some(Mid)),
-            // Senior.
+            ("Apprentice Administrator", None),
+            ("Acoustics Graduate Consultant - Summer 2027", None),
+            ("Graduate Specialist Program - Logistics", None),
+            ("Berufsausbildung Mechatroniker (m/w/d)", None),
+            ("Lehrausbildung Metalltechnik", None),
+            ("Traineeprogramm zum Betriebsleiter (m/w/d)", None),
+            ("Apprenti(e) Ingénieur Qualité F/H", None),
+            ("Mid-Level Accountant", None),
+            ("Software Engineer II", None),
+            ("Architect - Intermediate", None),
             ("Senior Nurse", Some(Senior)),
             ("Sr. Accountant", Some(Senior)),
             ("Senior Electrician", Some(Senior)),
-            ("Analista de Laboratório Sênior", Some(Senior)),
-            ("Mid/Senior Backend Developer", Some(Senior)),
-            ("Staff Software Engineer", Some(Senior)),
-            ("Software Engineer, Staff", Some(Senior)),
-            ("Principal Engineer", Some(Senior)),
-            ("Principal Policy Adviser", Some(Senior)),
+            ("Analista de Laboratório Sênior", None),
+            ("Mid/Senior Backend Developer", None),
+            ("Staff Software Engineer", None),
+            ("Software Engineer, Staff", None),
+            ("Principal Engineer", None),
+            ("Principal Policy Adviser", None),
             ("Senior Recruiter, Early Career", Some(Senior)),
             ("Senior Campus Recruiter", Some(Senior)),
-            ("Senior Care Assistant", Some(Senior)),
-            // Leaders.
-            ("Engineering Manager", Some(Lead)),
-            ("Senior Product Manager", Some(Lead)),
+            ("Senior Care Assistant", None),
+            ("Engineering Manager", None),
+            ("Senior Product Manager", Some(Senior)),
             ("Director of Nursing", Some(Lead)),
             ("Head of Year 7", Some(Lead)),
-            ("Head Teacher", Some(Lead)),
-            ("Head Chef", Some(Lead)),
-            ("VP, Finance", Some(Lead)),
+            ("Head Teacher", None),
+            ("Head Chef", None),
+            ("VP, Finance", None),
             ("Vice President of Sales", Some(Lead)),
-            ("Lead Electrician", Some(Lead)),
-            ("Tech Lead", Some(Lead)),
-            ("Shift Supervisor", Some(Lead)),
-            ("Assistant Principal", Some(Lead)),
-            ("Principal", Some(Lead)),
-            ("Chief of Staff", Some(Lead)),
-            // Senior and manager words win over campus and program wording.
-            ("University Programs Manager", Some(Lead)),
-            ("Internship Program Manager", Some(Lead)),
-            ("Intern Program Lead", Some(Lead)),
-            ("Manager, Early Careers", Some(Lead)),
-            ("Director, Graduate Admissions", Some(Lead)),
-            ("Graduate Program Director", Some(Lead)),
-            ("Apprenticeship Manager", Some(Lead)),
-            ("Intern Program Manager (12 month contract)", Some(Lead)),
-            ("Manager, Internship Program", Some(Lead)),
+            ("Lead Electrician", None),
+            ("Tech Lead", None),
+            ("Shift Supervisor", None),
+            ("Assistant Principal", None),
+            ("Principal", None),
+            ("Chief of Staff", None),
+            ("University Programs Manager", None),
+            ("Internship Program Manager", None),
+            ("Intern Program Lead", None),
+            ("Manager, Early Careers", None),
+            ("Director, Graduate Admissions", None),
+            ("Graduate Program Director", None),
+            ("Apprenticeship Manager", None),
+            ("Intern Program Manager (12 month contract)", None),
+            ("Manager, Internship Program", None),
             ("Director of Internships", Some(Lead)),
-            (
-                "Park Section Supervisor - Pre-Apprenticeship Program",
-                Some(Lead),
-            ),
-            ("Stage Manager", Some(Lead)),
-            ("Stage Operations Manager", Some(Lead)),
+            ("Park Section Supervisor - Pre-Apprenticeship Program", None),
+            ("Stage Manager", None),
+            ("Stage Operations Manager", None),
             ("Director of Job Placement", Some(Lead)),
             ("Director of Student Placement", Some(Lead)),
-            ("Talent Manager, Permanent Placement", Some(Lead)),
-            ("Assistant Manager - The Nags Head", Some(Lead)),
-            // The title does not say.
+            ("Talent Manager, Permanent Placement", None),
+            ("Assistant Manager - The Nags Head", None),
             ("Recruitment and Internship Coordinator", None),
             ("Coordinator, Internship Programs", None),
             ("Internship Program Assistant", None),
@@ -679,7 +333,6 @@ mod tests {
             ("Account Executive, Early Stage", None),
             ("Test Engineer - Stage Fluids", None),
             ("Stage Technician", None),
-            // Words that are also something else say nothing.
             ("Mechanical Engineering Co-op", None),
             ("Data Analyst - Co-op", None),
             ("Pharmacist - Co-op", None),
@@ -735,6 +388,32 @@ mod tests {
             ("Mid-Market Account Executive", None),
             ("International Tax Accountant", None),
             ("Internal Auditor", None),
+            ("Apprenticeship Delivery Manager", None),
+            ("Leitung Ausbildung (m/w/d)", None),
+            ("Internship Development Manager", None),
+            ("Junior/Senior Accountant", None),
+            ("Junior/Senior High School Math Teacher", None),
+            ("Senior School Teacher", None),
+            ("Teacher, Senior School", None),
+            ("Data Entry Staff", None),
+            ("Staff Nurse - Product Safety", None),
+            ("Principal, Lincoln High School", None),
+            ("Elementary Principal", None),
+            ("Registered Nurse, NICU Level III", None),
+            ("Director's Driver", None),
+            ("Director's Assistant", None),
+            ("PA - CEO Office", None),
+            ("Warehouse Operative (reports to Manager)", None),
+            ("Retail Store Manager in Training", None),
+            ("RN Case Manager", None),
+            ("Account Manager", None),
+            ("Relationship Manager", None),
+            ("Customer Success Manager", None),
+            ("Assistant to the Head of Sales", None),
+            ("Executive Assistant, Director of Nursing", None),
+            ("Chief Financial Officer", Some(Lead)),
+            ("Head of People - Senior Living", Some(Lead)),
+            ("Senior Software Engineer", Some(Senior)),
             ("", None),
         ];
         let wrong: Vec<_> = table

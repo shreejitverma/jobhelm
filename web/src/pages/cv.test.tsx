@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { invalidate } from "../api/store.ts";
 import { Advice } from "../app/ai-help.tsx";
+import { hasUnsaved } from "../lib/kept.ts";
 import { m } from "../messages.ts";
 import { changes, holdBack, open, useServer } from "../test/render.tsx";
 
@@ -390,6 +391,18 @@ describe("what was typed and not saved", () => {
     await user.click(screen.getByRole("radio", { name: m.cv.aiTabs.letter }));
     expect(screen.getByLabelText(new RegExp(m.cv.letterNotes))).toHaveValue("I live nearby");
     expect(screen.getByText(m.cv.draftHint)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: m.cv.aiDiscard }));
+    expect(screen.queryByText(m.cv.draftHint)).toBeNull();
+    expect(screen.getByLabelText(new RegExp(m.cv.letterNotes))).toHaveValue("I live nearby");
+  });
+
+  it("does not ask about what the AI wrote, which nobody typed", async () => {
+    const server = useServer();
+    connectAi(server);
+    const { user } = open("#/cv?job=2");
+    await user.click(await screen.findByRole("button", { name: m.cv.improveButton }));
+    await screen.findByText(m.cv.editTitle(1, 3));
+    expect(hasUnsaved()).toBe(false);
   });
 
   it("arrives even when the page was left while the AI was writing", async () => {

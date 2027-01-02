@@ -77,6 +77,96 @@ fn offers() {
     ]);
 }
 
+/// Good news with a limit to it once looked like a refusal.
+#[test]
+fn a_refusal_next_to_good_news_is_left_to_the_user() {
+    let invited = "We would like to invite you to an interview on 12 May.";
+    let offered = "We are delighted to offer you the post of Electrician.";
+    let sorry = "Unfortunately, your application was not successful.";
+    for (want, subject, body) in [
+        (
+            Interview,
+            "",
+            format!(
+                "{invited} Please note that we are unable to offer alternative interview dates."
+            ),
+        ),
+        (
+            Interview,
+            "",
+            format!("{invited} We are unable to offer travel expenses for this interview."),
+        ),
+        (
+            Interview,
+            "",
+            format!("{invited} We cannot offer you a parking space."),
+        ),
+        (
+            Offer,
+            "Offer of employment - Electrician",
+            "We reserve the right to withdraw this offer at any time before you accept it."
+                .to_owned(),
+        ),
+        (
+            Offer,
+            "Offer of employment - Electrician",
+            format!(
+                "{offered} We reserve the right to withdraw this offer at any time before you accept it."
+            ),
+        ),
+        (
+            Offer,
+            "",
+            format!("{offered} We may withdraw this offer if your references are not in order."),
+        ),
+        (
+            Other,
+            "",
+            "I am happy to offer you a job opportunity with our client in Leeds.".to_owned(),
+        ),
+        (Other, "", format!("{sorry} {invited}")),
+        (Other, "", format!("{sorry} {offered}")),
+        (
+            Other,
+            "",
+            format!("{sorry} Please complete the online assessment for our other vacancy."),
+        ),
+        (
+            Other,
+            "",
+            format!("{offered} We have to withdraw the offer we made you for the Chef role."),
+        ),
+        (Rejection, "", sorry.to_owned()),
+        (
+            Rejection,
+            "",
+            "We are sorry, but we have to withdraw the offer we made you.".to_owned(),
+        ),
+        (
+            Rejection,
+            "",
+            "Your offer of employment has been withdrawn.".to_owned(),
+        ),
+        (
+            Rejection,
+            "",
+            "We are unable to offer you an interview for this post.".to_owned(),
+        ),
+        (
+            Rejection,
+            "",
+            "We regret to inform you that your application was not taken further.".to_owned(),
+        ),
+        (
+            Other,
+            "",
+            "We regret to inform you that our office is closed on Monday.".to_owned(),
+        ),
+    ] {
+        assert_eq!(classify(subject, &body), want, "{subject}: {body}");
+    }
+}
+
 /// Words of comfort after a refusal once looked like the job itself.
 #[test]
 fn something_else_that_is_offered_is_no_job() {
@@ -98,12 +188,12 @@ fn something_else_that_is_offered_is_no_job() {
             "You have not been successful for the Chef role. However, we are delighted to offer you the post of Cook.",
         ),
         (
-            Rejection,
+            Other,
             "Your offer",
             "We are sorry, but we have to withdraw the offer we made you.",
         ),
         (
-            Rejection,
+            Other,
             "Your offer",
             "The offer we made you has been withdrawn.",
         ),
@@ -149,7 +239,7 @@ fn rejections() {
             "We really enjoyed our conversation, but we have chosen another candidate whose experience is closer to our needs.",
         ),
         (
-            Rejection,
+            Other,
             "Interview outcome",
             "We were impressed, however we are unable to offer you the role at this time.",
         ),
@@ -164,7 +254,7 @@ fn rejections() {
             "Your application was unsuccessful. Competition was strong.",
         ),
         (
-            Rejection,
+            Other,
             "Re: Job offer",
             "We are sorry, but the role is no longer available.",
         ),

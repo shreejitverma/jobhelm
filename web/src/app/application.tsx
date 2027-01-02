@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, ApplicationDraft, CvInfo, FoundThrough, Stage } from "../api/types.ts";
@@ -345,7 +345,19 @@ export function AddApplication({
 export function ApplicationPanel({ id, onClose }: { id: number; onClose: () => void }) {
   const applications = useApplications();
   const application = applications.data?.find((each) => each.id === id);
-  if (application) return <EditApplication application={application} onClose={onClose} />;
+  // What was typed about an application stays when another window deletes it.
+  const [typedAbout, setTypedAbout] = useState<Application>();
+  const shown = application ?? typedAbout;
+  if (shown) {
+    return (
+      <EditApplication
+        application={shown}
+        isGone={!application}
+        onTyped={setTypedAbout}
+        onClose={onClose}
+      />
+    );
+  }
   return (
     <Dialog side title={m.application.title} onClose={onClose}>
       <Loaded resource={applications}>
@@ -357,9 +369,14 @@ export function ApplicationPanel({ id, onClose }: { id: number; onClose: () => v
 
 function EditApplication({
   application,
+  isGone,
+  onTyped,
   onClose,
 }: {
   application: Application;
+  isGone: boolean;
+  /** Gets the application while the form has changes, and nothing when it has none. */
+  onTyped: (about: Application | undefined) => void;
   onClose: () => void;
 }) {
   const notify = useNotify();
@@ -398,6 +415,7 @@ function EditApplication({
     setNewer(undefined);
   };
   const { changed } = form;
+  useEffect(() => onTyped(changed ? application : undefined), [changed, application, onTyped]);
   const unsaved = useUnsaved(changed, onClose);
 
   const remove = async () => {
@@ -440,7 +458,7 @@ function EditApplication({
             look="quiet"
             icon="trash"
             className="mr-auto"
-            disabled={newer !== undefined}
+            disabled={isGone || newer !== undefined}
             onClick={() => setAsking(true)}
           >
             {m.application.delete}
@@ -450,7 +468,7 @@ function EditApplication({
             type="submit"
             form={formId}
             busy={form.busy}
-            disabled={!changed || newer !== undefined}
+            disabled={isGone || !changed || newer !== undefined}
           >
             {m.application.save}
           </Button>
@@ -484,6 +502,13 @@ function EditApplication({
         )}
       </div>
       <form id={formId} noValidate onSubmit={form.submit}>
+        {isGone && (
+          <div className="mb-5">
+            <Note tone="bad" alert>
+              {m.application.goneWhileTyping}
+            </Note>
+          </div>
+        )}
         {form.failure && (
           <div className="mb-5">
             <Note tone="bad" alert>

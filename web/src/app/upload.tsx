@@ -1,13 +1,14 @@
-import { type DragEvent, useId, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, useId, useRef, useState } from "react";
 import { api, type CvContent, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { CvInfo } from "../api/types.ts";
-import { forgetSaved, useKept } from "../lib/kept.ts";
+import { forget, forgetSaved, keptValue, useKept } from "../lib/kept.ts";
 import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
 import { TextArea } from "../ui/form.tsx";
 import { Icon } from "../ui/icons.tsx";
+import { Note } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
 
 const ACCEPTED = [".pdf", ".docx", ".md", ".txt"];
@@ -88,10 +89,73 @@ function FileButton({
   );
 }
 
+/** Under which name the text of a new CV is kept until it is added. */
+const PASTED = "new cv";
+
+function PasteForm({
+  busy,
+  paste,
+  children,
+}: {
+  busy: boolean;
+  paste: (text: string) => Promise<boolean>;
+  children?: ReactNode;
+}) {
+  const [text, setText] = useKept(PASTED, "");
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void paste(text).then((isKept) => {
+          if (isKept) forgetSaved(PASTED, text);
+        });
+      }}
+    >
+      <fieldset disabled={busy} className="min-w-0">
+        <TextArea
+          label={m.cv.pasteCvLabel}
+          rows={8}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+        />
+      </fieldset>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <Button type="submit" busy={busy} disabled={!text.trim()}>
+          {m.cv.pasteCvButton}
+        </Button>
+        {children}
+      </div>
+    </form>
+  );
+}
+
+/** Text that was pasted before a file was chosen instead. It stays in sight until it has a use. */
+export function PastedCv() {
+  const { busy, error, paste } = useUpload(null);
+  const [text] = useKept(PASTED, "");
+  const [wasThere] = useState(text !== "");
+  if (!wasThere || text === "") return null;
+  return (
+    <Note tone="warn" title={m.cv.pastedLeft}>
+      <div className="mt-3 text-foreground">
+        <PasteForm busy={busy} paste={paste}>
+          <Button disabled={busy} onClick={() => forget(PASTED)}>
+            {m.cv.pastedDiscard}
+          </Button>
+        </PasteForm>
+      </div>
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-bad">
+          {error}
+        </p>
+      )}
+    </Note>
+  );
+}
+
 export function UploadArea() {
   const { busy, error, upload, paste } = useUpload(null);
-  const [text, setText] = useKept("new cv", "");
-  const [pasting] = useState(text !== "");
+  const [pasting] = useState(keptValue(PASTED) !== undefined);
   const [over, setOver] = useState(false);
   const hintId = useId();
   const hover = (event: DragEvent) => {
@@ -131,27 +195,9 @@ export function UploadArea() {
           <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
           {m.cv.pasteInstead}
         </summary>
-        <form
-          className="mt-3 text-left"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void paste(text).then((isKept) => {
-              if (isKept) forgetSaved("new cv", text);
-            });
-          }}
-        >
-          <fieldset disabled={busy} className="min-w-0">
-            <TextArea
-              label={m.cv.pasteCvLabel}
-              rows={8}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-            />
-          </fieldset>
-          <Button type="submit" className="mt-3" busy={busy} disabled={!text.trim()}>
-            {m.cv.pasteCvButton}
-          </Button>
-        </form>
+        <div className="mt-3 text-left">
+          <PasteForm busy={busy} paste={paste} />
+        </div>
       </details>
       {error && (
         <p role="alert" className="mt-4 text-sm text-bad">

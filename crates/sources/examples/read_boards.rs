@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use jobhelm_sources::{Board, BoardRead, Client, CountryCode, SourceError, catalog, place_of};
+use jobhelm_sources::{Board, BoardRead, Client, SourceError, catalog};
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, SourceError> {
@@ -74,20 +74,16 @@ fn report(board: &Board, read: &Result<BoardRead, SourceError>) -> bool {
     };
     let jobs = &read.postings;
     let good = !jobs.is_empty() && (read.complete || board.is_feed());
-    let mut countries: HashMap<CountryCode, usize> = HashMap::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
     for job in jobs {
-        let named = place_of(&job.location).countries();
-        // More than these are the countries of an area such as "EMEA".
-        for country in named.into_iter().take(10) {
-            *countries.entry(country).or_default() += 1;
-        }
+        *places.entry(&job.location).or_default() += 1;
     }
-    let mut countries: Vec<_> = countries.into_iter().collect();
-    countries.sort_by_key(|(code, count)| (usize::MAX - count, *code));
-    let countries: Vec<String> = countries
+    let mut places: Vec<_> = places.into_iter().collect();
+    places.sort_by_key(|(place, count)| (usize::MAX - count, *place));
+    let places: Vec<String> = places
         .iter()
         .take(12)
-        .map(|(code, count)| format!("{code}:{count}"))
+        .map(|(place, count)| format!("{place}: {count}"))
         .collect();
     let titles: Vec<&str> = jobs
         .iter()
@@ -106,7 +102,7 @@ fn report(board: &Board, read: &Result<BoardRead, SourceError>) -> bool {
         },
         jobs.len(),
         jobs.first().map_or("", |job| job.company.as_str()),
-        countries.join(", "),
+        places.join("; "),
         titles.join(" / "),
     );
     good

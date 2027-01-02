@@ -186,14 +186,17 @@ Plurals, hyphens, and accents do not matter, and one of several choices ("Java o
 That holds too when the text names one of them elsewhere, unless it asks for that one by itself.
 There are three answers.
 A term is in the CV only when the CV shows it clearly.
-It is not in the CV only when nothing there could be it.
+It is not in the CV only when nothing there could be it: no form of its words, in any capitals or order.
+For a degree, a professional status, or a licence, any words of that kind in the CV are enough to ask instead.
 Everything between is asked about, as a possible term:
 
 - another form of the same thing, such as HGV Class 2 for HGV Class 1;
 - short letters that often mean something else, such as AR, IV, MD, BA, and BS, unless the words around them settle it ("BA History", or a BA in the education section);
-- the subject of a degree, when the education section has the word and no line names it as the subject;
-- a language that is not in a section for languages or skills, or next to a word such as "fluent";
-- a tool that is also in the person's name at the top.
+- the same words in another form, such as "planned lessons" for lesson planning, or MySQL for SQL;
+- another degree, or the subject of one, when the CV names any degree or university;
+- another licence or professional status, when the CV names any;
+- a language that is not in a section for languages, in a line of nothing but languages, or in a line with a word such as "fluent";
+- a tool that is also in the person's name at the top or in a page header.
 
 A heading, such as "Education" or "Work History", shows nothing.
 "C" and "R" count as languages only where they can be: not in "grade C or above", "C-suite", or "Anna R. Lopez".

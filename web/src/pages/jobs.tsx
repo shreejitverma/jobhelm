@@ -13,6 +13,7 @@ import {
   useTracker,
 } from "../app/data.ts";
 import { daysUp, JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
+import { LEVELS } from "../app/looking-for.tsx";
 import { usePanels } from "../app/panels.tsx";
 import { PeopleHere } from "../app/people.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
@@ -27,7 +28,6 @@ const PAGE_SIZE = 25;
 const TYPING_PAUSE_MS = 250;
 /** After a month, many postings are filled and still up. */
 const OLD_AFTER_DAYS = 30;
-const LEVELS = Object.keys(m.levels) as Level[];
 const WORKPLACES = Object.keys(m.workplaces) as Workplace[];
 const POSTED = ["any", "1", "7", "14", "30"] as const;
 
@@ -56,7 +56,10 @@ export function readFilters(params: URLSearchParams): JobFilters {
     text: params.get("text") ?? "",
     place: params.get("place") ?? "",
     pay: params.get("pay") === "true",
-    levels: among("levels", LEVELS),
+    levels: among(
+      "levels",
+      LEVELS.map(({ value }) => value),
+    ),
     unstated: params.get("unstated") === "true",
     workplaces: among("workplaces", WORKPLACES),
     posted,
@@ -330,11 +333,14 @@ function Filters({
           {active > 0 ? m.jobs.filtersActive(active) : m.jobs.filters}
         </Button>
       </div>
+      {filters.place !== "" && (
+        <p className="mt-2 text-sm text-muted-foreground">{m.jobs.placeHint}</p>
+      )}
       <div id="job-filters" hidden={!open} className="mt-3 rounded-card border bg-card p-5">
         <div className="flex flex-wrap gap-x-10 gap-y-5">
           <ChipGroup
             label={m.jobs.level}
-            options={LEVELS.map((value) => ({ value, label: m.levels[value] }))}
+            options={LEVELS}
             selected={filters.levels}
             onChange={(levels) => onChange({ levels })}
           />

@@ -24,7 +24,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use cvs::{CvAnswer, CvInfo};
 pub use imports::{Duplicate, ImportDone, ImportRecord, ImportUndone, Imported};
-pub use jobs::{BoardOutcome, JobQuery, Locations, Page, ReadPostings, Whereabouts};
+pub use jobs::{BoardOutcome, JobQuery, Locations, Page, Whereabouts};
 pub use overview::{
     Overview, Rates, SourceCount, SourceInsight, SourceVerdict, StageCount, StaleApplication,
     WeekCount,
@@ -85,22 +85,14 @@ pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 
 /// Each step takes the database from one version to the next. Never edit a step
 /// that has been released; add another.
-const MIGRATIONS: &[Step] = &[
-    Step::Sql(include_str!("schema.sql")),
-    Step::Sql(include_str!("last_listed.sql")),
-    Step::Sql(include_str!("pay.sql")),
-    Step::Sql(include_str!("people.sql")),
-    Step::Code(jobs::read_pay),
-    Step::Sql(include_str!("lasting_ids.sql")),
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("last_listed.sql"),
+    include_str!("pay.sql"),
+    include_str!("people.sql"),
+    include_str!("lasting_job_ids.sql"),
+    include_str!("lasting_application_ids.sql"),
 ];
-
-/// One change to the database.
-#[derive(Clone, Copy)]
-enum Step {
-    Sql(&'static str),
-    /// For what SQL cannot do.
-    Code(fn(&Write<'_>) -> Result<()>),
-}
 
 /// How long to wait while another JobHelm is writing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -306,7 +298,7 @@ fn check_based_on(stored: Timestamp, based_on: Timestamp) -> Result<()> {
 
 /// Runs the steps this database has not had yet, all or nothing. A step can make
 /// a table again without removing what refers to it.
-fn migrate(connection: &Connection, steps: &[Step]) -> Result<()> {
+fn migrate(connection: &Connection, steps: &[&str]) -> Result<()> {
     let links: bool = connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
     connection.pragma_update(None, "foreign_keys", false)?;
     let done = take_steps(connection, steps);
@@ -314,16 +306,13 @@ fn migrate(connection: &Connection, steps: &[Step]) -> Result<()> {
     done
 }
 
-fn take_steps(connection: &Connection, steps: &[Step]) -> Result<()> {
+fn take_steps(connection: &Connection, steps: &[&str]) -> Result<()> {
     let transaction = Write::begin(connection)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let done = usize::try_from(version).map_err(|_| StoreError::TooNew)?;
     let pending = steps.get(done..).ok_or(StoreError::TooNew)?;
     for step in pending {
-        match step {
-            Step::Sql(sql) => transaction.execute_batch(sql)?,
-            Step::Code(code) => code(&transaction)?,
-        }
+        transaction.execute_batch(step)?;
     }
     if !pending.is_empty() {
         let latest = i64::try_from(steps.len()).map_err(|_| StoreError::TooNew)?;
@@ -353,9 +342,7 @@ mod tests {
         let first = version(&connection);
 
         let mut steps = MIGRATIONS.to_vec();
-        steps.push(Step::Sql(
-            "ALTER TABLE settings ADD COLUMN note TEXT NOT NULL DEFAULT 'none';",
-        ));
+        steps.push("ALTER TABLE settings ADD COLUMN note TEXT NOT NULL DEFAULT 'none';");
         migrate(&connection, &steps).unwrap();
 
         assert_eq!(version(&connection), first + 1);
@@ -398,8 +385,8 @@ mod tests {
         let before = version(&connection);
 
         let mut steps = MIGRATIONS.to_vec();
-        steps.push(Step::Sql("DROP TABLE settings;"));
-        steps.push(Step::Sql("THIS IS NOT SQL;"));
+        steps.push("DROP TABLE settings;");
+        steps.push("THIS IS NOT SQL;");
         assert!(migrate(&connection, &steps).is_err());
 
         assert_eq!(version(&connection), before);

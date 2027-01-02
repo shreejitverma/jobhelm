@@ -75,6 +75,7 @@ cargo install --locked --path crates/app
 ## Your privacy
 
 - Everything you enter stays on your computer. Your job search is in one file, and your browser remembers the kind of work you want.
+- While JobHelm runs, anyone with an account on the same computer can open it, and read and change what is in it. On a shared computer, quit it when you are done. Other computers cannot reach it.
 - JobHelm has no server, and it sends no usage data to anyone.
 - It contacts only the job pages you follow or give it a link to, your own email provider, and an AI service if you connect one.
 - Email access is read-only. JobHelm never sends, deletes, or marks anything as read, and it downloads the text only of messages that look like job mail or come from an employer you track.

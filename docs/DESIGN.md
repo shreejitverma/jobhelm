@@ -40,7 +40,6 @@ SQLite through `rusqlite` with the `bundled` feature, WAL, foreign keys on, and 
 ```rust
 // Postings. `complete` is false when a board was only partly read: then nothing is closed.
 fn record_board(&mut self, source: &str, postings: &[Posting], complete: bool, now: Timestamp) -> Result<BoardOutcome>; // { added, updated, closed }
-fn record_read(&mut self, source: &str, postings: &ReadPostings, complete: bool, now: Timestamp) -> Result<BoardOutcome>; // the same, for postings whose texts were looked through before the store was locked
 fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, workplaces, posted_within_days, include_closed, include_hidden, limit, offset
 fn job(&self, id: i64) -> Result<Option<Job>>;
 fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
@@ -52,7 +51,7 @@ fn claim_description(&mut self, job_id: i64, pause: SignedDuration, now: Timesta
 fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)>; // one the user added, and whether it is new; `add_text` in crates/app/src/jobs.rs asks before it replaces one
 fn jobs_named(&self, source: &str, external_id: &str) -> Result<Vec<Job>>; // the job with this id, and those the user kept next to it
 fn close_job(&mut self, job_id: i64, now: Timestamp) -> Result<Job>; // its employer closed it
-fn record_unwatched(&mut self, source: &str, postings: &ReadPostings, complete: bool, removed_at: Option<Timestamp>, now: Timestamp) -> Result<BoardOutcome>; // a board read for one job: its jobs are kept closed
+fn record_unwatched(&mut self, source: &str, postings: &[Posting], complete: bool, removed_at: Option<Timestamp>, now: Timestamp) -> Result<BoardOutcome>; // a board read for one job: its jobs are kept closed
 fn delete_job(&mut self, job_id: i64, source: &str, based_on: Option<Timestamp>) -> Result<()>; // refused while it has an application
 fn levels_after(&self, id: i64, limit: u32) -> Result<Vec<(i64, String, Option<Level>)>>; // with set_levels, works levels out again when the rule changed
 fn set_levels(&mut self, levels: &[(i64, Option<Level>)]) -> Result<()>;
@@ -109,7 +108,8 @@ fn tidy_up(&mut self) -> Result<()>;                     // one file, before the
 
 Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
 Shared mail domains (applicant-tracking systems, free mail) never identify a company.
-A message that both offers and refuses, as when a place in a talent pool softens a no, proposes no stage.
+A refusal in a message that also has any sign of an interview, a test, or an offer proposes no stage, and the person reads it.
+A place in a talent pool is no offer, so a no that it softens is still a no.
 When two applications match equally, leave `application_id` empty and let the user choose.
 Never propose moving an application backwards, or out of a closed stage.
 The match and the proposed stage are worked out when suggestions are read, so they always fit the applications as they are now.
@@ -138,19 +138,17 @@ When `jobhelm restore` runs in a terminal while JobHelm is open in the browser, 
 Migrations are numbered by their place in `MIGRATIONS` in `store/mod.rs`: never reorder them, and only add to the end after a release.
 `crates/core/tests/fixtures/first-release.db` was made by the first version on main (commit 1e35ddf), before people and pay.
 Tests open it, back it up, and restore it, so never make it again with a newer version.
-A table that is made again, as in `lasting_ids.sql`, must have the same SQL for everyone, because a backup is compared with it.
+A table that is made again, as in `lasting_job_ids.sql`, must have the same SQL for everyone, because a backup is compared with it.
 
 An application can say how the job was found.
 Insights compares those ways only when two of them have at least 10 applications with an outcome each, and names a best one only when the 95% ranges do not overlap.
 An application that is still waiting does not count against a way.
 
 Nothing that comes from a job board may take long to look through, since anyone can publish there.
-Pay is worked out before the store is locked, from at most 300 bytes around each of at most 200 amounts.
 
-Pay is what the source publishes in its own field, or else what the description says, word for word.
-JobHelm never converts or estimates it.
-From a description, an amount counts only when the same clause ties it to pay, and a range only when both ends clearly belong together.
-Otherwise nothing is shown: no pay is better than a wrong one.
+Pay is only what the source publishes in its own field for it.
+JobHelm never converts or estimates it, and never reads it out of a description, where an amount may be a bonus, a benefit, or the top of a scale.
+A job without that field says nothing about pay, and the person reads the description.
 
 `CompanyName` is the one way to compare a company's name: whole words, without case, punctuation, or an ending such as "Ltd".
 The mail filter and the matching both use it, so they recognise the same employers.
@@ -175,14 +173,16 @@ impl Client {
     pub async fn read(&self, board: &Board, company: Option<&str>) -> Result<BoardRead, SourceError>;
     pub async fn description(&self, board: &Board, external_id: &str) -> Result<Option<String>, SourceError>; // SmartRecruiters lists have none; fetch one when it is opened
 }
-pub fn level_of(title: &str) -> Option<Level>;
+pub fn level_of(title: &str) -> Option<Level>;    // only for a few plain forms, such as "Junior ..." and "Head of ..."; "manager" says none, and so do two levels in one title
 pub fn catalog() -> &'static [CatalogEntry];      // { company, board, fields, countries } starter list; no field above 15% of it
 pub fn search_directory(query: &str, limit: usize) -> Vec<CatalogEntry>; // about 25,000 employers by name; forgives case, accents, and small typos
 // Places. Read both the job's location and what the user typed, then compare.
 pub struct Place { pub remote: bool, .. }         // each place named, with everything its name can mean; `is_known` is false when it names none
+pub struct Wanted { .. }                          // the places someone asks for, each of which is enough
 pub enum Match { No, Maybe, Yes }
 pub fn place_of(location: &str) -> Place;         // "Vienna, VA" is Virginia; "Vienna" is every town of that name
-pub fn matches(place: &Place, wanted: &Place) -> Match; // set `remote` first when the board says so in a field of its own
+pub fn wanted_of(text: &str) -> Wanted;           // "Leeds or remote" is two choices; "remote, India" is one
+pub fn matches(place: &Place, wanted: &Wanted) -> Match; // set `remote` first when the board says so in a field of its own
 pub const THIRD_PARTY_NOTICES: &str;              // docs/THIRD_PARTY.md; the licenses require the app to show it
 ```
 
@@ -194,7 +194,10 @@ Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the p
 Recruitee boards stop being public on 10 February 2027.
 A board that has closed or moved fails with `SourceError::NotFound`, which the app shows with a way to remove it.
 Show a `Match::Maybe` as "location unclear" instead of hiding it.
-A job is left out only when nothing its location can mean fits the place asked for.
+A job is left out only when nothing its location can mean fits the place asked for, and every word of the location is understood.
+A job that its board calls hybrid or on site is never surely remote, whatever its location says.
+Towns next to a place, and parts of a city other than the boroughs of London and New York, have to be typed separately, because the table does not say where a town lies.
+The pages that ask for a place say so.
 A name that several towns or regions of 15,000 people or more share, such as "Dublin" or "London", is a maybe for each of them, unless the text says which one.
 Someone who types the same bare name gets a yes.
 The name of a country means the country.
@@ -304,6 +307,7 @@ A restore is finished first too, even when the tab that started it is closed.
 JobHelm never starts with the computer, and has no background service.
 
 The server binds to loopback only.
+Everyone with an account on the same computer can therefore open it while it runs; `SECURITY.md` and the README say so.
 It rejects requests whose `Host` is not loopback, and any state-changing request without the header `X-JobHelm: 1` or with a foreign `Origin`.
 It also rejects every request under `/api` that the browser says another site started (`Sec-Fetch-Site`), because opening a job can fetch its description and save it.
 A change of several steps runs to its end when the browser hangs up, so a reload never leaves it half done.
@@ -449,5 +453,7 @@ Before the first release:
 
 ## Later
 
+- A secret made at each start, handed over in the address that JobHelm opens and kept as a `SameSite=Strict` cookie, so that other accounts on the same computer cannot open it.
+- The position of each town in the table of places, so that nearby towns and parts of a city are found with the city.
 - A browser extension (TypeScript) that fills in application forms from the saved profile, for the user to check and submit.
 - More sources, more languages, and signed installers.

@@ -1,6 +1,6 @@
 //! The embedded table of countries, regions, and cities.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use super::{CountryCode, Reach};
@@ -58,8 +58,9 @@ const KINDS: [&str; 9] = [
     "district",
     "canton",
 ];
-/// Regions of Cameroon, Ghana, and others. Alone they say nothing.
-const DIRECTIONS: [&str; 16] = [
+/// Words of which regions of Botswana, Cameroon, and others make their whole name.
+/// Alone they say nothing.
+const DIRECTIONS: [&str; 14] = [
     "north",
     "south",
     "east",
@@ -72,11 +73,42 @@ const DIRECTIONS: [&str; 16] = [
     "northwest",
     "southeast",
     "southwest",
-    "north east",
-    "north west",
     "central",
     "centre",
 ];
+
+/// A folded name with "st" for "saint" and "sankt", which people write either way.
+fn short_saint(folded: &str) -> String {
+    let short = |word| match word {
+        "saint" | "sankt" => "st",
+        "sainte" => "ste",
+        word => word,
+    };
+    folded
+        .split(' ')
+        .map(short)
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+/// A name from [`short_saint`] in each of the ways it can be in the table.
+fn spellings(short: &str) -> Vec<String> {
+    let with = |saint: &str, sainte: &str| {
+        let long = |word| match word {
+            "st" => saint.to_owned(),
+            "ste" => sainte.to_owned(),
+            word => word.to_owned(),
+        };
+        short.split(' ').map(long).collect::<Vec<_>>().join(" ")
+    };
+    let mut all = vec![
+        short.to_owned(),
+        with("saint", "sainte"),
+        with("sankt", "ste"),
+    ];
+    all.dedup();
+    all
+}
 
 struct Gazetteer {
     countries: HashMap<CountryCode, Country>,
@@ -113,7 +145,9 @@ impl Gazetteer {
                 thousands: next().parse().unwrap_or(0),
             };
             gazetteer.countries.insert(code, country);
-            gazetteer.country_names.insert(fold(name), code);
+            gazetteer
+                .country_names
+                .insert(short_saint(&fold(name)), code);
             gazetteer.country_names.insert(three.to_lowercase(), code);
         }
         for line in block() {
@@ -144,8 +178,9 @@ impl Gazetteer {
             for name in [Some(folded), plain]
                 .into_iter()
                 .flatten()
-                .filter(|name| !DIRECTIONS.contains(&name.as_str()))
+                .filter(|name| !name.split(' ').all(|word| DIRECTIONS.contains(&word)))
             {
+                let name = short_saint(&name);
                 gazetteer.region_names.entry(name).or_default().push(region);
             }
         }
@@ -164,7 +199,7 @@ pub(super) fn countries() -> impl Iterator<Item = Country> {
 
 /// A country by its folded English name or lower-case three-letter code.
 pub(super) fn country_named(folded: &str) -> Option<CountryCode> {
-    GAZETTEER.country_names.get(folded).copied()
+    GAZETTEER.country_names.get(&short_saint(folded)).copied()
 }
 
 pub(super) fn region(country: CountryCode, code: &str) -> Option<Region> {
@@ -174,7 +209,7 @@ pub(super) fn region(country: CountryCode, code: &str) -> Option<Region> {
 pub(super) fn regions_named(folded: &str) -> &'static [Region] {
     GAZETTEER
         .region_names
-        .get(folded)
+        .get(&short_saint(folded))
         .map_or(&[], Vec::as_slice)
 }
 
@@ -188,13 +223,26 @@ pub(super) fn all_cities() -> impl Iterator<Item = (&'static str, CountryCode, u
     })
 }
 
-/// Every city with this folded spelling.
-pub(super) fn cities_named(folded: &str) -> Vec<City> {
+/// The lines of the table with this spelling.
+fn lines_of(spelling: &str) -> Vec<&'static str> {
     let cities = &GAZETTEER.cities;
-    let key = |line: &str| line.split('\t').next().unwrap_or_default().cmp(folded);
+    let key = |line: &str| line.split('\t').next().unwrap_or_default().cmp(spelling);
     let start = cities.partition_point(|line| key(line).is_lt());
     let same = cities[start..].iter().take_while(|line| key(line).is_eq());
-    let mut found: Vec<City> = same
+    same.copied().collect()
+}
+
+/// Every city with this folded spelling.
+pub(super) fn cities_named(folded: &str) -> Vec<City> {
+    let folded = short_saint(folded);
+    let mut lines: Vec<&str> = spellings(&folded)
+        .iter()
+        .flat_map(|name| lines_of(name))
+        .collect();
+    let mut seen = HashSet::new();
+    lines.retain(|line| seen.insert(line.split_once('\t').map(|(_, city)| city)));
+    let mut found: Vec<City> = lines
+        .into_iter()
         .filter_map(|line| {
             let mut fields = line.split('\t').skip(1);
             let mut next = || fields.next().unwrap_or_default();
@@ -205,7 +253,7 @@ pub(super) fn cities_named(folded: &str) -> Vec<City> {
                 country,
                 region,
                 thousands,
-                own_name: fold(name) == folded,
+                own_name: short_saint(&fold(name)) == folded,
                 area: None,
                 district: None,
                 reach: Reach::City,
@@ -220,7 +268,8 @@ pub(super) fn cities_named(folded: &str) -> Vec<City> {
                 other.own_name
                     && (other.country, other.region) == (found[i].country, found[i].region)
             };
-            fold(found[i].name).starts_with(&format!("{folded} ")) && !found.iter().any(namesake)
+            short_saint(&fold(found[i].name)).starts_with(&format!("{folded} "))
+                && !found.iter().any(namesake)
         })
         .collect();
     for i in longer {

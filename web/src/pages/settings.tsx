@@ -17,6 +17,7 @@ import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { ANYTHING, setPreference, type Theme, usePreferences } from "../lib/preferences.ts";
 import { href, navigate, useRoute } from "../lib/router.ts";
 import { saveFile } from "../lib/save-file.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { clearIfSent, RadioChips, TextField } from "../ui/form.tsx";
@@ -217,6 +218,7 @@ function AiForm({ status }: { status: AiStatus }) {
   const [problems, setProblems] = useState<AiProblems>({});
   const [warning, setWarning] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const isShown = useShown();
 
   // The server drops a saved key when the service or its address changes.
   const keySaved =
@@ -260,14 +262,16 @@ function AiForm({ status }: { status: AiStatus }) {
     try {
       const saved = await api.saveAi(draft);
       setResource("ai", saved);
-      setWarning(saved.warning);
+      if (isShown.current) setWarning(saved.warning);
+      else if (saved.warning) notify.problem(saved.warning);
       // What was typed while it was being saved stays.
       const now = keptValue<AiFields>("ai settings") ?? form;
       if (now === form) forget("ai settings");
       else keep("ai settings", { ...now, key: clearIfSent(key)(now.key) });
       notify.say(choice === "off" ? m.ai.turnedOff : m.ai.saved);
     } catch (failure) {
-      setProblems({ request: messageOf(failure) });
+      if (isShown.current) setProblems({ request: messageOf(failure) });
+      else notify.problem(messageOf(failure));
     } finally {
       setBusy(false);
     }

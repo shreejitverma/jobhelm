@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, messageOf } from "../api/client.ts";
 import type { AiStatus, AiText, CvAdvice, CvInfo, FactWarning, JobChoice } from "../api/types.ts";
-import { keep, keptValue, useKept } from "../lib/kept.ts";
+import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -129,7 +129,7 @@ let turns = 0;
  */
 function useRequest<T>(key: string, version: string) {
   const none: Request<T> = { busy: false, version, turn: 0 };
-  const [kept] = useKept<Request<T>>(key, none);
+  const [kept] = useKept<Request<T>>(key, none, () => false);
 
   const run = async (request: () => Promise<T>) => {
     turns += 1;
@@ -138,8 +138,8 @@ function useRequest<T>(key: string, version: string) {
     const before =
       kept.result === undefined ? { version } : { result: kept.result, version: kept.version };
     const show = (next: Partial<Request<T>>) => {
-      const all = { ...before, busy: false, turn, ...next };
-      keep(key, all, all.result !== undefined);
+      // It was not typed, so nobody is asked before it goes.
+      keep(key, { ...before, busy: false, turn, ...next }, false);
     };
     show({ busy: true });
     const isLatest = () => keptValue<Request<T>>(key)?.turn === turn;
@@ -150,7 +150,7 @@ function useRequest<T>(key: string, version: string) {
       if (isLatest()) show({ error: messageOf(error) });
     }
   };
-  return { ...kept, isOlder: kept.version !== version, run };
+  return { ...kept, isOlder: kept.version !== version, run, discard: () => forget(key) };
 }
 
 function Progress({ busy, error }: { busy: boolean; error: string | undefined }) {
@@ -169,7 +169,10 @@ function Progress({ busy, error }: { busy: boolean; error: string | undefined })
 }
 
 function Improve({ about, version, job }: { about: string; version: string; job: JobChoice }) {
-  const { busy, error, result, isOlder, run } = useRequest<CvAdvice>(`ai ${about}`, version);
+  const { busy, error, result, isOlder, run, discard } = useRequest<CvAdvice>(
+    `ai ${about}`,
+    version,
+  );
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -180,6 +183,7 @@ function Improve({ about, version, job }: { about: string; version: string; job:
         >
           {result ? m.cv.improveAgain : m.cv.improveButton}
         </Button>
+        {result && !busy && <Button onClick={discard}>{m.cv.aiDiscard}</Button>}
         <p className="text-sm text-muted-foreground">{m.cv.improveHint}</p>
       </div>
       <Progress busy={busy} error={error} />
@@ -337,7 +341,7 @@ function Writer({
   write: (input: string) => Promise<AiText>;
 }) {
   const [needed, setNeeded] = useState(false);
-  const { busy, error, result, isOlder, run } = useRequest<AiText>(`ai ${about}`, version);
+  const { busy, error, result, isOlder, run, discard } = useRequest<AiText>(`ai ${about}`, version);
   return (
     <form
       className="space-y-5"
@@ -357,9 +361,12 @@ function Writer({
         error={needed ? m.cv.questionRequired : undefined}
         onChange={(event) => onInput(event.target.value)}
       />
-      <Button look={result ? "secondary" : "primary"} type="submit" busy={busy}>
-        {button}
-      </Button>
+      <div className="flex flex-wrap gap-3">
+        <Button look={result ? "secondary" : "primary"} type="submit" busy={busy}>
+          {button}
+        </Button>
+        {result && !busy && <Button onClick={discard}>{m.cv.aiDiscard}</Button>}
+      </div>
       <Progress busy={busy} error={error} />
       {result && isOlder && <OlderCv />}
       {result && (

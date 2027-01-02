@@ -3,6 +3,7 @@ import { api, messageOf } from "../api/client.ts";
 import { invalidate, setResource } from "../api/store.ts";
 import { formatAgo } from "../lib/format.ts";
 import { useKept } from "../lib/kept.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { MailFailures, useMailSync } from "../pages/inbox.tsx";
 import { Button, ExternalLink, IconButton } from "../ui/button.tsx";
@@ -140,6 +141,7 @@ export function ConnectMail() {
   const [problems, setProblems] = useState<Problems>({});
   const [busy, setBusy] = useState(false);
   const [warning, setWarning] = useState<string>();
+  const isShown = useShown();
 
   /** A server typed for one provider must not get the password of another. */
   const show = (next: Provider) => {
@@ -177,7 +179,8 @@ export function ConnectMail() {
         ...(server?.port ? { port: number } : {}),
       });
       setResource("mail", status);
-      setWarning(status.warning);
+      if (isShown.current) setWarning(status.warning);
+      else if (status.warning) notify.problem(status.warning);
       notify.say(m.mail.connected(address.trim()));
       setForm((now) => ({
         ...now,
@@ -187,7 +190,8 @@ export function ConnectMail() {
         port: clearIfSent(port)(now.port),
       }));
     } catch (failure) {
-      setProblems({ request: messageOf(failure) });
+      if (isShown.current) setProblems({ request: messageOf(failure) });
+      else notify.problem(messageOf(failure));
     } finally {
       setBusy(false);
     }

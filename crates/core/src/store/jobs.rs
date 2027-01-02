@@ -12,7 +12,7 @@ use super::{
     sql::{At, Code, Day, local_day},
     write::Write,
 };
-use crate::{Job, Level, Posting, Workplace, pay::stated_pay};
+use crate::{Job, Level, Posting, Workplace};
 
 /// What one read of a board changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -47,7 +47,7 @@ pub struct JobQuery {
     /// Only postings at most this many days old. A posting without a date
     /// counts from the day JobHelm first saw it.
     pub posted_within_days: Option<u32>,
-    /// Only postings that say what they pay.
+    /// Only postings whose employer published the pay in a field of its own.
     pub states_pay: bool,
     /// Only postings with one of these locations, exactly as published. `None`
     /// means any. The program works this out from the place the user typed.
@@ -114,25 +114,6 @@ pub struct Page<T> {
     pub unstated_level: u32,
 }
 
-/// Postings from a board, with the pay that their texts state.
-///
-/// Looking through long texts takes time. Make this before the store is locked.
-#[derive(Debug, Clone)]
-pub struct ReadPostings(Vec<Posting>);
-
-impl ReadPostings {
-    /// Looks through the texts.
-    #[must_use]
-    pub fn new(mut postings: Vec<Posting>) -> Self {
-        for posting in &mut postings {
-            if posting.pay.is_none() {
-                posting.pay = stated_pay(&posting.description);
-            }
-        }
-        Self(postings)
-    }
-}
-
 /// More words than anyone searches for. SQLite refuses very many.
 const MAX_WORDS: usize = 50;
 
@@ -151,18 +132,6 @@ impl Store {
         complete: bool,
         now: Timestamp,
     ) -> Result<BoardOutcome> {
-        self.record_read(source, &ReadPostings::new(postings.to_vec()), complete, now)
-    }
-
-    /// [`Store::record_board`] for postings that were looked through before, so
-    /// that others need not wait for that.
-    pub fn record_read(
-        &mut self,
-        source: &str,
-        postings: &ReadPostings,
-        complete: bool,
-        now: Timestamp,
-    ) -> Result<BoardOutcome> {
         let transaction = self.write()?;
         let outcome = record(&transaction, source, postings, complete, now)?;
         transaction.commit()?;
@@ -178,7 +147,7 @@ impl Store {
     pub fn record_unwatched(
         &mut self,
         source: &str,
-        postings: &ReadPostings,
+        postings: &[Posting],
         complete: bool,
         removed_at: Option<Timestamp>,
         now: Timestamp,
@@ -230,19 +199,30 @@ impl Store {
     }
 
     /// Undoes [`Store::close_board`], which happened at `closed_at`. Postings
-    /// that closed before that stay closed.
-    pub fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<()> {
-        self.connection.execute(
-            "UPDATE jobs SET closed_at = NULL WHERE source = ?1 AND closed_at = ?2",
-            params![source, At(closed_at)],
+    /// that closed before that stay closed. Returns the ones it opened.
+    pub fn reopen_board(&mut self, source: &str, closed_at: Timestamp) -> Result<Vec<i64>> {
+        let mut update = self.connection.prepare(
+            "UPDATE jobs SET closed_at = NULL WHERE source = ?1 AND closed_at = ?2 RETURNING id",
         )?;
+        let opened = update.query_map(params![source, At(closed_at)], |row| row.get(0))?;
+        Ok(opened.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Closes these postings again, and no others of their board.
+    pub fn close_jobs(&mut self, ids: &[i64], now: Timestamp) -> Result<()> {
+        for id in ids {
+            self.connection.execute(
+                "UPDATE jobs SET closed_at = ?2 WHERE id = ?1 AND closed_at IS NULL",
+                params![id, At(now)],
+            )?;
+        }
         Ok(())
     }
 
     /// Stores one posting, and returns it with whether it is new. One with the
     /// same source and id is brought up to date, and opens again.
     pub fn add_job(&mut self, posting: &Posting, now: Timestamp) -> Result<(Job, bool)> {
-        let mut posting = with_pay(posting);
+        let mut posting = posting.clone();
         let transaction = self.write()?;
         let before = stored(&transaction, &posting)?;
         if let Some(job) = &before {
@@ -375,22 +355,10 @@ impl Store {
                 .ok_or(StoreError::NotFound("job"))
         };
         let mut posting = find()?.posting;
-        // Pay that came from the old text goes with it. Published pay stays.
-        if posting.pay == stated_pay(&posting.description) {
-            posting.pay = None;
-        }
         description.clone_into(&mut posting.description);
-        let posting = with_pay(&posting);
         transaction.execute(
-            "UPDATE jobs SET description = ?2, search_text = ?3, pay = ?4, described_at = ?5
-             WHERE id = ?1",
-            params![
-                job_id,
-                posting.description,
-                search_text(&posting),
-                posting.pay,
-                At(now),
-            ],
+            "UPDATE jobs SET description = ?2, search_text = ?3, described_at = ?4 WHERE id = ?1",
+            params![job_id, posting.description, search_text(&posting), At(now)],
         )?;
         let job = find()?;
         transaction.commit()?;
@@ -699,7 +667,7 @@ fn stored(transaction: &Write<'_>, posting: &Posting) -> Result<Option<Job>> {
 fn record(
     transaction: &Write<'_>,
     source: &str,
-    ReadPostings(postings): &ReadPostings,
+    postings: &[Posting],
     complete: bool,
     now: Timestamp,
 ) -> Result<BoardOutcome> {
@@ -726,7 +694,6 @@ fn record(
                 if posting.description.is_empty() {
                     // It was fetched on its own; see `set_description`.
                     posting.description.clone_from(&job.posting.description);
-                    posting = with_pay(&posting);
                 }
                 if job.closed_at.is_some() || job.posting != posting {
                     update(transaction, &job, &posting)?;
@@ -811,14 +778,6 @@ fn open_postings(transaction: &Write<'_>, source: &str) -> Result<Vec<(i64, Stri
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// The posting with its pay: what the source published, or else what the text
-/// says.
-fn with_pay(posting: &Posting) -> Posting {
-    let mut posting = posting.clone();
-    posting.pay = posting.pay.or_else(|| stated_pay(&posting.description));
-    posting
-}
-
 /// SQLite only ignores case for English letters, so the text is lowered here.
 fn search_text(posting: &Posting) -> String {
     [
@@ -857,21 +816,4 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         application_id: row.get(14)?,
         described_at: row.get::<_, Option<At>>(16)?.map(|at| at.0),
     })
-}
-
-/// Reads the pay of postings stored before JobHelm looked for it.
-pub(super) fn read_pay(transaction: &Write<'_>) -> Result<()> {
-    let mut all = transaction.prepare("SELECT id, description FROM jobs WHERE pay IS NULL")?;
-    let mut save = transaction.prepare("UPDATE jobs SET pay = ?2 WHERE id = ?1")?;
-    let mut rows = all.query([])?;
-    let mut found = Vec::new();
-    while let Some(row) = rows.next()? {
-        if let Some(pay) = stated_pay(row.get_ref(1)?.as_str().unwrap_or_default()) {
-            found.push((row.get::<_, i64>(0)?, pay));
-        }
-    }
-    for (id, pay) in found {
-        save.execute(params![id, pay])?;
-    }
-    Ok(())
 }

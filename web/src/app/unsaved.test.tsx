@@ -1,7 +1,8 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { invalidate } from "../api/store.ts";
 import { m } from "../messages.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, holdBack, open, useServer } from "../test/render.tsx";
 
 /** True when the browser would ask before it closes or reloads the page. */
 const asksBeforeClosing = () => {
@@ -87,5 +88,130 @@ it("asks before quitting loses what was typed", async () => {
   expect(screen.getByText(/What you had typed and not saved is gone/)).toBeVisible();
   expect(screen.queryByText(m.quit.saved)).toBeNull();
   // The page now says that the tab can be closed, so the browser must not ask.
+  expect(asksBeforeClosing()).toBe(false);
+});
+
+describe("the button of a message over a form with typed text", () => {
+  const question = () => screen.findByRole("alertdialog", { name: m.application.discardTitle });
+
+  it("does not undo an application while its notes are not saved", async () => {
+    const server = useServer();
+    const before = server.state.applications.length;
+    const { user } = open("#/jobs?job=5");
+    const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+    await user.click(within(detail).getByRole("button", { name: m.jobs.save }));
+    await user.click(await within(detail).findByRole("button", { name: m.jobs.viewApplication }));
+    await user.type(await screen.findByLabelText(/^Notes/), "Ask Imani");
+
+    await user.click(await screen.findByRole("button", { name: m.common.undo }));
+    await user.click(
+      within(await question()).getByRole("button", { name: m.application.keepEditing }),
+    );
+    expect(screen.getByLabelText(/^Notes/)).toHaveValue("Ask Imani");
+    expect(server.state.applications).toHaveLength(before + 1);
+
+    await user.click(await screen.findByRole("button", { name: m.common.undo }));
+    await user.click(within(await question()).getByRole("button", { name: m.application.discard }));
+    await waitFor(() => expect(server.state.applications).toHaveLength(before));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not open another application in place of a new one", async () => {
+    useServer();
+    const { user } = open("#/inbox");
+    await user.click((await screen.findAllByRole("button", { name: /^Approve/ }))[0] as Element);
+    await screen.findByRole("button", { name: m.inbox.viewApplication });
+    const unknown = "Next step: short online exercise";
+    await user.click(screen.getByRole("button", { name: m.inbox.chooseLabel(unknown) }));
+    await user.click(screen.getByRole("button", { name: m.inbox.addNew }));
+    await user.type(screen.getByLabelText(m.application.role), "Baker");
+
+    await user.click(await screen.findByRole("button", { name: m.inbox.viewApplication }));
+    await user.click(
+      within(await question()).getByRole("button", { name: m.application.keepEditing }),
+    );
+    expect(screen.getByLabelText(m.application.role)).toHaveValue("Baker");
+
+    await user.click(await screen.findByRole("button", { name: m.inbox.viewApplication }));
+    await user.click(within(await question()).getByRole("button", { name: m.application.discard }));
+    expect(await screen.findByRole("button", { name: m.application.delete })).toBeVisible();
+    expect(asksBeforeClosing()).toBe(false);
+  });
+});
+
+it("keeps what was typed about an application that another window deletes", async () => {
+  const server = useServer();
+  const { user } = open("#/jobs?job=5");
+  const detail = await screen.findByRole("article", { name: m.jobs.detailLabel });
+  await user.click(within(detail).getByRole("button", { name: m.jobs.save }));
+  await user.click(await within(detail).findByRole("button", { name: m.jobs.viewApplication }));
+  await user.type(await screen.findByLabelText(/^Notes/), "Ask Imani");
+  server.state.applications.pop();
+  await invalidate("applications");
+  expect(await screen.findByText(m.application.goneWhileTyping)).toBeVisible();
+  expect(screen.getByLabelText(/^Notes/)).toHaveValue("Ask Imani");
+  expect(screen.getByRole("button", { name: m.application.save })).toBeDisabled();
+});
+
+describe("an answer that comes after the page was left", () => {
+  const hold = (path: string) =>
+    holdBack((asked, method) => method !== "GET" && asked === `/api${path}`);
+  const moveOn = async (user: ReturnType<typeof open>["user"]) => {
+    await user.click(screen.getByRole("link", { name: m.settings.sections.look }));
+  };
+
+  it("says that an email account was not connected", async () => {
+    const server = useServer();
+    const release = hold("/mail/accounts");
+    const { user } = open("#/settings?section=mail");
+    await user.type(await screen.findByLabelText(m.mail.address), "sam@gmail.com");
+    await user.type(screen.getByLabelText(m.mail.password), "abcd");
+    server.failNext("/mail/accounts", 422, { error: "The password is wrong." });
+    await user.click(screen.getByRole("button", { name: m.mail.connect }));
+    await moveOn(user);
+    release();
+    expect(await screen.findByText("The password is wrong.")).toBeVisible();
+  });
+
+  it("says that an employer could not be added", async () => {
+    const server = useServer();
+    const release = hold("/boards");
+    const { user } = open("#/settings?section=boards");
+    await user.click(await screen.findByText(m.boards.notFound));
+    await user.type(screen.getByLabelText(m.boards.url), "https://jobs.example");
+    server.failNext("/boards", 404, { error: "This page is gone." });
+    await user.click(screen.getByRole("button", { name: m.boards.add }));
+    await moveOn(user);
+    release();
+    expect(await screen.findByText("This page is gone.")).toBeVisible();
+  });
+
+  it("says that the AI settings were not saved", async () => {
+    const server = useServer();
+    const release = hold("/ai");
+    const { user } = open("#/settings?section=ai");
+    await user.click(await screen.findByRole("radio", { name: m.ai.compatible }));
+    await user.type(screen.getByLabelText(m.ai.model), "llama3.1");
+    await user.type(screen.getByLabelText(m.ai.baseUrl), "http://localhost:11434/v1");
+    server.failNext("/ai", 422, { error: "No such service." });
+    await user.click(screen.getByRole("button", { name: m.common.save }));
+    await moveOn(user);
+    release();
+    expect(await screen.findByText("No such service.")).toBeVisible();
+  });
+});
+
+it("keeps a pasted CV in sight after a file was chosen instead", async () => {
+  useServer("empty");
+  const { user } = open("#/cv");
+  await user.click(await screen.findByText(m.cv.pasteInstead));
+  await user.type(screen.getByLabelText(m.cv.pasteCvLabel), "Sam Lee, cook");
+  const input = screen.getByLabelText(m.cv.choose, { selector: "input" });
+  await user.upload(input, new File(["Sam Lee"], "sam.txt"));
+  expect(await screen.findByText(m.cv.pastedLeft)).toBeVisible();
+  expect(screen.getByLabelText(m.cv.pasteCvLabel)).toHaveValue("Sam Lee, cook");
+  expect(asksBeforeClosing()).toBe(true);
+  await user.click(screen.getByRole("button", { name: m.cv.pastedDiscard }));
+  expect(screen.queryByText(m.cv.pastedLeft)).toBeNull();
   expect(asksBeforeClosing()).toBe(false);
 });

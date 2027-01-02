@@ -24,16 +24,16 @@ function setOpen(next: HTMLDialogElement[]): void {
 }
 
 /**
- * The dialog that is in front of everything, if one is open. The browser lets nobody reach what is
- * outside it, so a message that has to be read or answered belongs inside.
+ * The dialogs that are open, the one in front of everything last. The browser lets nobody reach what
+ * is outside that one, so a message that has to be read or answered belongs inside.
  */
-export function useTopDialog(): HTMLDialogElement | null {
+export function useOpenDialogs(): readonly HTMLDialogElement[] {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => open.at(-1) ?? null,
+    () => open,
   );
 }
 
@@ -198,8 +198,33 @@ export function ConfirmDialog({
   );
 }
 
-/** Asks before typed text is lost, whichever way out of a form is taken. */
-export function useUnsaved(changed: boolean, close: () => void) {
+type OpenForm = { hasChanges: () => boolean; close: () => void; ask: (go: () => void) => void };
+/** The forms in open dialogs, the topmost last. */
+const openForms = new Map<symbol, OpenForm>();
+
+/**
+ * Runs something that did not come from the open form, such as the button of a message. It can close
+ * or replace the form, so each one with unsaved text asks its usual question first.
+ */
+export function runPastForms(run: () => void, passed: readonly OpenForm[] = []): void {
+  const form = [...openForms.values()]
+    .reverse()
+    .find((each) => !passed.includes(each) && each.hasChanges());
+  if (!form) {
+    run();
+    return;
+  }
+  form.ask(() => {
+    form.close();
+    runPastForms(run, [...passed, form]);
+  });
+}
+
+/**
+ * Asks before typed text is lost, whichever way out of a form is taken. A form `inPage` keeps its
+ * text when another page opens, so only its own buttons ask.
+ */
+export function useUnsaved(changed: boolean, close: () => void, inPage = false) {
   const [next, setNext] = useState<() => void>();
   useAskBeforeClosing(changed);
   // A date that is half filled in is known only to its field.
@@ -207,7 +232,24 @@ export function useUnsaved(changed: boolean, close: () => void) {
     [...document.querySelectorAll<HTMLInputElement>("dialog[open] input[type=date]")].some(
       (field) => field.validity.badInput,
     );
-  const leave = (go: () => void) => (changed || hasHalfDate() ? setNext(() => go) : go());
+  const hasChanges = () => changed || hasHalfDate();
+  const leave = (go: () => void) => (hasChanges() ? setNext(() => go) : go());
+  const latest = useRef({ hasChanges, close });
+  useLayoutEffect(() => {
+    latest.current = { hasChanges, close };
+  });
+  useLayoutEffect(() => {
+    if (inPage) return undefined;
+    const form = Symbol("form");
+    openForms.set(form, {
+      hasChanges: () => latest.current.hasChanges(),
+      close: () => latest.current.close(),
+      ask: (go) => setNext(() => go),
+    });
+    return () => {
+      openForms.delete(form);
+    };
+  }, [inPage]);
   return {
     close: () => leave(close),
     /** What a link to another page needs. One that opens in a new tab leaves the form alone. */

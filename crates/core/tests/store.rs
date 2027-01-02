@@ -8,8 +8,8 @@
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use jobhelm_core::{
     Application, ApplicationDraft, ApplicationUpdate, BoardOutcome, Decision, Duplicate,
-    FoundThrough, ImportDone, Imported, JobQuery, Level, Locations, PersonDraft, Posting,
-    ReadPostings, Reply, Signal, SourceVerdict, Stage, StageChange, Store, StoreError, Workplace,
+    FoundThrough, ImportDone, Imported, JobQuery, Level, Locations, PersonDraft, Posting, Reply,
+    Signal, SourceVerdict, Stage, StageChange, Store, StoreError, Workplace,
 };
 
 const BOARD: &str = "greenhouse:acme";
@@ -1243,19 +1243,18 @@ fn the_store_can_move_between_threads() {
 // Pay and jobs the user adds
 
 #[test]
-fn pay_is_kept_as_written_and_can_be_asked_for() {
+fn only_published_pay_is_shown_and_can_be_asked_for() {
     let mut store = Store::in_memory().unwrap();
-    let paid = Posting {
-        description: "Salary: £28,000 - £32,000 per year".into(),
+    let published = Posting {
+        pay: Some("GBP 28,000 to 32,000 a year".into()),
         ..posting("1", "Nurse")
     };
+    let described = Posting {
+        description: "Salary: £28,000 - £32,000 per year".into(),
+        ..posting("2", "Cook")
+    };
     store
-        .record_board(
-            BOARD,
-            &[paid.clone(), posting("2", "Cook")],
-            true,
-            days_ago(2),
-        )
+        .record_board(BOARD, &[published.clone(), described], true, days_ago(2))
         .unwrap();
     let states_pay = JobQuery {
         states_pay: true,
@@ -1263,17 +1262,15 @@ fn pay_is_kept_as_written_and_can_be_asked_for() {
     };
     let page = store.jobs(&states_pay).unwrap();
     assert_eq!(page.total, 1);
-    assert_eq!(
-        page.items[0].posting.pay.as_deref(),
-        Some("£28,000 - £32,000 per year")
-    );
+    assert_eq!(page.items[0].posting.title, "Nurse");
+    assert_eq!(page.items[0].posting.pay, published.pay);
 
-    let unpaid = Posting {
-        description: "Competitive salary".into(),
-        ..paid
+    let unpublished = Posting {
+        pay: None,
+        ..published
     };
     store
-        .record_board(BOARD, &[unpaid], false, days_ago(1))
+        .record_board(BOARD, &[unpublished], false, days_ago(1))
         .unwrap();
     assert_eq!(store.jobs(&states_pay).unwrap().total, 0);
 }
@@ -1396,26 +1393,14 @@ fn a_job_added_from_an_unwatched_board_stays_open() {
     let mut store = Store::in_memory().unwrap();
     let all = [posting("1", "Nurse"), posting("2", "Cook")];
     store
-        .record_unwatched(
-            BOARD,
-            &ReadPostings::new(all.to_vec()),
-            true,
-            None,
-            days_ago(3),
-        )
+        .record_unwatched(BOARD, &all, true, None, days_ago(3))
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), [""; 0]);
     store.add_job(&all[0], days_ago(3)).unwrap();
 
     // Read again for another job, after the first one was taken down.
     store
-        .record_unwatched(
-            BOARD,
-            &ReadPostings::new(all[1..].to_vec()),
-            true,
-            Some(days_ago(3)),
-            days_ago(1),
-        )
+        .record_unwatched(BOARD, &all[1..], true, Some(days_ago(3)), days_ago(1))
         .unwrap();
     assert_eq!(titles(&store, &JobQuery::default()), ["Nurse"]);
     store.reopen_board(BOARD, days_ago(1)).unwrap();
@@ -1855,10 +1840,7 @@ fn a_file_from_the_first_version_keeps_everything() {
     let jobs = store.jobs(&JobQuery::default()).unwrap();
     assert_eq!(jobs.total, 2);
     let nurse = store.job_by_url("https://jobs.example/1").unwrap().unwrap();
-    assert_eq!(
-        nurse.posting.pay.as_deref(),
-        Some("£28,000 - £32,000 per year")
-    );
+    assert_eq!(nurse.posting.pay, None);
     let application = store.applications().unwrap().remove(0);
     assert_eq!(application.draft.job_id, Some(nurse.id));
     assert_eq!(application.draft.stage, Stage::Interview);

@@ -44,4 +44,4 @@ pub use client::{BoardRead, Client};
 pub use directory::search_directory;
 pub use error::SourceError;
 pub use level::{LEVEL_RULE, level_of};
-pub use place::{CountryCode, Match, Place, matches, place_of};
+pub use place::{CountryCode, Match, Place, Wanted, matches, place_of, wanted_of};

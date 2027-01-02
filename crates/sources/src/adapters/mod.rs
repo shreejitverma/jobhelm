@@ -21,6 +21,7 @@ use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::Value;
 use url::Url;
 
+use crate::fold::fold;
 use crate::place::says_remote;
 use crate::{Board, BoardRead, Client, SourceError, level_of, text};
 
@@ -320,7 +321,16 @@ fn workplace_in(location: &str) -> Option<Workplace> {
             .split(|c: char| !c.is_alphanumeric())
             .any(|part| part == word)
     };
-    if says("hybrid") {
+    let words = format!(
+        " {} ",
+        fold(&location)
+            .replace(" a week ", " ")
+            .replace(" per week ", " ")
+    );
+    let is_partly = ["day", "days", "part", "partly", "partially"]
+        .iter()
+        .any(|word| words.contains(&format!(" {word} remote ")));
+    if says("hybrid") || is_partly {
         Some(Workplace::Hybrid)
     } else if is_remote {
         Some(Workplace::Remote)

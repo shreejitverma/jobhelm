@@ -175,13 +175,27 @@ pub fn check_facts(text: &str, sources: &[&str]) -> Vec<FactWarning> {
 
     found.sort_by_key(|(start, _, _)| *start);
     let mut seen = HashSet::new();
+    let source_lower = source.to_lowercase();
     found
         .into_iter()
         .filter(|(_, _, text)| seen.insert(text.to_lowercase()))
-        .map(|(_, kind, text)| FactWarning {
-            kind,
-            message: format!("\"{text}\" is not in your CV. Keep it only if it is true."),
-            text,
+        .map(|(_, kind, text)| {
+            let is_term = matches!(
+                kind,
+                FactKind::Qualification | FactKind::Tool | FactKind::Skill
+            );
+            let message = if is_term && is_quoted(&text, &source_lower) {
+                format!(
+                    "\"{text}\" may mean something else in your CV. Keep it only if it is true."
+                )
+            } else {
+                format!("\"{text}\" is not in your CV. Keep it only if it is true.")
+            };
+            FactWarning {
+                kind,
+                text,
+                message,
+            }
         })
         .collect()
 }
@@ -201,12 +215,22 @@ fn check_terms(text: &str, source: &str, found: &mut Vec<(usize, FactKind, Strin
         // A needless warning costs a look, and a missed one can cost the job, so a claim that
         // says more than the source is not let through.
         let is_supported = known.iter().any(|other| other.shows(&term));
+        // "Boston, MA" in the source is no degree, so letters like these need the word before
+        // them to be the same too.
+        let quote = if term.doubtful {
+            let before = text[..term.start].trim_end();
+            let word = before.split_whitespace().next_back();
+            word.map_or("", |word| &text[before.len() - word.len()..term.end])
+        } else {
+            written
+        };
         // These are most often something else in a source that does not show them: an initial, a
         // grade, or a verb.
         let is_quoted = !matches!(written, "C" | "R" | "Go")
+            && !quote.is_empty()
             && *quoted
-                .entry(written)
-                .or_insert_with(|| is_quoted(written, &source_lower));
+                .entry(quote)
+                .or_insert_with(|| is_quoted(quote, &source_lower));
         if !is_supported && !is_quoted {
             let kind = match term.kind {
                 TermKind::Qualification => FactKind::Qualification,
@@ -669,6 +693,30 @@ mod tests {
             ("Led triage.", FactKind::Skill, "triage"),
         ] {
             assert_eq!(found(text), [(kind, words.to_owned())], "{text}");
+        }
+    }
+
+    #[test]
+    fn letters_that_mean_something_else_in_the_cv_are_flagged() {
+        for (cv, text, words) in [
+            ("Ana Ruiz, Boston, MA", "I hold an MA.", "MA"),
+            ("Ana Ruiz, Baltimore, MD", "I am an MD.", "MD"),
+            ("Little Rock, AR 72201", "I know AR well.", "AR"),
+            ("AP Biology teacher", "I did AP for two years.", "AP"),
+        ] {
+            let warnings = check_facts(text, &[cv]);
+            let warning = warnings.iter().find(|warning| warning.text == words);
+            let message = warning.map(|warning| warning.message.as_str());
+            assert!(
+                message.is_some_and(|message| message.contains("may mean something else")),
+                "{cv}: {text}: {warnings:?}"
+            );
+        }
+        for (cv, text) in [
+            ("Ana Ruiz, Boston, MA", "I live in Boston, MA."),
+            ("MA History, Leeds", "I have an MA in History."),
+        ] {
+            assert_eq!(check_facts(text, &[cv]), [], "{cv}: {text}");
         }
     }
 

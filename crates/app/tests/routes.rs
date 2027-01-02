@@ -1355,7 +1355,7 @@ async fn a_job_from_anywhere_else_is_kept_as_text() {
     let job = added["job"].clone();
     assert_eq!(
         (&job["level"], &job["pay"]),
-        (&json!("senior"), &json!("£30,000 per year"))
+        (&json!("senior"), &json!(null))
     );
     assert_eq!(job["added_by_user"], true);
 
@@ -1539,6 +1539,32 @@ async fn the_jobs_of_a_removed_employer_stay_closed_when_it_is_gone() {
 }
 
 #[tokio::test]
+async fn a_kept_job_stays_open_when_following_its_employer_fails() {
+    let desk = Desk::new();
+    let postings = [posting("1", "Nurse"), posting("2", "Cook")];
+    desk.app
+        .with_store(move |store| {
+            let now = Timestamp::now();
+            store.record_unwatched("greenhouse:acme", &postings, true, None, now)?;
+            store.add_job(&postings[0], now)
+        })
+        .await
+        .unwrap();
+    let open = async || names(&desk.get("/api/jobs").await.json()["items"], "title");
+    assert_eq!(open().await, ["Nurse"]);
+    desk.board(
+        "greenhouse:acme",
+        Err(SourceError::NotFound {
+            board: "greenhouse:acme".into(),
+        }),
+    );
+    let added = desk.post("/api/boards", json!({ "url": "greenhouse:acme" }));
+    assert_eq!(added.await.status, StatusCode::NOT_FOUND);
+    assert_eq!(open().await, ["Nurse"]);
+    assert_eq!(desk.get("/api/boards").await.json(), json!([]));
+}
+
+#[tokio::test]
 async fn a_board_without_jobs_raises_a_question_and_closes_nothing() {
     let desk = Desk::new();
     desk.board(
@@ -1690,6 +1716,35 @@ async fn remote_jobs_are_found_by_the_workplace_too() {
         titles.sort_unstable();
         assert_eq!(titles, found, "{place}");
         assert_eq!(page["unclear"], 0, "{place}");
+    }
+}
+
+#[tokio::test]
+async fn hybrid_work_is_never_surely_remote() {
+    let desk = Desk::new();
+    let at = |id: &str, location: &str, workplace: Workplace| Posting {
+        location: location.into(),
+        workplace: Some(workplace),
+        ..posting(id, id)
+    };
+    let postings = [
+        at("leeds", "Hybrid Remote - Leeds, UK", Workplace::Hybrid),
+        at("uk", "Hybrid Remote - UK", Workplace::Hybrid),
+        at("office", "Remote or Leeds", Workplace::OnSite),
+    ];
+    desk.app
+        .with_store(move |store| {
+            store.record_board("greenhouse:acme", &postings, true, Timestamp::now())
+        })
+        .await
+        .unwrap();
+    for (place, total, unclear) in [("remote", 3, 3), ("Edinburgh", 3, 3), ("Leeds", 3, 1)] {
+        let page = desk.get(&format!("/api/jobs?place={place}")).await.json();
+        assert_eq!(
+            (&page["total"], &page["unclear"]),
+            (&json!(total), &json!(unclear)),
+            "{place}"
+        );
     }
 }
 

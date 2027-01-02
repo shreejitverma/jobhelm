@@ -705,11 +705,17 @@ fn a_text_that_repeats_itself_does_not_hang() {
         "C 2019 - 2021 ",
         "calender ",
         "20 \u{b0}C ",
+        "French ",
+        "Ruby Patel | ",
     ] {
         let text: String = piece.chars().cycle().take(60_000).collect();
         for (cv, job) in [
             (cook.clone(), Some(text.as_str())),
             (from_text(&text).unwrap(), None),
+            (
+                from_text(&text).unwrap(),
+                Some("Requirements\n- Fluent French, MIG welding, SQL and a degree\n"),
+            ),
         ] {
             let start = std::time::Instant::now();
             let _ = review(&cv, job);

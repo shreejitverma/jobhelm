@@ -67,7 +67,7 @@ static REJECTION: Pattern = Pattern::new(
     | \b(mov\w+ | go(ing | ne)? | went | proceed\w* | progress\w*)\ (forward\ |ahead\ )?with\ (an)?(other | different | stronger | alternative | internal | some\ other | the\ other)?\ ?(more\ (experienced | suitable | qualified)\ )?(candidate | applicant | individual)s?\b
     | \b(mov\w+ | go(ing | ne)? | went | proceed\w* | progress\w* | continu\w+)\ (forward\ |ahead\ )?with\ (candidates? | applicants? | someone | people)\ (else | who | whose | that | with)\b
     | \b(in | go(ing | ne)? | mov\w+ | took | taken)\ (in\ )?(a | another)\ different\ direction\b | \b(in | go(ing)?)\ another\ direction\b
-    | \b(not | won't | unable\ to | cannot | can't)\ (be\ )?(able\ to\ )?(invit(e | ing) | interview(ing)? | shortlist(ing)? | select(ing)? | hir(e | ing) | offer(ing)?)\ you\ (to | for | an?\b | the\b | on\ this | at\ this)
+    | \b(not | won't | unable\ to | cannot | can't)\ (be\ )?(able\ to\ )?(invit(e | ing) | interview(ing)? | shortlist(ing)? | select(ing)? | hir(e | ing))\ you\ (to | for | an?\b | the\b | on\ this | at\ this)
     | \b(have | has | had)\ (now\ |already\ |since\ |just\ |recently\ )*(filled | appointed\ (someone\ )?(to | for))\ (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\b
     | \b(chosen | selected | decided | offered | appointed | pursu\w+ | hired | shortlisted | favou?r\ of)\b.{0,60}\b(another | other | different | stronger | internal | more\ (suitable | qualified | experienced))\ (candidate | applicant | individual)s?\b
     | \b(candidates? | applicants? | others | someone)\ (who | whose)\b.{0,60}\b(more\ closely | closer | better | more\ relevant | stronger)\b
@@ -77,10 +77,10 @@ static REJECTION: Pattern = Pattern::new(
     | \b(position | role | vacancy | post | job | opening)\ is\ no\ longer\ available\b
     | \b(sorry | unfortunately | afraid)[,:]?\ ((but | that | to | say | tell | inform | you)\ )*((we\ have | we've)\ (now\ |already\ |since\ |just\ |recently\ )*closed\ (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)
         | (this | the | our | that)\ (\w+\ ){0,2}(position | role | vacancy | post | job | opening)\ has\ (now\ |already\ |since\ |just\ |recently\ )*(been\ )?closed)\ ?[.!]?$
-    | \bregret\ to\ (inform | advise | tell | say | let | notify)\b | \bregret\ that\ (we | your | you)\b
-    | \b(unable | not\ able | not\ in\ a\ position | not\ going)\ to\ (offer | extend)\b.{0,30}\b(position | role | job | post | place | offer | interview | employment | internship | placement | apprenticeship)\b
-    | \b(withdraw(ing | n)? | rescind\w*)\ (the | our | your | this)\ (\w+\ )?offer\b | \boffer\ (\w+\ ){0,6}been\ (withdrawn | rescinded)\b
-    | \bnot\ (be\ )?(offering | extending | making)\ (you\ )?(an?\ |the\ )?(offer | position | role | job | place | interview)\b
+    | \bregret\b.{0,60}\byour\ (application | candidacy)\b
+    | \b(unable\ to | not\ able\ to | not\ in\ a\ position\ to | not\ going\ to | cannot | can't | won't | not)\ (be\ )?(able\ to\ )?(offer(ing)? | extend(ing)?)\ you\ ((an? | the | this | that | any)\ ([\w-]+\ ){0,2})?(position | role | job | post | place | offer | interview | employment | internship | placement | apprenticeship)\b
+    | \b((have | had | need | obliged | forced | sorry | regret | decided)\ to\ (withdraw | rescind) | (have | has | are | am)\ (now\ )?(withdrawn | withdrawing | rescinded | rescinding))\ (the | our | your | this)\ (\w+\ )?offer\b
+    | \boffer\ (\w+\ ){0,6}been\ (withdrawn | rescinded)\b | \bnot\ (be\ )?making\ (you\ )?(an?\ |the\ )?offer\b
     | \b(decided | chosen | elected)\ not\ to\ (move | proceed | progress | pursue | continue | take | advance | offer | interview | invite | extend)\b
     | \b(don't | do\ not)\ (think | feel | believe)\b.{0,40}\b(right | good | strong | best)\ (fit | match)\b
     | \b(pursuing | prioriti[sz]ing | focus(ing)?\ on)\ (other\ )?(candidates | applicants)\b
@@ -88,12 +88,12 @@ static REJECTION: Pattern = Pattern::new(
 );
 /// A plan changed or new applications are refused, but this one goes on.
 static REJECTION_TRAP: Pattern = Pattern::new(
-    r"\b(reschedul\w* | postpon\w* | another\ (date | time | day) | different\ (date | time | day) | sponsor\w* | relocation | technical\ issue
+    r"\b(reschedul\w* | postpon\w* | another\ (date | time | day) | (different | alternative)\ (interview\ )?(date | time | day | slot)s? | expenses | sponsor\w* | relocation | technical\ issue
         | (cannot | can't | unable\ to | not\ able\ to)\ (proceed | progress | continue | move | take | go | consider)\b.{0,80}\b(until | unless | without) | application\ (window | period | deadline)
         | no\ longer\ available\ (to | for | on | online))\b",
 );
 static REJECTION_SUBJECT: Pattern = Pattern::new(
-    r"\b(unsuccessful | not\ (been\ )?(selected | successful | shortlisted) | regret | (position | role | vacancy)\ (has\ been\ |is\ )?filled
+    r"\b(unsuccessful | not\ (been\ )?(selected | successful | shortlisted) | (position | role | vacancy)\ (has\ been\ |is\ )?filled
         | application\ (was\ |has\ been\ )?(declined | rejected))\b",
 );
 
@@ -183,11 +183,11 @@ static ALL: [&Pattern; 21] = [
 
 /// Judges what a job message says, from its subject and the start of its text.
 ///
-/// The most important reading wins: an offer, then a rejection, a test, an
-/// interview, and a receipt. A text that offers and refuses, as when a place in a
-/// talent pool softens a no, is left to the user. A subject that says "offer" gives way to a body
-/// that says no. English phrasing is understood; anything else is
-/// [`Signal::Other`], which changes nothing until the user decides.
+/// The most important reading wins: an offer, a test, an interview, and a
+/// receipt. A no counts only when nothing next to it is about an offer, a test,
+/// or an interview. Otherwise the user reads it. A place in a talent pool is no
+/// offer, so a no that it softens stays one. English phrasing is understood;
+/// anything else is [`Signal::Other`], which changes nothing until the user decides.
 #[must_use]
 pub fn classify(subject: &str, body: &str) -> Signal {
     let subject = tidy(subject);
@@ -196,25 +196,27 @@ pub fn classify(subject: &str, body: &str) -> Signal {
     let titled =
         |pattern: &Pattern, trap: &Pattern| pattern.is_match(&subject) && !trap.is_match(&subject);
 
+    // "We cannot invite you to an interview" is no sign of one.
+    let says =
+        |test: &dyn Fn(&str) -> bool| any(&|sentence| test(sentence) && !is_rejection(sentence));
+    let next = if says(&is_offer) || titled(&OFFER_SUBJECT, &OFFER_SUBJECT_TRAP) {
+        Some(Signal::Offer)
+    } else if says(&is_assessment) {
+        Some(Signal::Assessment)
+    } else if says(&is_interview) {
+        Some(Signal::Interview)
+    } else if titled(&ASSESSMENT_SUBJECT, &ASSESSMENT_SUBJECT_TRAP) {
+        Some(Signal::Assessment)
+    } else if titled(&INTERVIEW_SUBJECT, &INTERVIEW_SUBJECT_TRAP) {
+        Some(Signal::Interview)
+    } else {
+        None
+    };
     let refuses = any(&is_rejection) || REJECTION_SUBJECT.is_match(&subject);
-    if any(&is_offer) {
-        if refuses {
-            Signal::Other
-        } else {
-            Signal::Offer
-        }
+    if let Some(next) = next {
+        if refuses { Signal::Other } else { next }
     } else if refuses {
         Signal::Rejection
-    } else if titled(&OFFER_SUBJECT, &OFFER_SUBJECT_TRAP) {
-        Signal::Offer
-    } else if any(&is_assessment) {
-        Signal::Assessment
-    } else if any(&is_interview) {
-        Signal::Interview
-    } else if titled(&ASSESSMENT_SUBJECT, &ASSESSMENT_SUBJECT_TRAP) {
-        Signal::Assessment
-    } else if titled(&INTERVIEW_SUBJECT, &INTERVIEW_SUBJECT_TRAP) {
-        Signal::Interview
     } else if any(&|sentence| RECEIVED.is_match(sentence)) || RECEIVED_SUBJECT.is_match(&subject) {
         Signal::Received
     } else {
@@ -268,6 +270,7 @@ const OF_A_JOB: &[&str] = &[
     "alerts",
     "search",
     "shadowing",
+    "opportunity",
     "opportunities",
     "centre",
     "center",

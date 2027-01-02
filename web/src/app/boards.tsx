@@ -5,6 +5,7 @@ import type { BoardStatus, StarterBoard } from "../api/types.ts";
 import { formatAgo, formatRelativeDay, formatTime, today } from "../lib/format.ts";
 import { keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton, LinkButton } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/dialog.tsx";
@@ -221,6 +222,7 @@ export function AddBoard() {
   const [{ url, company }, setBoard] = useKept("board", NO_BOARD);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const isShown = useShown();
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
@@ -245,7 +247,8 @@ export function AddBoard() {
       }));
       await invalidate("boards", "jobs");
     } catch (failure) {
-      setError(messageOf(failure));
+      if (isShown.current) setError(messageOf(failure));
+      else notify.problem(messageOf(failure));
     } finally {
       setBusy(false);
     }

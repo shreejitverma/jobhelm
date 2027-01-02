@@ -35,9 +35,10 @@ const stages: Record<Stage, string> = {
 const levels: Record<Level, string> = {
   intern: "Internship",
   entry: "Entry level",
+  // Only jobs that an older version stored have this one.
   mid: "Some experience",
   senior: "Senior",
-  lead: "Lead or manager",
+  lead: "Head or director",
 };
 
 const workplaces: Record<Workplace, string> = {
@@ -52,7 +53,7 @@ const signals: Record<Signal, string> = {
   interview: "Looks like an interview invitation",
   offer: "Looks like an offer",
   rejection: "Looks like a no",
-  other: "Not sure what this means",
+  other: "Please read this one yourself",
 };
 
 const severities: Record<CvSeverity, string> = {
@@ -259,7 +260,9 @@ export const m = {
         : `${figure.format(n)} jobs that do not state a level are shown after the others.`,
     showUnstated: "Show them",
     hideUnstated: "Hide them",
-    statesPay: "Says what it pays",
+    statesPay: "Employer published the pay",
+    placeHint:
+      'Nearby towns and parts of a city have names of their own. Type them too, such as "Leeds or Bradford".',
     upFor: (days: number) =>
       days > 365 ? "Up for more than a year" : `Up for ${count(days, "day", "days")}`,
     oldHint:
@@ -517,7 +520,7 @@ export const m = {
 
   backup: {
     title: "Save a backup",
-    body: "One file with everything in JobHelm, except passwords and keys. Keep it somewhere else, such as a USB stick.",
+    body: 'One file with everything in JobHelm, except passwords, keys, and what you chose under "What you want". Keep it somewhere else, such as a USB stick.',
     save: "Save a backup",
     saving: "Saving...",
     saved: "Your backup is ready in Downloads.",
@@ -539,7 +542,7 @@ export const m = {
     previous: "What you had before is in this file:",
     reconnectTitle: "To connect again",
     reconnectWhy:
-      "A backup never holds passwords or keys, and JobHelm only sends them to the place they were entered for. So these need to be connected again. Everything else is back.",
+      'A backup never holds passwords or keys, and JobHelm only sends them to the place they were entered for. So these need to be connected again. What you chose under "What you want" is in no backup either. Everything else is back.',
     ai: "AI help",
     connect: "Connect",
     connectLabel: (what: string) => `Connect ${what}`,
@@ -593,6 +596,8 @@ export const m = {
     urlInvalid: "Use a full link that starts with https:// or http://",
     nextActionRequired: "Add what to do on that day, or clear the date.",
     missing: "This application is no longer here.",
+    goneWhileTyping:
+      "This application was deleted somewhere else, so this cannot be saved. What you typed is still here. Copy what you need.",
     changedElsewhere: (company: string) =>
       `${company} changed somewhere else, so this was not saved. You now see it as it is. Make your change again if you still want it.`,
     keptSinceAdded: (company: string) =>
@@ -685,6 +690,10 @@ export const m = {
     pasteInstead: "No file? Paste the text",
     pasteCvLabel: "Text of your CV",
     pasteCvButton: "Use this text",
+    pastedLeft:
+      "You pasted this text before, and it is not saved. Add it as another CV, or discard it.",
+    pastedDiscard: "Discard it",
+    aiDiscard: "Discard the draft",
     addAnother: "Add another CV",
     which: "Which CV?",
     main: "Main CV",
@@ -878,7 +887,8 @@ export const m = {
     textHint: "One job title or skill works best.",
     place: "Where do you want to work?",
     placePlaceholder: "For example: Leeds, Ontario, or remote",
-    placeHint: "A city, a region, or a country.",
+    placeHint:
+      'A city, a region, or a country. Type nearby towns and parts of a city too, with "or" between them.',
     saved: "Saved. Today now shows jobs like this.",
   },
 

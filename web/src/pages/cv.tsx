@@ -15,7 +15,7 @@ import type {
 import { AiHelp } from "../app/ai-help.tsx";
 import { Conflict } from "../app/conflict.tsx";
 import { useApplications, useCv, useCvs } from "../app/data.ts";
-import { CvFileButton, UploadArea } from "../app/upload.tsx";
+import { CvFileButton, PastedCv, UploadArea } from "../app/upload.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
 import { forget, forgetAllOf, forgetSaved, keep, keptValue, useKept } from "../lib/kept.ts";
 import { navigate, useRoute } from "../lib/router.ts";
@@ -53,7 +53,10 @@ export function CvPage() {
               }
             />
             {chosen ? (
-              <Workspace key={chosen.id} info={chosen} all={all} />
+              <>
+                <PastedCv />
+                <Workspace key={chosen.id} info={chosen} all={all} />
+              </>
             ) : (
               <div className="max-w-2xl">
                 <UploadArea />
@@ -403,7 +406,7 @@ function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
     forget(key);
     onClose();
   };
-  const unsaved = useUnsaved(text !== from.text, close);
+  const unsaved = useUnsaved(text !== from.text, close, true);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();

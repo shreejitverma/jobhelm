@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
-use jobhelm_core::{BoardOutcome, Posting, ReadPostings, Store, StoreError};
+use jobhelm_core::{BoardOutcome, Posting, Store, StoreError};
 use jobhelm_sources::{CatalogEntry, SourceError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -211,22 +211,23 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
     let saved_key = key.clone();
-    let statuses_before = app
+    let (statuses_before, reopened) = app
         .with_store(move |store| {
             store.at_once(|store| {
                 let setting = format!("{WATCHED}{saved_key}");
                 let before: Option<Watched> = store.get(&setting)?;
                 let company = company.or(before.clone().and_then(|before| before.company));
                 store.put(&setting, &Watched { company })?;
+                let mut reopened = Vec::new();
                 // It may have been removed so recently that it cannot be read yet.
                 let log_key = format!("{LOG}{saved_key}");
                 if let Some(mut log) = store.get::<Log>(&log_key)?
                     && let Some(removed_at) = log.removed_at.take()
                 {
-                    store.reopen_board(&saved_key, removed_at)?;
+                    reopened = store.reopen_board(&saved_key, removed_at)?;
                     store.put(&log_key, &log)?;
                 }
-                Ok(before)
+                Ok((before, reopened))
             })
         })
         .await?;
@@ -235,7 +236,7 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
     let was_new = statuses_before.is_none();
     let read = read_one(app.clone(), key.clone()).await?;
     if read.is_gone && was_new {
-        forget(app, key).await?;
+        forget(app, key, reopened).await?;
         return Err(Problem::new(
             Kind::NotFound,
             "This employer's job page is not there any more. It may have moved to another system. \
@@ -249,17 +250,22 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
         .ok_or_else(|| Problem::from(StoreError::NotFound("board")))
 }
 
-/// Takes back following a board that turned out not to be there.
-async fn forget(app: &App, key: String) -> Result<(), Problem> {
-    app.with_store(move |store| store.at_once(|store| unfollow(store, &key)))
-        .await
+/// Takes back following a board that turned out not to be there. A job that the
+/// user kept from it was open before, and stays open.
+async fn forget(app: &App, key: String, reopened: Vec<i64>) -> Result<(), Problem> {
+    app.with_store(move |store| {
+        store.at_once(|store| {
+            let now = Timestamp::now();
+            store.close_jobs(&reopened, now)?;
+            unfollow(store, &key, now)
+        })
+    })
+    .await
 }
 
-/// Stops following a board and closes its jobs. What is kept about it stops a
-/// board that is added again from being read too often.
-fn unfollow(store: &mut Store, key: &str) -> Result<(), StoreError> {
-    let now = Timestamp::now();
-    store.close_board(key, now)?;
+/// Stops following a board, whose jobs were closed at `now`. What is kept about it
+/// stops a board that is added again from being read too often.
+fn unfollow(store: &mut Store, key: &str, now: Timestamp) -> Result<(), StoreError> {
     let log_key = format!("{LOG}{key}");
     let mut log: Log = store.get(&log_key)?.unwrap_or_default();
     log.removed_at = Some(now);
@@ -326,7 +332,9 @@ pub async fn remove(app: &App, key: String) -> Result<(), Problem> {
             if store.get::<Watched>(&format!("{WATCHED}{key}"))?.is_none() {
                 return Err(StoreError::NotFound("board"));
             }
-            unfollow(store, &key)
+            let now = Timestamp::now();
+            store.close_board(&key, now)?;
+            unfollow(store, &key, now)
         })
     })
     .await
@@ -476,14 +484,12 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
         Claim::Leave(read) => return Ok(read),
     };
     let board = app.services().read_board(&key, company.as_deref()).await;
-    // Long texts are looked through before the store is locked.
     let mut postings = Vec::new();
     let board = board.map(|mut board| {
         postings = std::mem::take(&mut board.postings);
         board
     });
     let company = single_company(&postings);
-    let postings = blocking(move || ReadPostings::new(postings)).await?;
     let is_feed = rules.is_some_and(|rules| rules.is_feed);
     app.with_store(move |store| {
         store.at_once(|store| {
@@ -502,7 +508,7 @@ async fn read_board(app: &App, key: String) -> Result<Read, Problem> {
                     // A feed is never complete, and that is no failure.
                     let complete = board.complete && !is_feed && board.problem.is_none();
                     let outcome = if is_watched {
-                        store.record_read(&key, &postings, complete, now)?
+                        store.record_board(&key, &postings, complete, now)?
                     } else {
                         // It was read for one job, or removed in the meantime. Its jobs
                         // are kept as those of a removed board are.

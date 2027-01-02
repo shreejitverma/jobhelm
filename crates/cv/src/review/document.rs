@@ -689,29 +689,30 @@ impl<'a> Document<'a> {
     /// before it, had ended.
     /// Study, volunteering, and a break that is written down all fill the time between.
     pub(super) fn gap(&self) -> Option<usize> {
-        let mut spans: Vec<(i32, i32, usize)> = self
+        let mut spans: Vec<(i32, i32, Option<usize>)> = self
             .ranges
             .iter()
             .filter(|(_, range)| range.start <= range.end)
-            .map(|(line, range)| (range.start, range.end, *line))
+            .map(|(line, range)| (range.start, range.end, Some(*line)))
             .collect();
-        // "Temp chef, 2013" says that the person did something that year.
+        // "Temp chef, 2013" says that the person did something that year, and "Served 2000
+        // guests" is no job, so a single number only fills time.
         let has_range = |line: usize| self.ranges.iter().any(|(ranged, _)| *ranged == line);
         for (index, line) in self.lines.iter().enumerate() {
             if !has_range(index) {
                 let dates = dates::find(line.text).into_iter();
-                spans.extend(dates.map(|date| (date.first_month, date.last_month, index)));
+                spans.extend(dates.map(|date| (date.first_month, date.last_month, None)));
             }
         }
         spans.sort_unstable();
         let mut until: Option<i32> = None;
         let mut had_job = false;
         for (start, end, line) in spans {
-            let is_job = self.section_of(line) == Section::Experience;
-            if is_job && had_job && until.is_some_and(|until| start - until > 12) {
-                return Some(line);
+            let job = line.filter(|line| self.section_of(*line) == Section::Experience);
+            if job.is_some() && had_job && until.is_some_and(|until| start - until > 12) {
+                return job;
             }
-            had_job |= is_job;
+            had_job |= job.is_some();
             until = Some(until.map_or(end, |until| until.max(end)));
         }
         None
@@ -1106,6 +1107,13 @@ mod tests {
         let chef = "Experience\nCook, 2010 - 2012\nTemp chef, 2013\nBaker, 2014 - 2020";
         assert_eq!(gap(chef), None);
         assert!(gap(&chef.replace("Temp chef, 2013\n", "")).is_some());
+        for point in [
+            "Served 2000 guests a week",
+            "Ran 40 servers on Windows Server 2008",
+        ] {
+            let one = format!("Experience\nCook, Blue Door, 2019 - 2021\n- {point}");
+            assert_eq!(gap(&one), None, "{point}");
+        }
     }
 
     #[test]

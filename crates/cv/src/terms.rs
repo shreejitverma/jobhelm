@@ -59,6 +59,7 @@ impl FoundTerm {
 struct Spelling {
     name: &'static str,
     form: &'static str,
+    written: &'static str,
     kind: TermKind,
     broad: bool,
     /// The exact characters needed, when capitals decide the meaning, as in `Go` or `IV`.
@@ -101,6 +102,7 @@ static TERMS: LazyLock<HashMap<String, Vec<Spelling>>> = LazyLock::new(|| {
                     .push(Spelling {
                         name,
                         form,
+                        written: spelling.trim_start_matches(['=', '?']),
                         kind,
                         broad: broad && form == name,
                         exact,
@@ -112,6 +114,29 @@ static TERMS: LazyLock<HashMap<String, Vec<Spelling>>> = LazyLock::new(|| {
     }
     terms
 });
+
+/// Every way to write each term, by its general name, with the form it stands for.
+static SPELLINGS: LazyLock<HashMap<&'static str, Vec<(&'static str, &'static str)>>> =
+    LazyLock::new(|| {
+        let mut all: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+        for spelling in TERMS.values().flatten() {
+            let spellings = all.entry(spelling.name).or_default();
+            spellings.push((spelling.form, spelling.written));
+        }
+        all
+    });
+
+/// The ways to write a term and its narrower forms, each with the form it stands for.
+pub(crate) fn spellings(name: &str) -> &'static [(&'static str, &'static str)] {
+    SPELLINGS.get(name).map_or(&[], Vec::as_slice)
+}
+
+/// True for the name of a language that people speak.
+pub(crate) fn names_a_language(word: &str) -> bool {
+    TERMS
+        .get(&key(word))
+        .is_some_and(|spellings| spellings.iter().any(|spelling| spelling.is_language))
+}
 
 /// Words that are also everyday words. At the start of a sentence their capital says nothing.
 const EVERYDAY: &[&str] = &[

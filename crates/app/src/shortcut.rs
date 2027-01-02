@@ -46,7 +46,9 @@ fn failed(error: &io::Error) -> Problem {
 pub fn create(target: &Target, folders: &Folders) -> Result<&'static str, Problem> {
     if cfg!(target_os = "macos") {
         mac::create(target, &folders.home)?;
-        Ok("JobHelm is in your Applications folder. Open it from there, or search for JobHelm.")
+        Ok(
+            "JobHelm is one of your apps now. Search for JobHelm to open it. It is in the Applications folder inside your home folder.",
+        )
     } else if cfg!(windows) {
         windows::create(target, folders)?;
         Ok("JobHelm is in your Start menu.")
