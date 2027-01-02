@@ -685,7 +685,9 @@ async fn copies_that_a_crash_left_behind_are_removed_at_the_next_start() {
 
     // Another copy of JobHelm is using such files now.
     let options = || {
+        // Windows locks only a file that is open for reading or writing.
         std::fs::OpenOptions::new()
+            .read(true)
             .append(true)
             .create(true)
             .to_owned()
