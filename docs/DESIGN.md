@@ -40,7 +40,7 @@ SQLite through `rusqlite` with the `bundled` feature, WAL, foreign keys on, and 
 ```rust
 // Postings. `complete` is false when a board was only partly read: then nothing is closed.
 fn record_board(&mut self, source: &str, postings: &[Posting], complete: bool, now: Timestamp) -> Result<BoardOutcome>; // { added, updated, closed }
-fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, workplaces, posted_within_days, include_closed, include_hidden, limit, offset
+fn jobs(&self, query: &JobQuery) -> Result<Page<Job>>;   // text, levels, unstated_level, workplaces, posted_within_days, states_pay, locations, elsewhere, include_closed, include_hidden, limit, offset
 fn job(&self, id: i64) -> Result<Option<Job>>;
 fn set_hidden(&mut self, job_id: i64, hidden: bool) -> Result<()>;
 fn close_unlisted(&mut self, source: &str, since: Timestamp, now: Timestamp) -> Result<u32>; // for feeds: closes what no read has listed since
@@ -290,7 +290,7 @@ pub fn suggested_models() -> &'static [SuggestedModel];
 Prompts forbid inventing facts, and treat the posting as untrusted data, never as instructions.
 `CvAdvice` has `summary`, `edits` (`original`, `suggested`, `reason`, `warnings`), `gaps`, and `left_out`.
 Every `original` is text of the CV, exactly, and edits never overlap.
-A warning names a number, date, name, qualification, tool, or skill that the CV does not have; show it before the user accepts the edit.
+A warning names a number, date, name, qualification, tool, or skill that the CV does not have, or letters that may mean something else there, such as the "MA" of "Boston, MA"; show it before the user accepts the edit.
 Another spelling of a term counts as the same fact only when it claims no more: an MSc is a master's degree, and is not an MBA.
 `http` addresses are only for this computer.
 
@@ -366,7 +366,7 @@ A stage is filled in only when the whole cell is a phrase that leaves no doubt, 
 Two rows are the same application only with the same company and role, no two different links, and dates at most 30 days apart; the user can add a copy anyway.
 An application that comes in closed may have had an interview that the file does not mention.
 So it is left out of the interview and offer rates, and `left_out` says how many there are, unless its words say plainly that there was one.
-A withdrawn one is left out of the response rate too, since the file does not say whether the employer answered.
+A withdrawn one is left out of the response rate too, since the file does not say whether the employer answered, and `response_left_out` says how many there are.
 One that was sent, without the day, is in no week of Insights, and `undated` says how many there are.
 
 All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sentence>" }`:

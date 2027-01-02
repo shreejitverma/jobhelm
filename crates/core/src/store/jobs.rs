@@ -49,8 +49,9 @@ pub struct JobQuery {
     pub posted_within_days: Option<u32>,
     /// Only postings whose employer published the pay in a field of its own.
     pub states_pay: bool,
-    /// Only postings with one of these locations, exactly as published. `None`
-    /// means any. The program works this out from the place the user typed.
+    /// The published locations, sorted by how they fit the place the user typed.
+    /// `None` means any. The program works this out. Those of `elsewhere` are
+    /// only counted, unless the field of that name below asks for them.
     #[serde(skip)]
     #[ts(skip)]
     pub locations: Option<Locations>,
@@ -70,12 +71,12 @@ pub struct JobQuery {
 /// A location as postings write it, and where they say the work is done.
 pub type Whereabouts = (String, Option<Workplace>);
 
-/// Those that fit the place the user wants.
+/// Every location, exactly as published, by how it fits the place the user wants.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Locations {
     /// There for sure.
     pub sure: Vec<Whereabouts>,
-    /// Perhaps there, such as "Remote". Their jobs come last.
+    /// Perhaps there, such as "Remote". Their jobs come after those.
     pub unclear: Vec<Whereabouts>,
     /// Somewhere else, as far as JobHelm can tell.
     pub elsewhere: Vec<Whereabouts>,
@@ -113,7 +114,7 @@ pub struct Page<T> {
     pub items: Vec<T>,
     /// How many there are on all pages.
     pub total: u32,
-    /// How many of them come last because their location is unclear.
+    /// How many of them come after the others because their location is unclear.
     pub unclear: u32,
     /// When levels were asked for: how many postings fit everything else, but do
     /// not state a level. They count in `total` only when they were asked for.
@@ -396,7 +397,7 @@ impl Store {
 
     /// Postings that fit the query, newest first. Those that do not state a
     /// level come after those that do, and those whose location is unclear after
-    /// all others.
+    /// those in the right place. Places elsewhere are at the end, when asked for.
     pub fn jobs(&self, query: &JobQuery) -> Result<Page<Job>> {
         let places: Vec<(Option<&[Whereabouts]>, PlacePart)> = match &query.locations {
             None => vec![(None, PlacePart::Sure)],

@@ -156,6 +156,7 @@ The 11 good sample CVs have none.
 With one random slip put into each of 9,116 lines, in a word of six letters or more, it found 88%, and named the right word for 97% of those.
 Products written without their capital can be questioned, though the common ones are known.
 It does not question words of five letters or fewer, a right word in the wrong place ("form" for "from"), or most grammar.
+Some rules were made more careful afterwards, and the figures are from before that.
 
 The word list has 224,000 words and adds 345 KB to the program.
 It comes from the English Speller Database by Kevin Atkinson, under the license in `crates/cv/data/COPYRIGHT-ESDB.txt`, which must be shipped with the program.
@@ -235,7 +236,7 @@ Another judged the terms of the old and the new version, mixed and without knowi
 
 Counting only terms that the first agent had listed, the first line is 72% before and 85% now.
 The labels are by AI agents and not by people, and the postings are mostly American and from larger employers.
-A few mistakes that the judge found were corrected afterwards, and the figures are from before that.
+Mistakes that the judge and later reviews found were corrected afterwards, and the figures are from before that.
 
 The list is not complete, and it says so by showing what it found and not what the job needs.
 

@@ -13,7 +13,7 @@ items: Array<T>,
  */
 total: number, 
 /**
- * How many of them come last because their location is unclear.
+ * How many of them come after the others because their location is unclear.
  */
 unclear: number, 
 /**

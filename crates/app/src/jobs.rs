@@ -62,7 +62,7 @@ pub struct JobList {
     pub items: Vec<ListedJob>,
     /// How many there are on all pages.
     pub total: u32,
-    /// How many of them come last because their location is unclear.
+    /// How many of them come after the others because their location is unclear.
     pub unclear: u32,
     /// When levels were asked for: how many jobs fit everything else, but do not
     /// state a level. They count in `total`, and are in the list after the
