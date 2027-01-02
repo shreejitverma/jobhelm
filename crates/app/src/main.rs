@@ -15,9 +15,12 @@ const LAST_MOMENTS: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let in_background = cli.in_background || cli.background;
+    // Windows closes the window of a program that was opened with a double click as
+    // soon as it ends, so nobody could read there what went wrong.
+    let was_clicked = cfg!(windows) && std::env::args_os().len() == 1;
+    let has_no_terminal = cli.in_background || cli.background || was_clicked;
     run(cli).unwrap_or_else(|problem| {
-        if in_background {
+        if has_no_terminal {
             shortcut::show_problem(&problem);
         }
         eprintln!("{problem}");

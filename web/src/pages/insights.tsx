@@ -24,7 +24,11 @@ export function InsightsPage() {
             <div className="space-y-6">
               <Rates overview={data} />
               {data.rates.left_out > 0 && (
-                <Note tone="info">{m.insights.leftOut(data.rates.left_out)}</Note>
+                <Note tone="info">
+                  {m.insights.leftOut(data.rates.left_out)}
+                  {data.rates.response_left_out > 0 &&
+                    ` ${m.insights.heardLeftOut(data.rates.response_left_out)}`}
+                </Note>
               )}
               <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
                 <Funnel funnel={data.funnel} hasShares={data.rates.left_out === 0} />
@@ -44,9 +48,12 @@ const sentCount = (overview: Overview) =>
   overview.funnel.find((step) => step.stage === "applied")?.count ?? 0;
 
 function Rates({ overview }: { overview: Overview }) {
-  const rate = (value: number | null) =>
-    value === null ? m.insights.noRate : formatPercent(value);
-  const ofKnown = overview.rates.left_out > 0 ? m.insights.ofKnown : m.insights.ofSent;
+  const { response, interview, offer, left_out, response_left_out } = overview.rates;
+  const rate = (value: number | null, leftOut: number) => {
+    if (value !== null) return formatPercent(value);
+    return leftOut > 0 ? m.insights.rateUnknown : m.insights.noRate;
+  };
+  const ofKnown = left_out > 0 ? m.insights.ofKnown : m.insights.ofSent;
   const tiles = [
     {
       label: m.insights.sent,
@@ -55,15 +62,15 @@ function Rates({ overview }: { overview: Overview }) {
     },
     {
       label: m.insights.responseRate,
-      value: rate(overview.rates.response),
-      note: m.insights.ofSent,
+      value: rate(response, response_left_out),
+      note: response_left_out > 0 ? m.insights.ofAnswered : m.insights.ofSent,
     },
     {
       label: m.insights.interviewRate,
-      value: rate(overview.rates.interview),
+      value: rate(interview, left_out),
       note: ofKnown,
     },
-    { label: m.insights.offerRate, value: rate(overview.rates.offer), note: ofKnown },
+    { label: m.insights.offerRate, value: rate(offer, left_out), note: ofKnown },
   ];
   return (
     <dl className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">

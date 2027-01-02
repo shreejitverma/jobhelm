@@ -89,7 +89,7 @@ const JOBS: &[&str] = &[
 
 /// The version of [`level_of`]. Raise it with every change to what it answers,
 /// so that stored jobs are looked at again.
-pub const LEVEL_RULE: u32 = 7;
+pub const LEVEL_RULE: u32 = 8;
 
 /// Judges a role's level from its title, or `None` when the title does not say so
 /// in one of these forms:
@@ -115,6 +115,8 @@ pub fn level_of(title: &str) -> Option<Level> {
         let words: Vec<&str> = part.iter().map(String::as_str).collect();
         let others = parts.iter().enumerate().filter(|(other, _)| *other != at);
         let is_named = others.flat_map(|(_, part)| part).any(|word| is_job(word));
+        // "Administrative Coordinator, Director of Nursing" works for one.
+        let helps = helps || parts[..at].iter().flatten().any(|word| is_job(word));
         let Some(level) =
             learner(&words, runs_programmes, is_named).or_else(|| rank(&words, helps))
         else {
@@ -125,7 +127,8 @@ pub fn level_of(title: &str) -> Option<Level> {
         }
         found = Some(level);
     }
-    let has_two = has(&["junior", "jr", "mid", "entry"]) && has(&["senior", "sr"]);
+    let (low, high) = (has(&["junior", "jr", "entry"]), has(&["senior", "sr"]));
+    let has_two = low && high || has(&["mid"]) && (low || high);
     found.filter(|_| !has_two)
 }
 
@@ -164,10 +167,16 @@ fn learner(words: &[&str], runs_programmes: bool, is_named: bool) -> Option<Leve
     if runs_programmes || is_programme && is_named {
         return None;
     }
-    let learns = words.iter().find_map(|word| match *word {
-        "intern" | "internship" => Some(Level::Intern),
-        "apprentice" | "apprenticeship" => Some(Level::Entry),
-        _ => None,
+    let learns = words.iter().enumerate().find_map(|(at, word)| {
+        // "Apprenticeship Skills Coach" is about other people.
+        let is_held = at + 1 == words.len() || at > 0 && is_job(words[at - 1]);
+        match *word {
+            "intern" => Some(Level::Intern),
+            "apprentice" => Some(Level::Entry),
+            "internship" if is_held => Some(Level::Intern),
+            "apprenticeship" if is_held => Some(Level::Entry),
+            _ => None,
+        }
     });
     match last {
         "graduate" if is_programme => Some(Level::Entry),
@@ -207,8 +216,8 @@ fn is_job(word: &str) -> bool {
     const ENDINGS: &[&str] = &[
         "er", "or", "ist", "ian", "ant", "yst", "ect", "man", "woman",
     ];
-    let is_season = matches!(word, "summer" | "winter");
-    JOBS.contains(&word) || !is_season && ENDINGS.iter().any(|ending| word.ends_with(ending))
+    let is_no_job = matches!(word, "summer" | "winter" | "center");
+    JOBS.contains(&word) || !is_no_job && ENDINGS.iter().any(|ending| word.ends_with(ending))
 }
 
 #[cfg(test)]
@@ -236,6 +245,17 @@ mod tests {
             ("Summer Intern Engineering", Some(Intern)),
             ("Internship Coordinator", None),
             ("Head of Apprenticeship Delivery", Some(Lead)),
+            ("Apprenticeship Skills Coach", None),
+            ("Apprenticeship Delivery Consultant", None),
+            ("Apprenticeship Engagement Executive", None),
+            ("Internship Programme Ambassador", None),
+            ("Engineering Internship Partner", None),
+            ("Electrician Apprenticeship Level 3", Some(Entry)),
+            ("Receptionist, Senior Health Center", None),
+            ("Registered Nurse - Senior Wellness Center", None),
+            ("Junior/Mid-Level Developer", None),
+            ("Administrative Coordinator, Director of Nursing", None),
+            ("Executive Business Partner, Chief Product Officer", None),
             ("Dean, Graduate Program", None),
             ("Chair, Graduate Programme", None),
             ("Junior Kindergarten Teacher", None),

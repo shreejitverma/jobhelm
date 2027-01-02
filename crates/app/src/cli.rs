@@ -628,18 +628,26 @@ fn describe_review(review: &CvReview) -> String {
             }
         }
     }
-    for (label, terms) in [
-        ("In your CV", &review.matched),
-        ("Not in your CV", &review.missing),
-        (
-            "JobHelm is not sure. Do these apply to you?",
-            &review.possible,
-        ),
-    ] {
-        if !terms.is_empty() {
-            let colon = if label.ends_with('?') { "" } else { ":" };
-            text.push(format!("\n{label}{colon} {}\n", terms.join(", ")));
-        }
+    let keywords = || review.job.iter().flat_map(|job| &job.keywords);
+    let found: Vec<String> = keywords()
+        .filter_map(|keyword| Some(format!("- {}: {}\n", keyword.term, keyword.line.as_ref()?)))
+        .collect();
+    if !found.is_empty() {
+        text.push(format!("\nWords found in your CV:\n{}", found.concat()));
+    }
+    if !review.missing.is_empty() {
+        text.push(format!(
+            "\nWords JobHelm did not find: {}\n{}\n",
+            review.missing.join(", "),
+            "This is about words, not about you. If one applies to you and is only worded \
+             differently, use the job's word.",
+        ));
+    }
+    if !review.possible.is_empty() {
+        text.push(format!(
+            "\nJobHelm is not sure. Do these apply to you? {}\n",
+            review.possible.join(", ")
+        ));
     }
     if let Some(job) = &review.job {
         for keyword in &job.keywords {

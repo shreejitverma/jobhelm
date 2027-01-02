@@ -533,6 +533,52 @@ fn a_shared_name_never_hides_a_job() {
     }
 }
 
+/// In a list of cities, each one is found.
+#[test]
+fn no_city_of_a_list_is_lost() {
+    use Match::{Maybe, No, Yes};
+    for (job, wanted, want) in [
+        ("SF, NYC", "New York", Yes),
+        ("San Francisco, NYC", "New York", Yes),
+        ("London, NYC", "New York", Yes),
+        ("NYC, SF", "San Francisco", Yes),
+        ("New York", "SF, NYC", Yes),
+        ("Boston, New York", "Boston, MA", Maybe),
+        ("Boston, New York", "Boston", Yes),
+        ("Boston, New York", "New York", Yes),
+        ("Boston, New York, San Francisco", "Boston", Yes),
+        ("Zurich, Bern", "Zurich", Yes),
+        ("Graz, Salzburg", "Graz", Yes),
+        ("Porto, Braga", "Porto", Yes),
+        ("Buffalo, New York", "Buffalo, NY", Yes),
+        ("Rochester, New York", "Rochester, MN", No),
+        ("San Juan, PR, US", "Puerto Rico", Yes),
+        ("San Juan, PR, US", "San Juan, PR", Yes),
+        ("San Juan, PR, US", "Texas", No),
+        ("San Juan, PR, US", "United States", Yes),
+        ("Bayamon, PR, US", "Puerto Rico", Yes),
+        ("Hagatna, GU, US", "Guam", Yes),
+        ("Douglas, IM, UK", "Isle of Man", Yes),
+        ("Remote - US", "Puerto Rico", Maybe),
+        ("Greater Kansas City", "Kansas City, MO", Maybe),
+        ("Kansas City metro", "Missouri", Maybe),
+        ("Kansas City, MO", "Kansas City area", Yes),
+        ("Jersey City area", "Jersey City", Yes),
+        ("Jersey City area", "New Jersey", Yes),
+        ("Panama City area", "Panama City", Yes),
+        ("Leeds City Centre", "Leeds", Maybe),
+        ("Remote (US, except California)", "California", Maybe),
+        ("Remote - US (excluding Colorado)", "Denver", Maybe),
+        ("Remote (US, except California)", "remote", Yes),
+    ] {
+        assert_eq!(
+            matches(&place_of(job), &wanted_of(wanted)),
+            want,
+            "{job:?} for {wanted:?}"
+        );
+    }
+}
+
 /// Whoever types a city finds the jobs whose location has its name in it.
 #[test]
 fn a_part_of_a_city_that_names_it_is_never_hidden() {

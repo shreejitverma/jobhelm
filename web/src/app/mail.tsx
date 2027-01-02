@@ -84,6 +84,7 @@ export function MailAccounts() {
 
 function Disconnect({ address, onClose }: { address: string; onClose: () => void }) {
   const notify = useNotify();
+  const isShown = useShown();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const remove = async () => {
@@ -94,7 +95,8 @@ function Disconnect({ address, onClose }: { address: string; onClose: () => void
       onClose();
       await invalidate("mail", "suggestions");
     } catch (failure) {
-      setError(messageOf(failure));
+      if (isShown.current) setError(messageOf(failure));
+      else notify.problem(messageOf(failure));
       setBusy(false);
     }
   };

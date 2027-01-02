@@ -53,7 +53,8 @@ Choose **More info**, then **Run anyway**.
 
 Then open JobHelm from your apps, or type `jobhelm`.
 It opens in your browser, and a short setup guides you.
-On Windows, `jobhelm.exe shortcut` adds it to the Start menu.
+On Windows, open `jobhelm.exe` where you unzipped it; `jobhelm.exe shortcut` adds it to the Start menu.
+To get a newer version on Windows, quit JobHelm, download the new zip, and replace `jobhelm.exe`.
 To stop it, choose **Quit JobHelm** in Settings.
 
 This is the first release.

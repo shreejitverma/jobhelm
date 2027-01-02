@@ -111,6 +111,7 @@ fn tidy_up(&mut self) -> Result<()>;                     // one file, before the
 
 Matching a reply to an application uses the company name as whole words in the sender or subject, then the sender's domain.
 Shared mail domains (applicant-tracking systems, free mail) never identify a company.
+The subject of a message alone never decides: without a clear sentence in the text, the person reads it.
 A sentence with a "not", an "unfortunately", or a "however" in it is never read as good news.
 A refusal in a message that also has any sign of an interview, a test, or an offer proposes no stage, and the person reads it.
 So does a message with regret and no plain refusal.
@@ -200,6 +201,7 @@ Remotive, Arbeitnow, and Jobicy must be credited by name next to a link to the p
 Recruitee boards stop being public on 10 February 2027.
 A board that has closed or moved fails with `SourceError::NotFound`, which the app shows with a way to remove it.
 Show a `Match::Maybe` as "location unclear" instead of hiding it.
+Say how many jobs answer `Match::No`, with a way to see them, because a place can be read wrongly.
 A job is left out only when nothing its location can mean fits the place asked for, and every word of the location is understood.
 A job that its board calls hybrid or on site is never surely remote, whatever its location says.
 Towns next to a place, and parts of a city other than the boroughs of London and New York, have to be typed separately, because the table does not say where a town lies.
@@ -251,12 +253,13 @@ pub fn questions() -> &'static [CvQuestionSet];                             // h
 Everything a file unpacks to, over all of its streams and parts, comes out of one budget.
 Save the whole `CvText` as JSON, not only its text: its `layout` is part of the review.
 
-`CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the matched and missing keywords.
+`CvReview` has a score from 0 to 100, findings (severity, message, how to fix it, where), and, with a job description, the words of the job that were found and not found in the CV.
 Every finding says what to do in plain words, and is right for any profession.
 Say clearly that the score is JobHelm's own guide, since employers' systems differ; `CvReview.note` has the words.
 In JSON, `CvReview` has `score`, `groups` (what each part of the score earned), `findings` (`code`, `group`, `severity`, `message`, `fix`, `where`, `places`, `words`, `points`), `matched`, `missing`, and `possible` (terms as text), `job`, and `note`.
-`matched` holds only what the CV shows clearly, and `missing` only clear terms that nothing in the CV could be.
-Everything between is `possible`, and so are terms the job text may ask for: show them as a question, and never as something missing.
+`matched` holds only what the CV shows clearly, and `missing` only clear terms that nothing in the CV could be; a keyword in `job` has the `line` it was found in.
+On screen they are "Words found in your CV" and "Words JobHelm did not find": that is about words, and never says that the person has or lacks something.
+Everything between is `possible`, and so are terms the job text may ask for: show them as a question, and never as something that was not found.
 The finder leaves terms out by design, so never say that nothing is missing or that the list is complete.
 `job` is `null` without a job text, and has `keywords` (each with `importance`, `confidence`, `in_cv`, `mentions`, `alternatives`, and `general`, what the CV says when that is a more general form), `coverage` (percent of the clear terms, or `null` when none is clear), and `advice`.
 Terms are ordered by how much the job text stresses them.
@@ -367,7 +370,7 @@ All routes are under `/api`, JSON in and out, errors as `{ "error": "<plain sent
 | Route | Body or query | Returns |
 |---|---|---|
 | `GET /health` | | `{ app: "jobhelm", version, data }`; `data` is a short code for the data folder |
-| `GET /jobs` | `JobQuery` fields; lists joined with commas; `unstated` among the `levels` asks for jobs that state none, too; an unknown field is an error; `place` is a place in words | `JobList`: `items`, `total`, `unclear`, `unstated_level`, `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, and `description_error` |
+| `GET /jobs` | `JobQuery` fields; lists joined with commas; `unstated` among the `levels` asks for jobs that state none, too; an unknown field is an error; `place` is a place in words; `elsewhere` adds the jobs in other places at the end | `JobList`: `items`, `total`, `unclear`, `unstated_level`, `elsewhere` (how many the place leaves out), `place_unknown`; each item is a `Job` with `service`, `from_feed`, `added_by_user`, `location_unclear`, `other_place`, and `description_error` |
 | `POST /jobs` | `NewJob`: `{ url?, text?, title?, company?, location?, must_be_new?, replace?, keep_both? }` | `AddedJob`; 422 when JobHelm needs the text; 409 when a job with the same title, employer, and link has another text or place |
 | `DELETE /jobs/{id}` | `based_on`, its `described_at` | 204; only for jobs the user added |
 | `GET /jobs/{id}` | | `ListedJob`; the description is fetched when the board's list leaves it out |
@@ -472,3 +475,9 @@ Known limits of 0.1.0, to look at next:
 - A description that arrives after a restore can be stored with another job that has the same number.
 - The picture of the Jobs page and the picture of the Pipeline show different stages for the same job.
 - "We are sorry for the delay" next to an invitation leaves the message to the person.
+- The check of facts in AI text misses some invented claims, and the page says that it can.
+- Some partly remote jobs are still shown as remote, when the words for it are unusual.
+- A person who changed in another window can raise the question which version to keep although nothing differs.
+- Joining the locations of a job with very many of them takes time that grows with the square of their number.
+- `install.sh` does not handle every unusual setup.
+- Small slips in the words and the layout of some pages.

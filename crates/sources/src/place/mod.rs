@@ -229,9 +229,17 @@ fn matches_one(
         .unwrap_or(Match::No);
     match fit {
         Match::No if place.unclear || names_one_of(place, names) => Match::Maybe,
-        Match::Yes if wanted.unclear => Match::Maybe,
+        Match::Yes if wanted.unclear || leaves_out(place) => Match::Maybe,
         fit => fit,
     }
+}
+
+/// True for "Remote (US, except California)", whose names are not all meant.
+fn leaves_out(place: &Place) -> bool {
+    let words = format!(" {} ", place.words);
+    [" except ", " excluding ", " excl ", " not in "]
+        .iter()
+        .any(|word| words.contains(word))
 }
 
 /// True when a location has the name of a city in it, and can be in its region.
@@ -274,7 +282,14 @@ fn compare(given: &[Spot], wanted: &[Spot], remote: bool) -> Match {
 
 fn covers(given: &Spot, wanted: &Spot, remote: bool) -> Match {
     if given.country != wanted.country {
-        return Match::No;
+        let is_whole = |spot: &Spot| spot.region.is_none() && spot.city.is_none();
+        return if is_whole(wanted) && tables::is_territory(given.country, wanted.country) {
+            Match::Yes
+        } else if is_whole(given) && tables::is_territory(wanted.country, given.country) {
+            Match::Maybe
+        } else {
+            Match::No
+        };
     }
     // Remote work in a country or region reaches every city in it. Otherwise
     // what the job does not say is unknown.

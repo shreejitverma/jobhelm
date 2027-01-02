@@ -3,6 +3,7 @@ import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
 import type { Application, ApplicationDraft, CvInfo, FoundThrough, Stage } from "../api/types.ts";
 import { formatDate, formatMoment } from "../lib/format.ts";
+import { useShown } from "../lib/shown.ts";
 import { ALL_STAGES, draftOf, emptyDraft, isSent, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
@@ -79,6 +80,8 @@ function useDraft(
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [unclear, setUnclear] = useState<readonly DateName[]>([]);
+  const notify = useNotify();
+  const isShown = useShown();
   /** A date that is half filled in is not in the draft, and counts as a change all the same. */
   const markUnclear = (name: DateName, isUnclear: boolean) => {
     if (unclear.includes(name) === isUnclear) return;
@@ -100,7 +103,8 @@ function useDraft(
     try {
       await send(tidy(draft), filled);
     } catch (error) {
-      setFailure(messageOf(error));
+      if (isShown.current) setFailure(messageOf(error));
+      else notify.problem(messageOf(error));
     } finally {
       setBusy(false);
     }
@@ -296,6 +300,7 @@ export function AddApplication({
   onClose: () => void;
 }) {
   const notify = useNotify();
+  const isShown = useShown();
   const formId = useId();
   const [first] = useState<ApplicationDraft>(() => ({ ...emptyDraft(), ...start }));
   const filledAtFirst = start.applied_on === undefined ? first.applied_on : null;
@@ -305,7 +310,7 @@ export function AddApplication({
     showApplication(added);
     notify.say(m.application.created(added.company));
     onAdded?.(added);
-    onClose();
+    if (isShown.current) onClose();
     void applicationsChanged();
   });
   const { changed } = form;
@@ -380,6 +385,7 @@ function EditApplication({
   onClose: () => void;
 }) {
   const notify = useNotify();
+  const isShown = useShown();
   const formId = useId();
   const [asking, setAsking] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -395,7 +401,7 @@ function EditApplication({
     try {
       showApplication(await api.updateApplication(base.id, { ...draft, updated_at }));
     } catch (error) {
-      if (!isConflict(error)) throw error;
+      if (!isConflict(error) || !isShown.current) throw error;
       const now = (await api.applications()).find((each) => each.id === base.id);
       if (!now) throw error;
       setNewer(now);
@@ -404,7 +410,7 @@ function EditApplication({
     }
     rememberFilledDay(base.id, filled);
     notify.say(m.application.saved);
-    onClose();
+    if (isShown.current) onClose();
     void applicationsChanged();
   });
   const mine = differences(tidy(form.draft), first);
@@ -424,11 +430,12 @@ function EditApplication({
     try {
       await api.deleteApplication(base.id, updated_at);
       notify.say(m.application.deleted(application.company));
-      onClose();
+      if (isShown.current) onClose();
       forgetApplication(base.id);
       // Its history is gone too, so that is not asked for again.
       void invalidate("applications", "overview", "suggestions", "jobs");
     } catch (error) {
+      if (!isShown.current) notify.problem(messageOf(error));
       if (isConflict(error)) {
         const all = await api.applications().catch(() => []);
         const now = all.find((each) => each.id === base.id);

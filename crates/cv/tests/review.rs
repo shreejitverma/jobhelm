@@ -931,7 +931,10 @@ fn coverage_is_shown_without_a_push_to_reach_all() {
     let shown = clear.iter().filter(|keyword| keyword.in_cv).count();
     assert_eq!(job.coverage, u32::try_from(shown * 100 / clear.len()).ok());
     assert!(job.advice.contains("A third to a half is common"));
-    assert!(job.advice.contains("If you do not have it, leave it out"));
+    assert!(
+        job.advice
+            .contains("If one does not apply to you, leave it out")
+    );
     assert!(!codes(&review).contains("job_terms_missing"));
 }
 

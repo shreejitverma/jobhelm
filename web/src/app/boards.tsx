@@ -98,6 +98,7 @@ export function WatchedBoards() {
 
 function StopWatching({ board, onClose }: { board: BoardStatus; onClose: () => void }) {
   const notify = useNotify();
+  const isShown = useShown();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const remove = async () => {
@@ -108,7 +109,8 @@ function StopWatching({ board, onClose }: { board: BoardStatus; onClose: () => v
       onClose();
       await invalidate("boards", "jobs");
     } catch (failure) {
-      setError(messageOf(failure));
+      if (isShown.current) setError(messageOf(failure));
+      else notify.problem(messageOf(failure));
       setBusy(false);
     }
   };

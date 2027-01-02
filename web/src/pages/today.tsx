@@ -50,7 +50,7 @@ import {
   StageTag,
 } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
-import { MailCheckNote } from "./inbox.tsx";
+import { MailCheckNote, MailFailures } from "./inbox.tsx";
 
 const SHOWN = 4;
 const NEW_JOBS_SHOWN = 6;
@@ -94,6 +94,7 @@ export function TodayPage() {
       />
       <div className="grid grid-cols-1 gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
         <div className="space-y-10">
+          {mail.data && mail.data.failures.length > 0 && <MailFailures mail={mail.data} />}
           {mail.data && mailUnread && <MailCheckNote mail={mail.data} />}
           <Loaded resource={suggestions} rows={2}>
             {(all) => (all.length > 0 ? <Emails suggestions={all} /> : null)}
@@ -353,14 +354,15 @@ function NewJobs() {
   const fresh = jobs.data?.items.filter((job) => applicationId(job) === null) ?? [];
   const everySeen = jobs.data !== undefined && jobs.data.total <= NEW_JOBS_ASKED;
   const what = describeLookingFor(lookingFor);
-  const allJobs = href("jobs", {
+  const jobsAddress = {
     text: lookingFor?.text,
     place: lookingFor?.place,
     levels: lookingFor?.levels.join(","),
     unstated: (lookingFor?.levels.length ?? 0) > 0,
     workplaces: lookingFor?.workplaces.join(","),
     posted: 7,
-  });
+  };
+  const allJobs = href("jobs", jobsAddress);
 
   return (
     <Section
@@ -380,6 +382,14 @@ function NewJobs() {
     >
       <Loaded resource={jobs} rows={4}>
         {(page) => {
+          const elsewhere = page.elsewhere > 0 && (
+            <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+              {m.jobs.elsewhere(page.elsewhere)}
+              <LinkButton size="small" href={href("jobs", { ...jobsAddress, elsewhere: true })}>
+                {m.jobs.showMore}
+              </LinkButton>
+            </p>
+          );
           if (fresh.length > 0) {
             return (
               <>
@@ -401,6 +411,7 @@ function NewJobs() {
                 <LinkButton look="quiet" size="small" className="mt-3" href={allJobs}>
                   {m.today.seeAllJobs}
                 </LinkButton>
+                {elsewhere}
               </>
             );
           }
@@ -414,21 +425,29 @@ function NewJobs() {
                   return <OldBoards boards={all} />;
                 }
                 if (page.items.length > 0) {
-                  return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
+                  return (
+                    <>
+                      <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>
+                      {elsewhere}
+                    </>
+                  );
                 }
                 const none = check.state === "none";
                 const [title, body] = none
                   ? [m.today.noBoardsTitle, m.today.noBoardsBody]
                   : [m.today.noNewJobs, m.today.noNewJobsBody];
                 return (
-                  <EmptyState icon="jobs" title={title} body={body}>
-                    <LinkButton
-                      look={none ? "primary" : "secondary"}
-                      href={href("settings", { section: "boards" })}
-                    >
-                      {m.today.addBoards}
-                    </LinkButton>
-                  </EmptyState>
+                  <>
+                    <EmptyState icon="jobs" title={title} body={body}>
+                      <LinkButton
+                        look={none ? "primary" : "secondary"}
+                        href={href("settings", { section: "boards" })}
+                      >
+                        {m.today.addBoards}
+                      </LinkButton>
+                    </EmptyState>
+                    {elsewhere}
+                  </>
                 );
               }}
             </Loaded>

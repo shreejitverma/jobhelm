@@ -4,6 +4,7 @@ import { invalidate } from "../api/store.ts";
 import type { Application, Job, Person, PersonDraft } from "../api/types.ts";
 import { daysFromToday, formatDate, today } from "../lib/format.ts";
 import { forget, forgetSaved, useKept } from "../lib/kept.ts";
+import { useShown } from "../lib/shown.ts";
 import { m } from "../messages.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
@@ -337,6 +338,7 @@ export function PersonDialog({
   onClose: () => void;
 }) {
   const notify = useNotify();
+  const isShown = useShown();
   const formId = useId();
   // Typed text stays when the page behind this is left with Back. With it stays the version it was
   // made from, so that it still cannot replace a newer one unseen.
@@ -392,9 +394,10 @@ export function PersonDialog({
       notify.say(m.people.saved(stored.name));
       if (!base) await onAdded?.(stored);
       forgetSaved(keptAs, form);
-      onClose();
+      if (isShown.current) onClose();
       void peopleChanged();
     } catch (error) {
+      if (!isShown.current) notify.problem(messageOf(error));
       const shown = base && isConflict(error) && (await showNewer(base.id));
       if (!shown) setFailure(messageOf(error));
       setBusy(false);
@@ -408,9 +411,11 @@ export function PersonDialog({
     try {
       await api.deletePerson(base.id, base.updated_at);
       notify.say(m.people.removed(base.name));
-      close();
+      forget(keptAs);
+      if (isShown.current) onClose();
       void peopleChanged();
     } catch (error) {
+      if (!isShown.current) notify.problem(messageOf(error));
       setAsking(false);
       const shown = isConflict(error) && (await showNewer(base.id));
       if (!shown) setFailure(messageOf(error));

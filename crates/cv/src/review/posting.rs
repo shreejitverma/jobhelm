@@ -398,8 +398,10 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
             end: term.end,
         })
         .collect();
+    out.retain(|term| !is_waived(&folded, term.start, term.end));
     let tokens = tokens(sentence);
-    let fields = fields_of_study(sentence, &tokens);
+    let mut fields = fields_of_study(sentence, &tokens);
+    fields.retain(|(start, end)| !is_waived(&folded, *start, *end));
     for term in &mut out {
         term.is_field = fields.contains(&(term.start, term.end))
             && term
@@ -426,10 +428,12 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
         return out;
     }
     for (start, end) in phrases(sentence, &tokens, listed) {
-        add(start, end, CvConfidence::Possible, false);
+        if !is_waived(&folded, start, end) {
+            add(start, end, CvConfidence::Possible, false);
+        }
     }
     for token in &tokens {
-        if is_abbreviation(sentence, token) {
+        if is_abbreviation(sentence, token) && !is_waived(&folded, token.start, token.end) {
             add(token.start, token.end, CvConfidence::Possible, false);
         }
     }
@@ -438,12 +442,28 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
 
 /// True when the clause around a term has the word "degree".
 fn says_degree(folded: &str, term: &FoundTerm) -> bool {
+    clause(folded, term.start, term.end).contains("degree")
+}
+
+/// The words around a place in a sentence, up to the next comma, colon, or bracket.
+fn clause(folded: &str, start: usize, end: usize) -> &str {
     let ends = [',', ';', ':', '(', ')'];
-    let start = folded[..term.start].rfind(ends).map_or(0, |at| at + 1);
-    let end = folded[term.end..]
-        .find(ends)
-        .map_or(folded.len(), |at| term.end + at);
-    folded[start..end].contains("degree")
+    let first = folded[..start].rfind(ends).map_or(0, |at| at + 1);
+    let last = folded[end..].find(ends).map_or(folded.len(), |at| end + at);
+    &folded[first..last]
+}
+
+/// True when a sentence says that something is not asked for: "a degree is not required", "you do
+/// not need a car", or "no licence, card, or degree required".
+fn is_waived(folded: &str, start: usize, end: usize) -> bool {
+    let clause = clause(folded, start, end);
+    let before = format!(" {}", &folded[..start]);
+    let has_no = before
+        .rfind(" no ")
+        .is_some_and(|at| !before[at..].contains("required"));
+    clause.contains("not required")
+        || clause.contains("not need")
+        || has_no && folded[end..].contains("required")
 }
 
 /// Lower case, with every position kept.
@@ -892,6 +912,24 @@ mod tests {
             ),
             ["nursing", "biology"]
         );
+    }
+
+    #[test]
+    fn what_is_not_needed_is_not_asked_for() {
+        for (job, want) in [
+            ("No CDL required", vec![]),
+            ("You do not need a driving licence", vec![]),
+            (
+                "A degree in biology is not required, and Excel is",
+                vec!["Excel"],
+            ),
+            ("No first aid, licence, or SQL required", vec![]),
+            ("Python is not needed", vec![]),
+            ("There is no travel. SQL is required", vec!["SQL"]),
+        ] {
+            let job = format!("Requirements\n- {job}\n");
+            assert_eq!(terms(&job), want, "{job}");
+        }
     }
 
     #[test]

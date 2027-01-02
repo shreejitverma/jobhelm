@@ -30,6 +30,10 @@ const ASK_AGAIN: SignedDuration = SignedDuration::from_mins(1);
 /// A stored job and what to say about where it comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a remark of its own"
+)]
 pub struct ListedJob {
     /// The job.
     #[serde(flatten)]
@@ -44,6 +48,8 @@ pub struct ListedJob {
     pub added_by_user: bool,
     /// The place asked for may or may not be where this job is.
     pub location_unclear: bool,
+    /// It looks like it is somewhere else than the place asked for.
+    pub other_place: bool,
     /// Why the description could not be fetched. Only when one job is opened.
     pub description_error: Option<String>,
 }
@@ -62,6 +68,10 @@ pub struct JobList {
     /// state a level. They count in `total`, and are in the list after the
     /// others, only when `unstated` was among the levels asked for.
     pub unstated_level: u32,
+    /// When a place was asked for: how many jobs fit everything else, but look like
+    /// they are somewhere else. They count in `total`, and are at the end of the
+    /// list, only when `elsewhere` was asked for.
+    pub elsewhere: u32,
     /// The place asked for is not one JobHelm knows, so jobs everywhere are shown.
     pub place_unknown: bool,
 }
@@ -134,6 +144,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
             total: page.total,
             unclear: 0,
             unstated_level: page.unstated_level,
+            elsewhere: 0,
             place_unknown,
         });
     }
@@ -166,7 +177,6 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
                     };
                     ((location, workplace), fit)
                 })
-                .filter(|(_, fit)| *fit != Match::No)
                 .collect();
             drop(known);
             let having = |wanted: Match| {
@@ -178,6 +188,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
             let places = Locations {
                 sure: having(Match::Yes),
                 unclear: having(Match::Maybe),
+                elsewhere: having(Match::No),
             };
             let query = JobQuery {
                 locations: Some(places),
@@ -188,9 +199,10 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
         .await?;
     let items = page.items.into_iter().map(|job| {
         let whereabouts = (job.posting.location.clone(), job.posting.workplace);
-        let location_unclear = fits.get(&whereabouts) == Some(&Match::Maybe);
+        let fit = fits.get(&whereabouts);
         ListedJob {
-            location_unclear,
+            location_unclear: fit == Some(&Match::Maybe),
+            other_place: fit == Some(&Match::No),
             ..listed(app, job)
         }
     });
@@ -199,6 +211,7 @@ pub async fn list(app: &App, query: JobQuery, place: &str) -> Result<JobList, Pr
         total: page.total,
         unclear: page.unclear,
         unstated_level: page.unstated_level,
+        elsewhere: page.elsewhere,
         place_unknown: false,
     })
 }
@@ -568,6 +581,7 @@ fn listed(app: &App, job: Job) -> ListedJob {
         from_feed: rules.is_some_and(|rules| rules.is_feed),
         added_by_user,
         location_unclear: false,
+        other_place: false,
         description_error: None,
         job,
     }

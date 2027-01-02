@@ -300,6 +300,7 @@ fn job_query(pairs: Vec<(String, String)>) -> Result<(JobQuery, String), Problem
             }
             "workplaces" => query.workplaces = list(&name, &value)?,
             "posted_within_days" => query.posted_within_days = Some(number(&name, &value)?),
+            "elsewhere" => query.elsewhere = flag(&name, &value)?,
             "include_closed" => query.include_closed = flag(&name, &value)?,
             "include_hidden" => query.include_hidden = flag(&name, &value)?,
             "limit" => query.limit = number(&name, &value)?,

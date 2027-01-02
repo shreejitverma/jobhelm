@@ -13,6 +13,7 @@ import { describe, saysNothingNew, senderOf } from "../app/inbox-text.ts";
 import { usePanels } from "../app/panels.tsx";
 import { formatAgo, formatList, formatMoment, formatRelativeDay } from "../lib/format.ts";
 import { href, useRoute } from "../lib/router.ts";
+import { useShown } from "../lib/shown.ts";
 import { ALL_STAGES, isClosed, movesForward, SIGNAL_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -248,6 +249,7 @@ export function SuggestionCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [choiceError, setChoiceError] = useState<string>();
+  const isShown = useShown();
 
   const chosen = applications.find((each) => each.id === chosenId);
   const from = chosen?.stage ?? "saved";
@@ -272,7 +274,8 @@ export function SuggestionCard({
       done();
       await invalidate("suggestions");
     } catch (failure) {
-      setError(messageOf(failure));
+      if (isShown.current) setError(messageOf(failure));
+      else notify.problem(messageOf(failure));
       setBusy(false);
       // Something changed since this page loaded, so show how things are now.
       if (failure instanceof ApiError && [404, 409].includes(failure.status)) {

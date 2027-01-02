@@ -257,6 +257,26 @@ describe("Today", () => {
     );
   });
 
+  it("says how many new jobs are in other places", async () => {
+    useServer();
+    setPreference("lookingFor", { text: "", place: "leeds", levels: [], workplaces: [] });
+    open("#/today");
+    const more = await screen.findByText(/look like they are in other places/);
+    expect(within(more).getByRole("link", { name: m.jobs.showMore })).toHaveAttribute(
+      "href",
+      expect.stringContaining("elsewhere=true"),
+    );
+  });
+
+  it("gives the reason when the last email check failed", async () => {
+    const server = useServer();
+    server.state.mailFailures = [
+      { address: "robin.ashdown@mail.example", folder: null, error: "The password was refused." },
+    ];
+    open("#/today");
+    expect(await screen.findByText(/The password was refused\./)).toBeVisible();
+  });
+
   it("says so when it does not know the place that was asked for", async () => {
     useServer();
     setPreference("lookingFor", { text: "", place: "Qwertyville", levels: [], workplaces: [] });

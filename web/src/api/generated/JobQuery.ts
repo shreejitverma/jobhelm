@@ -33,6 +33,11 @@ posted_within_days: number | null,
  */
 states_pay: boolean, 
 /**
+ * Also postings that look like they are in other places, after all the others.
+ * Only with `locations`.
+ */
+elsewhere: boolean, 
+/**
  * Also postings that are no longer listed.
  */
 include_closed: boolean, 

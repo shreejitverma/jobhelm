@@ -1322,6 +1322,7 @@ fn jobs_can_be_limited_to_locations() {
         locations: Some(Locations {
             sure: list(sure),
             unclear: list(unclear),
+            elsewhere: Vec::new(),
         }),
         ..JobQuery::default()
     };
@@ -1341,6 +1342,7 @@ fn jobs_can_be_limited_to_locations() {
         locations: Some(Locations {
             sure: vec![("Leeds".into(), Some(Workplace::Remote))],
             unclear: Vec::new(),
+            elsewhere: Vec::new(),
         }),
         ..JobQuery::default()
     };
@@ -2313,6 +2315,7 @@ fn jobs_without_a_stated_level_are_counted_and_come_after_the_others() {
         locations: place.then(|| Locations {
             sure: vec![("Leeds".into(), None)],
             unclear: vec![(String::new(), None)],
+            elsewhere: vec![("Paris".into(), None)],
         }),
         ..JobQuery::default()
     };
@@ -2342,6 +2345,23 @@ fn jobs_without_a_stated_level_are_counted_and_come_after_the_others() {
         (list(&["b", "e"]), (2, 1, 2))
     );
     assert_eq!(asked(&query(&[], false, true)).1, (5, 2, 0));
+    // Those somewhere else are counted, and come last when they are asked for.
+    let elsewhere = |levels: &[Level], unstated: bool, elsewhere: bool| JobQuery {
+        elsewhere,
+        ..query(levels, unstated, true)
+    };
+    let counted = |query: &JobQuery| {
+        let page = store.jobs(query).unwrap();
+        (titles(&store, query), page.total, page.elsewhere)
+    };
+    assert_eq!(counted(&elsewhere(&entry, false, false)).2, 0);
+    assert_eq!(counted(&elsewhere(&entry, true, false)).1, 4);
+    assert_eq!(counted(&elsewhere(&entry, true, false)).2, 1);
+    assert_eq!(
+        counted(&elsewhere(&entry, true, true)),
+        (list(&["a", "b", "d", "e", "f"]), 5, 1)
+    );
+    assert_eq!(counted(&query(&[], false, false)).2, 0);
     // Pages go on where the one before ended, from part to part.
     let mut seen = Vec::new();
     for offset in 0..5 {

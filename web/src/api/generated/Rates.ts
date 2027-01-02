@@ -21,4 +21,8 @@ offer: number | null,
  * Applications left out of the interviews and offers above. They came from
  * a file as closed, and it did not say how far they got.
  */
-left_out: number, };
+left_out: number, 
+/**
+ * Those of them that are left out of `response` too.
+ */
+response_left_out: number, };

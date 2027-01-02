@@ -37,7 +37,8 @@ patterns! {
     BIRTH_DATE = r"(?i)^(?:date of birth|d\.?\s?o\.?\s?b\.?\b|birth\s?date|born(?:\s+(?:on|in))?\b.{0,20}\d{4})|\b(?:date of birth|d\.?o\.?b\.?)\s*[:\-]?\s*\d|(?:^|[|,;]\s*)age\s*[:\-]?\s*\d\d\s*(?:$|[|,;.]|years?\b)|\b(?:i\s+am|i['\u{2019}]m|aged)\s+\d\d\b(?:\s*(?:$|[|,;.])|[\s\-]+years?[\s\-]+old\b)|^\d\d\s+years\s+old\b";
     MARITAL = r"(?i)\bmarital\s+status\b|^(?:single|married|divorced|widowed)\s*(?:$|[|;])|[|,;]\s*(?:married|divorced|widowed)\s*(?:$|[,|;])|\bmarried\s+with\s+(?:\w+\s+)?(?:child|kid|son|daughter)";
     TRAITS = r"(?i)^(?:gender|sex|religion|race|ethnicity|caste|height|weight)\s*[:\-]\s*\S|[|,;]\s*(?:gender|sex|religion|race|ethnicity|caste)\s*:\s*\S";
-    ID_NUMBER = r"(?i)\b(?:social security|ssn|national insurance|ni|nino|passport|aadhaar|aadhar|pan|national id|national identity|identity card|id card|tax id|tin)(?:\s+(?:card|number|no|num|nr|id))*\.?\s*(?:[:#.\-]|is\b)?\s*(?P<number>[a-z]{0,5}\s?\d[a-z\d \-]{3,}[a-z\d])";
+    ID_NUMBER = r"(?i)\b(?:social security|ssn|national insurance|ni\s+(?:number|no|num|nr)|nino|passport|aadhaar|aadhar|pan|national id|national identity|identity card|id card|tax id|tin)(?:\s+(?:card|number|no|num|nr|id))*\.?\s*(?:[:#.\-]|is\b)?\s*(?P<number>[a-z]{0,5}\s?\d[a-z\d \-]{3,}[a-z\d])";
+    NI_NUMBER = r"(?i)\bni[\s:#.\-]*[a-z]{2}\s?\d\d\s?\d\d\s?\d\d\s?[a-d]\b";
     DOUBLED = r"(?i)\b(?:(the)\s+(the)|(a)\s+(a)|(an)\s+(an)|(and)\s+(and)|(of)\s+(of)|(to)\s+(to)|(in)\s+(in)|(for)\s+(for)|(with)\s+(with)|(is)\s+(is)|(at)\s+(at)|(from)\s+(from))\b";
     SHORT_RANGE = r"(?ix)
         \b(?P<from>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?[\s\-/]?(?P<from_year>\d\d)

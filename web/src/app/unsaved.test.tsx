@@ -233,3 +233,49 @@ it("keeps a pasted CV in sight after a file was chosen instead", async () => {
   expect(screen.queryByText(m.cv.pastedLeft)).toBeNull();
   expect(asksBeforeClosing()).toBe(false);
 });
+
+it("does not close another application when a save answers late", async () => {
+  useServer();
+  const { user } = open("#/pipeline");
+  const release = holdBack(
+    (path, method) => method === "PUT" && path.startsWith("/api/applications"),
+  );
+  await user.click(await screen.findByRole("button", { name: /^Electrician/ }));
+  await user.type(await screen.findByLabelText(/^Notes/), " one");
+  await user.click(screen.getByRole("button", { name: m.application.save }));
+  await user.keyboard("{Escape}");
+  await user.click(await screen.findByRole("button", { name: m.application.discard }));
+  await user.click(screen.getByRole("button", { name: /^Learning designer/ }));
+  const notes = await screen.findByLabelText(/^Notes/);
+  await user.type(notes, " two");
+  release();
+  expect(await screen.findByText(m.application.saved)).toBeVisible();
+  expect(screen.getByLabelText(/^Notes/)).toBe(notes);
+  expect((notes as HTMLTextAreaElement).value).toContain(" two");
+});
+
+it("says that a note and a person were not saved after the page was left", async () => {
+  const server = useServer();
+  const { user } = open("#/people");
+  const release = holdBack((path, method) => method === "POST" && path === "/api/people");
+  await user.click((await screen.findAllByRole("button", { name: m.people.add }))[0] as Element);
+  await user.type(screen.getByLabelText(m.people.name), "Lena Moss");
+  server.failNext("/people", 500, { error: "The disk is full." });
+  await user.click(screen.getByRole("button", { name: m.common.save }));
+  window.location.hash = "#/insights";
+  await screen.findByText(m.insights.funnelTitle);
+  release();
+  expect(await screen.findByText("The disk is full.")).toBeVisible();
+});
+
+it("drops a typed key when a suggested model is at another address", async () => {
+  useServer();
+  const { user } = open("#/settings?section=ai");
+  await user.click(await screen.findByRole("radio", { name: m.ai.compatible }));
+  await user.type(screen.getByLabelText(m.ai.baseUrl), "https://ai.example/v1");
+  const key = screen.getByLabelText(new RegExp(m.ai.key));
+  await user.type(key, "secret");
+  await user.click((await screen.findAllByRole("button", { name: /^Use/ }))[0] as Element);
+  expect(screen.getByLabelText(m.ai.baseUrl)).not.toHaveValue("https://ai.example/v1");
+  expect(key).toHaveValue("");
+});

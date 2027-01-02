@@ -25,6 +25,10 @@ added_by_user: boolean,
  */
 location_unclear: boolean, 
 /**
+ * It looks like it is somewhere else than the place asked for.
+ */
+other_place: boolean, 
+/**
  * Why the description could not be fetched. Only when one job is opened.
  */
 description_error: string | null, 

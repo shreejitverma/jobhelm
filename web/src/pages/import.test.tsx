@@ -117,18 +117,31 @@ describe("bringing in a spreadsheet", () => {
     );
   });
 
-  it("is ready for another file when one is chosen during a preview", async () => {
+  it("goes on with a file when a wrong one is chosen during its preview", async () => {
     useServer();
     const { user } = open("#/import");
     const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
     input.removeAttribute("accept");
-    holdBack((path) => path.endsWith("/import/preview"));
+    const release = holdBack((path) => path.endsWith("/import/preview"));
     await user.upload(input, new File(["Company,Role\nInitech,Nurse"], "jobs.csv"));
     await user.upload(input, new File(["PK"], "jobs.xlsx"));
     expect(await screen.findByText(m.importing.notCsv)).toBeVisible();
-    expect(screen.getByRole("button", { name: m.importing.choose })).not.toHaveAttribute(
-      "aria-busy",
-    );
+    release();
+    expect(await screen.findByRole("button", { name: m.importing.add(1) })).toBeVisible();
+  });
+
+  it("keeps the answers for a file when a wrong one is chosen after it", async () => {
+    useServer();
+    const { user } = open("#/import");
+    const input = await screen.findByLabelText(m.importing.choose, { selector: "input" });
+    await user.upload(input, new File([SHEET], "jobs.csv"));
+    const meaning = await screen.findByLabelText(m.importing.wordMeans("Ghosted"));
+    await user.selectOptions(meaning, "rejected");
+    const again = screen.getByLabelText(m.importing.chooseOther, { selector: "input" });
+    again.removeAttribute("accept");
+    await user.upload(again, new File(["PK"], "jobs.xlsx"));
+    expect(await screen.findByText(m.importing.notCsv)).toBeVisible();
+    expect(screen.getByLabelText(m.importing.wordMeans("Ghosted"))).toHaveValue("rejected");
   });
 
   it("says it right when one application stays after an undo", async () => {

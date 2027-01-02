@@ -258,8 +258,17 @@ export const m = {
       n === 1
         ? "1 job that does not state a level is shown after the others."
         : `${figure.format(n)} jobs that do not state a level are shown after the others.`,
-    showUnstated: "Show them",
-    hideUnstated: "Hide them",
+    showMore: "Show them",
+    hideMore: "Hide them",
+    otherPlace: "other place",
+    elsewhere: (n: number) =>
+      n === 1
+        ? "1 job looks like it is in another place."
+        : `${figure.format(n)} jobs look like they are in other places.`,
+    elsewhereShown: (n: number) =>
+      n === 1
+        ? "1 job that looks like it is in another place is shown after the others."
+        : `${figure.format(n)} jobs that look like they are in other places are shown after the others.`,
     statesPay: "Employer published the pay",
     placeHint:
       'Nearby towns and parts of a city have names of their own. Type them too, such as "Leeds or Bradford".',
@@ -517,7 +526,7 @@ export const m = {
       "What you had typed and not saved is gone. Everything else is saved. You can close this tab.",
     againTitle: "To open it again",
     again:
-      "Open JobHelm from your apps. If it is not there, type jobhelm in a terminal. Then reload this page, or let JobHelm open a new one.",
+      "Open JobHelm from your apps. If it is not there, type jobhelm in a terminal. On Windows, open jobhelm.exe where you unzipped it. Then reload this page, or let JobHelm open a new one.",
   },
 
   backup: {
@@ -716,7 +725,7 @@ export const m = {
       `You sent it with ${count(n, "application", "applications")}. They keep its name, but the CV and your notes about it are removed from JobHelm.`,
     removed: (name: string) => `Removed ${name}.`,
     coverage: (percent: number) =>
-      `Your CV shows ${figure.format(percent)}% of what JobHelm picked out of this job.`,
+      `JobHelm found ${figure.format(percent)}% of the words it is sure about in your CV.`,
     wordRight: (word: string) => `"${word}" is right`,
     wordKept: (word: string) => `JobHelm will not ask about "${word}" again.`,
     rememberTitle: "Help me remember what I achieved",
@@ -770,8 +779,10 @@ export const m = {
     places: "Where in your CV",
     place: (line: number, section: string) =>
       section ? `Line ${figure.format(line)}, ${section}` : `Line ${figure.format(line)}`,
-    matched: "Already in your CV",
-    missing: "Not in your CV",
+    matched: "Words found in your CV",
+    missing: "Words JobHelm did not find",
+    missingHint:
+      "This is about words, not about you. If one applies to you and is only worded differently, use the job's word.",
     required: "(required)",
     noMatched: "None of the main words yet.",
     noMissing: "Nothing that JobHelm is sure about.",
@@ -789,6 +800,8 @@ export const m = {
     aiOffBody:
       "You do not need this. If you connect an AI service, it can suggest wording and draft letters. You check every word.",
     aiConnect: "Set up AI",
+    aiCheckLimits:
+      "JobHelm marks facts that it does not find in your CV, and it can miss some. Check every sentence yourself.",
     aiPrivacy: (provider: string) =>
       `This sends your CV, the job description, and what you type here to ${provider}. Nothing is sent until you press the button.`,
     aiPrivacyLocal: (address: string) =>
@@ -831,11 +844,15 @@ export const m = {
     interviewRate: "Reached interview",
     offerRate: "Got an offer",
     noRate: "Not yet",
+    rateUnknown: "Not known",
     ofSent: "of applications sent",
     ofKnown: "of those where JobHelm knows how far they got",
+    ofAnswered: "of those where JobHelm knows if the employer answered",
     sentSoFar: "since you started",
     leftOut: (n: number) =>
       `${count(n, "application", "applications")} from your spreadsheet ${n === 1 ? "is" : "are"} not in the interview and offer numbers above. ${n === 1 ? "It was" : "They were"} closed already, and the file did not say how far ${n === 1 ? "it" : "they"} got.`,
+    heardLeftOut: (n: number) =>
+      `${figure.format(n)} of them ${n === 1 ? "was" : "were"} withdrawn, and ${n === 1 ? "is" : "are"} not in "Heard back" either.`,
     sourcesLeftOut: (n: number) =>
       `${count(n, "application", "applications")} from your spreadsheet ${n === 1 ? "does" : "do"} not count here, because the file did not say how far ${n === 1 ? "it" : "they"} got.`,
     funnelTitle: "How far applications got",

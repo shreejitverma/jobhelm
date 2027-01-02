@@ -20,16 +20,17 @@ groups: Array<CvGroupScore>,
  */
 findings: Array<CvFinding>, 
 /**
- * Terms of the job text that the CV has, most stressed first; empty without a job text.
+ * Terms of the job text that JobHelm found in the CV, most stressed first; empty without a job text.
  */
 matched: Array<string>, 
 /**
- * Clear terms of the job text that the CV does not have, most stressed first.
+ * Clear terms of the job text that JobHelm did not find in the CV, most stressed first. That
+ * is about words, and says nothing about what the person has.
  */
 missing: Array<string>, 
 /**
  * Terms the job text may ask for, or the CV may have. JobHelm is not sure of these, so show
- * them as a question, and not as something missing.
+ * them as a question, and not as something that was not found.
  */
 possible: Array<string>, 
 /**

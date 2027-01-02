@@ -38,6 +38,8 @@ export type JobFilters = {
   levels: Level[];
   /** Also jobs that state no level. It says nothing while no level is chosen. */
   unstated: boolean;
+  /** Also jobs that look like they are in other places. It says nothing without a place. */
+  elsewhere: boolean;
   workplaces: Workplace[];
   posted: (typeof POSTED)[number];
   closed: boolean;
@@ -61,6 +63,7 @@ export function readFilters(params: URLSearchParams): JobFilters {
       LEVELS.map(({ value }) => value),
     ),
     unstated: params.get("unstated") === "true",
+    elsewhere: params.get("elsewhere") === "true",
     workplaces: among("workplaces", WORKPLACES),
     posted,
     closed: params.get("closed") === "true",
@@ -76,6 +79,7 @@ export function queryOf(filters: JobFilters): Partial<JobSearch> {
     states_pay: filters.pay,
     levels: filters.levels,
     unstated_level: filters.unstated && filters.levels.length > 0,
+    elsewhere: filters.elsewhere && filters.place !== "",
     workplaces: filters.workplaces,
     posted_within_days: filters.posted === "any" ? null : Number(filters.posted),
     include_closed: filters.closed,
@@ -92,6 +96,7 @@ function addressOf(filters: JobFilters, job?: number | null) {
     pay: filters.pay,
     levels: filters.levels.join(","),
     unstated: filters.unstated && filters.levels.length > 0,
+    elsewhere: filters.elsewhere && filters.place !== "",
     workplaces: filters.workplaces.join(","),
     posted: filters.posted === "any" ? null : filters.posted,
     closed: filters.closed,
@@ -194,14 +199,31 @@ export function JobsPage() {
             </>
           );
           const levelAsked = filters.levels.length > 0;
+          const shownElsewhere = filters.elsewhere ? page.elsewhere : 0;
           const unstated = levelAsked && page.unstated_level > 0 && (
-            <Unstated
-              count={page.unstated_level}
+            <MoreJobs
+              text={(filters.unstated ? m.jobs.unstatedShown : m.jobs.unstated)(
+                page.unstated_level,
+              )}
               shown={filters.unstated}
               onChange={(next) => {
                 // They come after the jobs that state a level, which can be some pages on.
-                const sure = page.total - page.unclear;
+                const sure = page.total - page.unclear - shownElsewhere;
                 change({ unstated: next, page: next ? Math.floor(sure / PAGE_SIZE) + 1 : 1 });
+                window.scrollTo(0, 0);
+              }}
+            />
+          );
+          const elsewhere = page.elsewhere > 0 && (
+            <MoreJobs
+              text={(filters.elsewhere ? m.jobs.elsewhereShown : m.jobs.elsewhere)(page.elsewhere)}
+              shown={filters.elsewhere}
+              onChange={(next) => {
+                // They come last, which can be some pages on.
+                change({
+                  elsewhere: next,
+                  page: next ? Math.floor(page.total / PAGE_SIZE) + 1 : 1,
+                });
                 window.scrollTo(0, 0);
               }}
             />
@@ -211,6 +233,7 @@ export function JobsPage() {
               <>
                 {list}
                 {unstated}
+                {elsewhere}
               </>
             );
           }
@@ -223,7 +246,7 @@ export function JobsPage() {
               )}
               {!empty && (
                 <p role="status" className={`label-mono mb-3 ${beside}`}>
-                  {m.jobs.found(page.total - page.unclear)}
+                  {m.jobs.found(page.total - page.unclear - shownElsewhere)}
                   {page.unclear > 0 && m.jobs.alsoUnclear(page.unclear)}
                 </p>
               )}
@@ -231,6 +254,7 @@ export function JobsPage() {
                 <div className={beside}>
                   {list}
                   {unstated}
+                  {elsewhere}
                 </div>
                 {selectedId === null && (
                   <p className="sticky top-24 hidden rounded-card border border-dashed border-control/60 px-6 py-24 text-center text-sm text-muted-foreground lg:block">
@@ -279,9 +303,9 @@ function NoJobs({
   if (state === "old" || state === "unchecked") {
     return <OldBoards boards={boards}>{clear}</OldBoards>;
   }
-  return state === "read" ? (
+  return filtered ? (
     <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
-      <Button onClick={onClear}>{m.jobs.clear}</Button>
+      {clear}
     </EmptyState>
   ) : (
     <EmptyState icon="jobs" title={m.jobs.emptyTitle} body={m.jobs.emptyBody}>
@@ -455,20 +479,21 @@ function SearchBox({
 }
 
 /** Many titles state no level, and choosing one must not hide them in silence. */
-function Unstated({
-  count,
+/** Jobs that the filters leave out although they may fit, with a way to see them. */
+function MoreJobs({
+  text,
   shown,
   onChange,
 }: {
-  count: number;
+  text: string;
   shown: boolean;
   onChange: (shown: boolean) => void;
 }) {
   return (
     <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-      {shown ? m.jobs.unstatedShown(count) : m.jobs.unstated(count)}
+      {text}
       <Button size="small" onClick={() => onChange(!shown)}>
-        {shown ? m.jobs.hideUnstated : m.jobs.showUnstated}
+        {shown ? m.jobs.hideMore : m.jobs.showMore}
       </Button>
     </p>
   );

@@ -11,7 +11,7 @@ import type {
 } from "../api/types.ts";
 import { importChanged, useUndoImport } from "../app/imports.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
-import { forget, forgetSaved, keep, keptValue, useKept } from "../lib/kept.ts";
+import { forgetSaved, keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { useShown } from "../lib/shown.ts";
 import { ALL_STAGES } from "../lib/stages.ts";
@@ -85,9 +85,6 @@ export function ImportPage() {
 
   const choose = async (file: File | undefined) => {
     if (!file) return;
-    forget(KEPT_AS);
-    setBusy(false);
-    setDone(undefined);
     setFailure(undefined);
     if (/\.(xlsx?|ods|numbers)$/i.test(file.name)) {
       setFailure(m.importing.notCsv);
@@ -101,6 +98,7 @@ export function ImportPage() {
       setFailure(m.importing.unreadable);
       return;
     }
+    setDone(undefined);
     await look({ file_name: file.name, text }, null);
   };
 

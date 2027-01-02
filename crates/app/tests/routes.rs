@@ -1858,6 +1858,40 @@ async fn remote_jobs_are_found_by_the_workplace_too() {
     }
 }
 
+/// What the place filter leaves out is counted, and can be looked at.
+#[tokio::test]
+async fn jobs_in_other_places_are_counted_and_shown_when_asked_for() {
+    let desk = Desk::new();
+    let at = |id: &str, location: &str| Posting {
+        location: location.into(),
+        workplace: None,
+        ..posting(id, id)
+    };
+    let postings = [
+        at("leeds", "Leeds, UK"),
+        at("unclear", ""),
+        at("paris", "Paris, France"),
+    ];
+    desk.board("greenhouse:acme", Ok(board_read(&postings, true)));
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let page = desk.get("/api/jobs?place=Leeds").await.json();
+    assert_eq!((&page["total"], &page["elsewhere"]), (&json!(2), &json!(1)));
+    let page = desk
+        .get("/api/jobs?place=Leeds&elsewhere=true")
+        .await
+        .json();
+    assert_eq!((&page["total"], &page["elsewhere"]), (&json!(3), &json!(1)));
+    assert_eq!(
+        names(&page["items"], "title"),
+        ["leeds", "unclear", "paris"]
+    );
+    assert_eq!(page["items"][2]["other_place"], true);
+    assert_eq!(page["items"][1]["other_place"], false);
+    let page = desk.get("/api/jobs").await.json();
+    assert_eq!((&page["total"], &page["elsewhere"]), (&json!(3), &json!(0)));
+}
+
 #[tokio::test]
 async fn hybrid_work_is_never_surely_remote() {
     let desk = Desk::new();

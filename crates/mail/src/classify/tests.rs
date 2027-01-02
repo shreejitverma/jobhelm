@@ -39,11 +39,11 @@ fn offers() {
             "Following your interview, I'm pleased to offer you the role of Year 4 Teacher, starting in September.",
         ),
         (
-            Offer,
+            Other,
             "Your offer from Maplewood",
             "Please see the attached letter.",
         ),
-        (Offer, "Offer of employment - Electrician", ""),
+        (Other, "Offer of employment - Electrician", ""),
         (
             Offer,
             "Accountant",
@@ -102,7 +102,7 @@ fn a_refusal_next_to_good_news_is_left_to_the_user() {
             format!("{invited} We cannot offer you a parking space."),
         ),
         (
-            Offer,
+            Other,
             "Offer of employment - Electrician",
             "We reserve the right to withdraw this offer at any time before you accept it."
                 .to_owned(),
@@ -165,6 +165,68 @@ fn a_refusal_next_to_good_news_is_left_to_the_user() {
     ] {
         assert_eq!(classify(subject, &body), want, "{subject}: {body}");
     }
+}
+
+/// A subject says what a message is about, and not what it says about it.
+#[test]
+fn a_subject_alone_never_decides() {
+    check(&[
+        (Other, "Re: Interview", "We chose someone else."),
+        (
+            Other,
+            "Interview follow-up",
+            "We have decided to go with a candidate who has more experience.",
+        ),
+        (Other, "Re: Your offer", "The role has been put on hold."),
+        (Other, "Cancelled: Interview - Ana / Northmill", ""),
+        (
+            Other,
+            "Cancelled: Interview - Ana / Northmill",
+            "We would like to invite you to an interview on Monday.",
+        ),
+        (
+            Other,
+            "Interview",
+            "Your interview on Monday has been cancelled.",
+        ),
+        (
+            Other,
+            "Nurse",
+            "Your interview on Monday has been canceled.",
+        ),
+        (Other, "Thank you for applying", "We chose someone else."),
+        (
+            Received,
+            "Application received: Interview Coordinator",
+            "Thank you for applying. We have received your application.",
+        ),
+        (Other, "Application received: Interview Coordinator", ""),
+        (
+            Rejection,
+            "Nurse",
+            "The position you applied for has been filled.",
+        ),
+        (
+            Rejection,
+            "Nurse",
+            "The role you applied for is no longer available.",
+        ),
+        (
+            Received,
+            "Nurse",
+            "We have received your application. Unless you hear from us within three weeks, your application has been unsuccessful.",
+        ),
+        (
+            Received,
+            "Nurse",
+            "We have received your application. We will contact shortlisted applicants by 12 May to arrange an interview.",
+        ),
+        (
+            Received,
+            "Nurse",
+            "Thank you for applying. We will review your application and contact you to schedule an interview.",
+        ),
+    ]);
 }
 
 /// Each of these once said the opposite of what it means, or only that they have it.
@@ -376,7 +438,7 @@ fn rejections() {
             "Application update",
             "We have decided to pursue other applicants for the Carpenter role.",
         ),
-        (Rejection, "Your application was unsuccessful", ""),
+        (Other, "Your application was unsuccessful", ""),
         (
             Rejection,
             "Driver vacancy",
@@ -398,7 +460,7 @@ fn assessments() {
             "Your next step",
             "Please complete the online assessment within five days.",
         ),
-        (Assessment, "Coding challenge from Lantern", ""),
+        (Other, "Coding challenge from Lantern", ""),
         (
             Assessment,
             "Editor role",
@@ -435,7 +497,7 @@ fn assessments() {
 #[test]
 fn interviews() {
     check(&[
-        (Interview, "Interview invitation", ""),
+        (Other, "Interview invitation", ""),
         (
             Interview,
             "Teaching Assistant",
@@ -457,7 +519,7 @@ fn interviews() {
             "Thanks for applying. If you are still interested, I would like to schedule a quick call with our manager.",
         ),
         (
-            Interview,
+            Other,
             "Your interview is confirmed",
             "Room 4, second floor. If you need to reschedule, reply to this message.",
         ),
@@ -497,9 +559,9 @@ fn interviews() {
 #[test]
 fn receipts() {
     check(&[
-        (Received, "Thank you for applying", ""),
+        (Other, "Thank you for applying", ""),
         (
-            Received,
+            Other,
             "Application received: Veterinary Nurse",
             "We will be in touch.",
         ),
@@ -508,7 +570,7 @@ fn receipts() {
             "Maplewood Care",
             "We have received your application and will review it shortly.",
         ),
-        (Received, "Your application was sent to Brightwire", ""),
+        (Other, "Your application was sent to Brightwire", ""),
         (
             Received,
             "Welder",
@@ -516,42 +578,42 @@ fn receipts() {
         ),
         // What might happen later is not happening now.
         (
-            Received,
+            Other,
             "Thanks for applying",
             "If your experience matches, we will invite you to an interview.",
         ),
         (
-            Received,
+            Other,
             "We received your application",
             "Shortlisted candidates will be asked to complete an assessment.",
         ),
         (
-            Received,
+            Other,
             "We received your application",
             "If you are selected, you may be invited to a phone interview.",
         ),
         (
-            Received,
+            Other,
             "Application received",
             "Our hiring process usually includes a phone screen and a case study.",
         ),
         (
-            Received,
+            Other,
             "Application received",
             "Unfortunately, we cannot reply to every applicant. If you do not hear from us within two weeks, please assume you have not been successful.",
         ),
         (
-            Received,
+            Other,
             "Application received",
             "Should you be successful, we would be delighted to offer you a start date in May.",
         ),
         (
-            Received,
+            Other,
             "Thank you for your application",
             "Beware of fraud: we never send an offer letter by text message.",
         ),
         (
-            Received,
+            Other,
             "Thank you for your application",
             "We offer flexible hours and free lunch.",
         ),
@@ -662,7 +724,7 @@ fn sentences_that_only_sound_like_news() {
             "We will contact shortlisted candidates to arrange an interview.",
         ),
         (
-            Received,
+            Other,
             "Thank you for applying",
             "We will let you know whether we would like to invite you to an interview.",
         ),
@@ -711,7 +773,7 @@ fn a_second_set() {
             "Hi Sam, it's official! We'd like to offer you the Dental Hygienist role at $42 per hour.",
         ),
         (
-            Offer,
+            Other,
             "Job Offer - Forklift Driver",
             "Hi, as discussed on the phone, please see attached. Let me know if you have questions.",
         ),
@@ -806,7 +868,7 @@ fn a_second_set() {
             "Please find the task attached. It should take about two hours; send us your solution by Thursday.",
         ),
         (
-            Assessment,
+            Other,
             "Online assessments - Graduate Scheme",
             "Log in to your account to begin.",
         ),
@@ -821,7 +883,7 @@ fn a_second_set() {
             "Hi Lee, I came across your application for Site Foreman and would love to find a time to talk. Does Wednesday work?",
         ),
         (
-            Interview,
+            Other,
             "Invitation: Interview with Harbour School @ Mon 11 Jan 2027",
             "You have been invited to an event.",
         ),
@@ -831,7 +893,7 @@ fn a_second_set() {
             "Please come to our office at 2pm on Friday for your interview. Bring photo ID.",
         ),
         (
-            Interview,
+            Other,
             "Phone Screen - Barista",
             "Use this link to pick a slot.",
         ),
@@ -851,7 +913,7 @@ fn a_second_set() {
             "Can you share your availability for a 30 minute Zoom call this week?",
         ),
         (
-            Received,
+            Other,
             "We've got your application",
             "Thanks! We'll review it and get back to you.",
         ),
@@ -861,7 +923,7 @@ fn a_second_set() {
             "This is an automatic reply to confirm that your application has been received.",
         ),
         (
-            Received,
+            Other,
             "Thanks for your interest in Canal Press",
             "Our team is reviewing applications and will contact you if there is a match.",
         ),
@@ -871,7 +933,7 @@ fn a_second_set() {
             "Thank you for applying. Due to the high volume of applications, only shortlisted candidates will be contacted for an interview.",
         ),
         (
-            Received,
+            Other,
             "Application confirmation",
             "If you have not heard from us in four weeks, your application has been unsuccessful.",
         ),
@@ -919,7 +981,7 @@ fn a_third_set() {
             "Hello Priya, we are over the moon to let you know that the Social Worker job is yours.",
         ),
         (
-            Offer,
+            Other,
             "Offer: Senior Carpenter",
             "Dear Tom, please review the terms below.",
         ),
@@ -988,7 +1050,7 @@ fn a_third_set() {
             "Test invitation",
             "You are invited to sit our numeracy and literacy tests on 20 January.",
         ),
-        (Assessment, "Your Codility link", "Good luck!"),
+        (Other, "Your Codility link", "Good luck!"),
         (
             Assessment,
             "Trainee pilot",
@@ -1035,7 +1097,7 @@ fn a_third_set() {
             "We were impressed by your portfolio. We would like to invite you to meet our editors.",
         ),
         (
-            Received,
+            Other,
             "Application submitted successfully",
             "You can check the status at any time.",
         ),
@@ -1050,17 +1112,17 @@ fn a_third_set() {
             "We confirm receipt of your application.",
         ),
         (
-            Received,
+            Other,
             "Thanks for applying to Brightwire",
             "If we think you are a good fit, one of our recruiters will reach out to schedule an interview.",
         ),
         (
-            Received,
+            Other,
             "Application received",
             "Unfortunately we are not able to give individual feedback. We will contact you if you are shortlisted.",
         ),
         (
-            Received,
+            Other,
             "Thank you for your application",
             "Next steps: our team reviews your application. Then there may be a phone interview and a skills test.",
         ),

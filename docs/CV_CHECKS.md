@@ -71,7 +71,7 @@ We know of no good trial for these checks.
 | `repeated_openings` | low | 1 | judgment | Four or more points, and a third of them all, start with the same word. |
 | `short` | info | 0 | weak | Fewer than 150 words. |
 | `long` | info | 0 | weak | Longer than usual for the years of work. |
-| `job_terms_missing` | info | 0 | weak | The CV shows fewer than 1 in 5 of the things the job text asks for. |
+| `job_terms_missing` | info | 0 | weak | JobHelm found fewer than 1 in 5 of the words the job text asks for. |
 | `job_text_unclear` | info | 0 | judgment | No skills or qualifications were found in the job text. |
 
 ### An employer can contact you
@@ -172,11 +172,13 @@ Time between study and a first job is not mentioned.
 ## With a job text
 
 A job text never changes the score.
-JobHelm lists the skills, tools, and qualifications the text asks for, and shows which ones the CV has.
+JobHelm lists the skills, tools, and qualifications the text asks for, and says which of those words it found in the CV, with the line, and which it did not find.
+That is about words, and never says that the person has or lacks something.
 A list with noise in it makes people doubt themselves, so a term has to earn its place.
 
 - **Clear** terms are in JobHelm's own list of about 1,100 skills, tools, and qualifications (`crates/cv/src/terms.txt`), in a part of the text about the work.
-  Only these count for the share that is shown, and only these are called missing.
+  Only these count for the share that is shown, and only these are listed as not found.
+  What a sentence says is "not required" or "not needed" is left out.
   MA, MS, BA, BS, and MD ask for a degree only when the word "degree" is next to them, or when they have dots, because "Cambridge, MA" is a place.
 - **Possible** terms are broad words such as "leadership", abbreviations, and phrases after words such as "experience with".
   They are shown as a question.
@@ -186,17 +188,17 @@ What the text stresses most comes first: requirements before the rest, and what 
 Plurals, hyphens, and accents do not matter, and one of several choices ("Java or C#") is enough.
 That holds too when the text names one of them elsewhere, unless it asks for that one by itself.
 There are three answers.
-A term is in the CV only when the CV shows it clearly.
-It is not in the CV only when nothing there could be it: no form of its words, in any capitals or order.
-When the CV names any degree, licence, certificate, or professional status, another qualification is asked about, and never called missing.
+A term was found only when the CV shows it clearly.
+It was not found only when nothing there could be it: no form of its words, in any capitals or order.
+When the CV names any degree, licence, certificate, or professional status, another qualification is asked about, and never listed as not found.
 Everything between is asked about, as a possible term:
 
 - another form of the same thing, such as HGV Class 2 for HGV Class 1;
 - short letters that often mean something else, such as AR, IV, MA, MD, BA, and BS, even in "BA History" (with dots, as in B.A., they count);
 - an abbreviation that is written without its capitals, such as "act" for ACT;
-- a qualification on a line with a word such as "provisional" or "in progress";
+- a qualification on a line with a word such as "provisional", "in progress", "expected", or "candidate";
 - a broad word such as "leadership" outside the skills section;
-- the same words in another form, such as "planned lessons" for lesson planning, or MySQL for SQL;
+- the same words in another form, such as "planned lessons" for lesson planning, a carpenter for carpentry, or MySQL for SQL;
 - the subject of a degree, when the CV names any qualification or university;
 - a kind of tool and a product of that kind, such as CRM and Salesforce, in both directions;
 - a language that is not in a section for languages, in a line of nothing but languages, or next to a word such as "fluent" ("Spanish-speaking customers" are not the person);

@@ -3,6 +3,7 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
+use super::CountryCode;
 use crate::fold::fold;
 
 /// Other names of countries, folded.
@@ -428,6 +429,20 @@ pub(super) const CITIES: &[(&str, &str)] = &[
     ("gurgaon", "gurugram"),
     ("londonderry", "derry"),
 ];
+
+/// Countries' codes for parts of the United States and of the United Kingdom.
+const TERRITORIES: &[(&str, &[&str])] = &[
+    ("US", &["AS", "GU", "MP", "PR", "VI"]),
+    ("GB", &["GG", "IM", "JE"]),
+];
+
+/// True when people write one country after the other: "San Juan, PR, US".
+pub(super) fn is_territory(part: CountryCode, whole: CountryCode) -> bool {
+    let mut owners = TERRITORIES
+        .iter()
+        .filter(|(owner, _)| *owner == whole.as_str());
+    owners.any(|(_, parts)| parts.contains(&part.as_str()))
+}
 
 /// Names in [`CITIES`] for Delhi with the towns around it, and the regions those are in.
 pub(super) const DELHI_NCR: &[&str] = &["delhi ncr", "ncr"];

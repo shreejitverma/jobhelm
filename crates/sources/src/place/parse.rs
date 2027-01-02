@@ -63,8 +63,9 @@ impl Reading {
             }
             (Self::Part(part, _), Self::Region(region)) => part == region,
             (Self::City(_) | Self::Region(_) | Self::Part(..), Self::Country(code)) => {
-                self.country() == code
+                self.country() == code || tables::is_territory(self.country(), code)
             }
+            (Self::Country(part), Self::Country(code)) => tables::is_territory(part, code),
             _ => false,
         }
     }
@@ -341,6 +342,9 @@ enum Joined {
 }
 
 fn join(before: &Named, after: &Named) -> Joined {
+    if !after.is_code && is_second_city(before, after) {
+        return Joined::Apart;
+    }
     let fits = |one: &Reading| {
         let mut larger = after.readings.iter();
         larger.find_map(|larger| one.inside(*larger))
@@ -443,6 +447,24 @@ fn join(before: &Named, after: &Named) -> Joined {
     // "Bern, BE" has a code of its own country, and "Manchester, PA" is a small town.
     let known = abroad.into_iter().filter(|city| city.thousands >= TOWN);
     Joined::Settled(known.map(Reading::City).chain(larger).collect())
+}
+
+/// True for "Boston, New York" and "Zurich, Bern": both are cities, and the larger
+/// ones of the first name are not in the region of the second.
+fn is_second_city(before: &Named, after: &Named) -> bool {
+    let own = |named: &Named| -> Vec<City> {
+        let cities = named.readings.iter().filter_map(|reading| reading.city());
+        cities
+            .filter(|city| city.own_name && city.thousands >= TOWN)
+            .collect()
+    };
+    let (first, second) = (own(before), own(after));
+    let Some(largest) = first.iter().max_by_key(|city| city.thousands) else {
+        return false;
+    };
+    let inside = |reading: &Reading| Reading::City(*largest).is_in(*reading);
+    let is_near = |city: &City| city.country == largest.country;
+    second.iter().any(is_near) && !after.readings.iter().any(inside)
 }
 
 fn largest(readings: &[Reading]) -> u32 {
@@ -553,6 +575,10 @@ fn read_part(part: &str) -> Vec<Part> {
         .iter()
         .rposition(|word| !is_noise(word))
         .map_or(first, |last| last + 1);
+    // "Greater Kansas City" is not about Kansas.
+    let has_city = all.get(last).is_some_and(|word| fold(word) == "city")
+        && look_up(&all[first..=last].join(" ")).is_some();
+    let last = if has_city { last + 1 } else { last };
     let words = &all[first..last];
     if words.is_empty() {
         return whole.into_iter().collect();
@@ -733,7 +759,8 @@ fn look_up(name: &str) -> Option<Part> {
     });
     readings.extend(meant.chain(districts).map(Reading::City));
     // "US" and "UK" are words of their own, never a local code.
-    let is_code = is_code && other.is_none();
+    let is_code =
+        is_code && other.is_none() && readings.iter().any(|reading| reading.city().is_none());
     let named = Named {
         readings,
         is_code,

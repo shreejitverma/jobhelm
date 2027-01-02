@@ -19,6 +19,7 @@ import { CvFileButton, PastedCv, UploadArea } from "../app/upload.tsx";
 import { formatDate, formatNumber } from "../lib/format.ts";
 import { forget, forgetAllOf, forgetSaved, keep, keptValue, useKept } from "../lib/kept.ts";
 import { navigate, useRoute } from "../lib/router.ts";
+import { useShown } from "../lib/shown.ts";
 import { isClosed } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
@@ -268,6 +269,7 @@ function CvCard({ info }: { info: CvInfo }) {
   const renaming = name !== null;
   const [nameError, setNameError] = useState<string>();
   const [naming, setNaming] = useState(false);
+  const isShown = useShown();
   const [changingText, setChangingText] = useKept(
     typedFor(info.id, "text is open"),
     false,
@@ -298,7 +300,8 @@ function CvCard({ info }: { info: CvInfo }) {
       await invalidate("cvs", "cv", "applications");
       forgetSaved(keptName, name);
     } catch (error) {
-      setNameError(messageOf(error));
+      if (isShown.current) setNameError(messageOf(error));
+      else notify.problem(messageOf(error));
     } finally {
       setNaming(false);
     }
@@ -391,6 +394,7 @@ function ChangeText({ info, onClose }: { info: CvInfo; onClose: () => void }) {
 
 function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
   const notify = useNotify();
+  const isShown = useShown();
   const key = typedFor(saved.id, "text");
   // Typed text stays with the version it was made from, so it cannot replace a newer one unseen.
   const [draft, setDraft] = useKept(
@@ -419,6 +423,7 @@ function TextForm({ saved, onClose }: { saved: SavedCv; onClose: () => void }) {
       forgetSaved(key, draft);
       onClose();
     } catch (failure) {
+      if (!isShown.current) notify.problem(messageOf(failure));
       const now = isConflict(failure) ? await api.cv(saved.id).catch(() => undefined) : undefined;
       if (now) setNewer(now);
       else setError(messageOf(failure));
@@ -597,6 +602,8 @@ function Question({
   const [newer, setNewer] = useState<CvAnswer | null>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const notify = useNotify();
+  const isShown = useShown();
   const field = useRef<HTMLLIElement>(null);
   const stored = from?.answer ?? "";
 
@@ -633,6 +640,7 @@ function Question({
       else keep(key, { text: now, from: saved } satisfies Draft);
       void invalidate("cvs");
     } catch (failure) {
+      if (!isShown.current) notify.problem(messageOf(failure));
       const all = isConflict(failure) ? await api.cvAnswers(cv.id).catch(() => null) : null;
       if (all) setNewer(all.find((each) => each.question === question.ask) ?? null);
       else setError(messageOf(failure));
@@ -742,6 +750,7 @@ function Keywords({ review }: { review: CvReview }) {
       title: m.cv.matched,
       words: review.matched,
       none: m.cv.noMatched,
+      hint: undefined,
       icon: "check" as const,
       look: "border-good/40 text-foreground",
       iconLook: "text-good",
@@ -750,6 +759,7 @@ function Keywords({ review }: { review: CvReview }) {
       title: m.cv.missing,
       words: review.missing,
       none: m.cv.noMissing,
+      hint: m.cv.missingHint,
       icon: "plus" as const,
       look: "border-dashed border-control text-foreground",
       iconLook: "text-muted-foreground",
@@ -760,6 +770,7 @@ function Keywords({ review }: { review: CvReview }) {
       .filter((keyword) => keyword.importance === "required")
       .map((keyword) => keyword.term),
   );
+  const lineOf = new Map(review.job?.keywords.map((keyword) => [keyword.term, keyword.line]));
   const general = (review.job?.keywords ?? []).filter((keyword) => keyword.general !== null);
   if (review.matched.length + review.missing.length + review.possible.length === 0) {
     return <p className="text-sm text-muted-foreground">{m.cv.noKeywords}</p>;
@@ -774,20 +785,31 @@ function Keywords({ review }: { review: CvReview }) {
       )}
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
         {groups.map((group) => (
-          <Section key={group.title} title={group.title} count={formatNumber(group.words.length)}>
+          <Section
+            key={group.title}
+            title={group.title}
+            count={formatNumber(group.words.length)}
+            hint={group.words.length > 0 ? group.hint : undefined}
+          >
             {group.words.length === 0 ? (
               <p className="text-sm text-muted-foreground">{group.none}</p>
             ) : (
               <ul aria-label={group.title} className="flex flex-wrap gap-2">
                 {group.words.map((word) => (
-                  <li
-                    key={word}
-                    className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-sm ${group.look}`}
-                  >
-                    <Icon name={group.icon} className={`size-3.5 ${group.iconLook}`} />
-                    {word}
-                    {required.has(word) && (
-                      <span className="text-xs text-muted-foreground"> {m.cv.required}</span>
+                  <li key={word} className={lineOf.get(word) ? "w-full" : ""}>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-sm ${group.look}`}
+                    >
+                      <Icon name={group.icon} className={`size-3.5 ${group.iconLook}`} />
+                      {word}
+                      {required.has(word) && (
+                        <span className="text-xs text-muted-foreground"> {m.cv.required}</span>
+                      )}
+                    </span>
+                    {lineOf.get(word) && (
+                      <q className="mt-1 block text-[0.8125rem] break-words text-muted-foreground">
+                        {lineOf.get(word)}
+                      </q>
                     )}
                   </li>
                 ))}

@@ -20,4 +20,10 @@ unclear: number,
  * When levels were asked for: how many postings fit everything else, but do
  * not state a level. They count in `total` only when they were asked for.
  */
-unstated_level: number, };
+unstated_level: number, 
+/**
+ * When a place was asked for: how many postings fit everything else, but look
+ * like they are somewhere else. They count in `total` only when they were
+ * asked for.
+ */
+elsewhere: number, };

@@ -310,7 +310,10 @@ function AiForm({ status }: { status: AiStatus }) {
               onChoose={(suggested) => {
                 set({
                   model: suggested.model,
-                  ...(suggested.base_url ? { baseUrl: suggested.base_url } : {}),
+                  // A key goes only to the address it was typed for.
+                  ...(suggested.base_url && suggested.base_url !== baseUrl
+                    ? { baseUrl: suggested.base_url, key: "" }
+                    : {}),
                 });
               }}
             />

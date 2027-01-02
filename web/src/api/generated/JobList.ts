@@ -24,6 +24,12 @@ unclear: number,
  */
 unstated_level: number, 
 /**
+ * When a place was asked for: how many jobs fit everything else, but look like
+ * they are somewhere else. They count in `total`, and are at the end of the
+ * list, only when `elsewhere` was asked for.
+ */
+elsewhere: number, 
+/**
  * The place asked for is not one JobHelm knows, so jobs everywhere are shown.
  */
 place_unknown: boolean, };

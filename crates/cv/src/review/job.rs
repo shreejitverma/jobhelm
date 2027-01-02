@@ -7,7 +7,7 @@ use super::posting_words::FIELDS;
 use super::spelling::NAME_LINES;
 use crate::model::{CvConfidence, CvImportance, CvJobMatch, CvKeyword};
 use crate::terms::{self, FoundTerm, TermKind};
-use crate::words::{fold, key, phrases, tokens};
+use crate::words::{excerpt, fold, key, phrases, tokens};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Below this share of the terms, in percent, a finding points to the lists. The usual share is
@@ -36,7 +36,7 @@ pub(super) fn compare(document: &Document<'_>, job: &str) -> (CvJobMatch, Option
     let chosen: BTreeSet<usize> = wanted
         .iter()
         .zip(&found)
-        .filter(|(_, found)| matches!(found, Found::Clear))
+        .filter(|(_, found)| matches!(found, Found::Clear(_)))
         .flat_map(|(term, _)| term.choices.iter().copied())
         .collect();
 
@@ -48,13 +48,17 @@ pub(super) fn compare(document: &Document<'_>, job: &str) -> (CvJobMatch, Option
             importance: term.importance,
             confidence: match found {
                 Found::Unclear(_) => CvConfidence::Possible,
-                Found::Clear | Found::Nothing => term.confidence,
+                Found::Clear(_) | Found::Nothing => term.confidence,
             },
-            in_cv: matches!(found, Found::Clear),
+            in_cv: matches!(found, Found::Clear(_)),
+            line: match found {
+                Found::Clear(line) => Some(evidence.line(*line)),
+                Found::Unclear(_) | Found::Nothing => None,
+            },
             mentions: term.mentions,
             general: match found {
                 Found::Unclear(said) => said.clone(),
-                Found::Clear | Found::Nothing => None,
+                Found::Clear(_) | Found::Nothing => None,
             },
             alternatives: wanted
                 .iter()
@@ -78,7 +82,8 @@ pub(super) fn compare(document: &Document<'_>, job: &str) -> (CvJobMatch, Option
 
 /// What a CV shows of a term.
 enum Found {
-    Clear,
+    /// The line it is in.
+    Clear(usize),
     /// It may be there: what the CV says instead, when that helps.
     Unclear(Option<String>),
     /// Nothing in the CV could be it.
@@ -87,16 +92,23 @@ enum Found {
 
 /// Words on the line of a qualification that someone does not have yet, or no longer.
 const NOT_HELD: &[&str] = &[
+    "anticipated",
+    "candidate",
+    "candidates",
     "expected",
     "expired",
     "lapsed",
     "not",
     "ongoing",
+    "pending",
     "progress",
     "provisional",
     "pursuing",
+    "student",
+    "students",
     "studying",
     "towards",
+    "trainee",
 ];
 
 const DEGREES: &[&str] = &["bachelor's degree", "master's degree", "doctorate"];
@@ -114,11 +126,12 @@ const SCHOOLS: &[&str] = &[
 /// What a CV says, for asking whether it shows a term.
 struct Evidence {
     text: String,
-    /// Known terms, and whether each is there without a doubt.
-    known: Vec<(FoundTerm, bool)>,
-    written: HashSet<String>,
-    /// Subjects of degrees, and words that may be one.
-    studied: HashSet<String>,
+    /// Known terms, and the line of each that is there without a doubt.
+    known: Vec<(FoundTerm, Option<usize>)>,
+    /// Every phrase, with its first line.
+    written: HashMap<String, usize>,
+    /// Subjects of degrees with their line, and words that may be one.
+    studied: HashMap<String, usize>,
     maybe_studied: HashSet<String>,
     /// The lines of each word, without its ending.
     lines_with: HashMap<String, Vec<usize>>,
@@ -135,7 +148,7 @@ impl Evidence {
         let lines: Vec<&str> = text.split('\n').collect();
         // One line can hold thousands of terms, so each line is looked through once.
         let mut facts: Option<LineFacts> = None;
-        let mut known: Vec<(FoundTerm, bool)> = Vec::new();
+        let mut known: Vec<(FoundTerm, Option<usize>)> = Vec::new();
         for term in terms::find(&text) {
             let line = line_at(term.start);
             let start = line.checked_sub(1).map_or(0, |line| breaks[line] + 1);
@@ -143,7 +156,8 @@ impl Evidence {
                 Some(here) if here.line == line => here,
                 _ => LineFacts::new(document, line, lines[line]),
             };
-            known.push((term, here.is_clear(&term, term.start - start)));
+            let is_clear = here.is_clear(&term, term.start - start);
+            known.push((term, is_clear.then_some(line)));
             facts = Some(here);
         }
         let all_tokens = tokens(&text);
@@ -157,9 +171,10 @@ impl Evidence {
                 lines.push(line);
             }
         }
-        let mut written = HashSet::new();
-        phrases(&text, &all_tokens, |key, _, _| {
-            written.insert(key.to_owned());
+        let mut written = HashMap::new();
+        phrases(&text, &all_tokens, |key, first, _| {
+            let line = || line_at(all_tokens[first].start);
+            written.entry(key.to_owned()).or_insert_with(line);
         });
         let names_qualification = words_of(&text)
             .any(|word| names_a_degree(word) || names_a_status(word))
@@ -169,7 +184,7 @@ impl Evidence {
         let mut evidence = Self {
             known,
             written,
-            studied: HashSet::new(),
+            studied: HashMap::new(),
             maybe_studied: HashSet::new(),
             lines_with,
             names_qualification,
@@ -178,8 +193,8 @@ impl Evidence {
         let with_degree: HashSet<usize> = evidence
             .known
             .iter()
-            .filter(|(term, is_clear)| *is_clear && DEGREES.contains(&term.name))
-            .map(|(term, _)| line_at(term.start))
+            .filter(|(term, _)| DEGREES.contains(&term.name))
+            .filter_map(|(_, line)| *line)
             .collect();
         for (index, line) in document.lines.iter().enumerate() {
             let text = match line.text.split_once(':') {
@@ -188,14 +203,14 @@ impl Evidence {
                 _ => line.text,
             };
             let in_education = document.section_of(index) == Section::Education;
-            evidence.read_subjects(text, with_degree.contains(&index), in_education);
+            evidence.read_subjects(index, text, with_degree.contains(&index), in_education);
         }
         evidence
     }
 
     /// Finds the subjects of degrees in a line. A school's name is no subject: "London School of
     /// Economics".
-    fn read_subjects(&mut self, line: &str, has_degree: bool, in_education: bool) {
+    fn read_subjects(&mut self, at: usize, line: &str, has_degree: bool, in_education: bool) {
         let words = |text: &str| -> Vec<String> {
             let tokens = tokens(text);
             tokens
@@ -226,7 +241,7 @@ impl Evidence {
             self.studied.extend(
                 fields_of_study(&sentence, &tokens)
                     .into_iter()
-                    .map(|(start, end)| subject(&key(&sentence[start..end]))),
+                    .map(|(start, end)| (subject(&key(&sentence[start..end])), at)),
             );
             // "Biology degree"
             let word = |at: usize| fold(&sentence[tokens[at].start..tokens[at].end]);
@@ -235,7 +250,7 @@ impl Evidence {
                     .map(|first| &sentence[tokens[first].start..tokens[degree - 1].end])
                     .find(|phrase| FIELDS.contains(&fold(phrase).as_str()));
                 self.studied
-                    .extend(before.map(|phrase| subject(&key(phrase))));
+                    .extend(before.map(|phrase| (subject(&key(phrase)), at)));
             }
         }
     }
@@ -243,11 +258,11 @@ impl Evidence {
     fn of(&self, asked: &Ask) -> Found {
         if asked.is_field {
             let field = subject(&asked.key);
-            return if self.studied.contains(&field) {
-                Found::Clear
+            return if let Some(line) = self.studied.get(&field) {
+                Found::Clear(*line)
             } else if self.names_qualification
                 || self.maybe_studied.contains(&field)
-                || self.written.contains(&asked.key)
+                || self.written.contains_key(&asked.key)
             {
                 Found::Unclear(None)
             } else {
@@ -258,12 +273,13 @@ impl Evidence {
             // "Act as key worker" is not ACT.
             let is_short =
                 asked.term.chars().count() > 1 && !asked.term.contains(char::is_lowercase);
-            return if !self.written.contains(&asked.key) {
-                Found::Nothing
-            } else if is_short && !words_of(&self.text).any(|word| word == asked.term) {
+            let Some(line) = self.written.get(&asked.key) else {
+                return Found::Nothing;
+            };
+            return if is_short && !words_of(&self.text).any(|word| word == asked.term) {
                 Found::Unclear(None)
             } else {
-                Found::Clear
+                Found::Clear(*line)
             };
         };
         let said = |found: &FoundTerm| {
@@ -280,12 +296,9 @@ impl Evidence {
             found.shows(term)
                 || found.name == term.name && words(term.form).is_subset(&words(&said(found)))
         };
-        if self
-            .known
-            .iter()
-            .any(|(found, is_clear)| *is_clear && shows(found))
-        {
-            return Found::Clear;
+        let mut proof = self.known.iter().filter(|(found, _)| shows(found));
+        if let Some(line) = proof.find_map(|(_, line)| *line) {
+            return Found::Clear(line);
         }
         // Another form of the same thing can be all that the person wrote about it.
         let related = self
@@ -301,6 +314,12 @@ impl Evidence {
         } else {
             Found::Nothing
         }
+    }
+
+    /// A line of the CV, as far as a person needs it to find the place.
+    fn line(&self, line: usize) -> String {
+        let text = self.text.split('\n').nth(line).unwrap_or_default();
+        excerpt(text.trim_start_matches([' ', '-', '\u{2022}']), 90)
     }
 
     /// True when the CV has words that could be a term, in any form or capitals. Nobody is told
@@ -328,9 +347,9 @@ impl Evidence {
                 let initials: String = words_of(spelling)
                     .filter_map(|word| word.chars().next())
                     .collect();
-                self.written.contains(&key(spelling))
+                self.written.contains_key(&key(spelling))
                     // "CSM" for Certified Scrum Master.
-                    || initials.chars().count() >= 3 && self.written.contains(&key(&initials))
+                    || initials.chars().count() >= 3 && self.written.contains_key(&key(&initials))
                     || (*form == term.form || term.form == term.name)
                         && self.has_line_with(spelling)
             })
@@ -495,18 +514,22 @@ fn names_a_status(word: &str) -> bool {
     WORDS.contains(&fold(word).as_str())
 }
 
-/// A word without the ending that changes with its use: "planned" and "planning" are "plan".
+/// A word without the ending that changes with its use: "planned" and "planning" are "plan", and a
+/// trade and its skill, such as "carpenter" and "carpentry", are one.
 fn root(word: &str) -> String {
     let long = |rest: &&str| rest.chars().count() >= 3;
     let mut rest = word;
-    if !rest.ends_with("ss") {
+    if let Some(skill) = rest.strip_suffix("ysis") {
+        rest = skill;
+    } else if !rest.ends_with("ss") {
         rest = rest.strip_suffix('s').filter(long).unwrap_or(rest);
     }
-    let endings = ["ing", "ed", "er", "e"];
-    rest = endings
-        .iter()
-        .find_map(|ending| rest.strip_suffix(ending).filter(long))
-        .unwrap_or(rest);
+    for endings in [&["ing", "ed", "ment", "ry"][..], &["er", "e"], &["yst"]] {
+        rest = endings
+            .iter()
+            .find_map(|ending| rest.strip_suffix(ending).filter(long))
+            .unwrap_or(rest);
+    }
     let mut letters: Vec<char> = rest.chars().collect();
     if letters.len() > 3 && letters[letters.len() - 1] == letters[letters.len() - 2] {
         letters.pop();
@@ -699,15 +722,15 @@ fn summarise(keywords: Vec<CvKeyword>) -> (CvJobMatch, Option<checks::Found>) {
     let coverage = (shown * 100)
         .checked_div(all)
         .and_then(|share| u32::try_from(share).ok());
-    let things = if all == 1 { "thing" } else { "things" };
+    let words = if all == 1 { "word" } else { "words" };
     let mut advice = match coverage {
         None => "JobHelm is not sure what this job text asks for, so it does not compare the two. Read the text yourself for what matters most.".to_owned(),
         Some(_) => format!(
-            "Your CV shows {shown} of the {all} {things} JobHelm is sure about in the job text. A third to a half is common, and in one large sample a higher share did not bring more interviews. {}",
+            "JobHelm found {shown} of the {all} {words} it is sure about in your CV. A third to a half is common, and in one large sample a higher share did not bring more interviews. {}",
             if missing.is_empty() {
                 "Check that each one is easy to see."
             } else {
-                "The missing ones start with what the job stresses most. If you have it, show it, in the job text's own words. If you do not have it, leave it out."
+                "The ones it did not find start with what the job stresses most. If one does not apply to you, leave it out."
             }
         ),
     };
@@ -721,8 +744,8 @@ fn summarise(keywords: Vec<CvKeyword>) -> (CvJobMatch, Option<checks::Found>) {
         let list = missing.iter().take(5).copied().collect::<Vec<_>>().join(", ");
         checks::Found::new(
             JOB_TERMS_MISSING,
-            format!("The job text stresses some things your CV does not mention. First among them: {list}."),
-            "If you have it, show it, with where you used it. Never add something you do not have. Nobody needs all of it: a third to a half is common.",
+            format!("The job text stresses some words that JobHelm did not find in your CV. First among them: {list}."),
+            "If one applies to you, use the job's word, and say where you used it. Never add something you do not have. Nobody needs all of it: a third to a half is common.",
         )
     });
     (
@@ -1029,6 +1052,14 @@ mod tests {
             ("Excel", &["Microsoft Office", "word, excel and outlook"]),
             ("Spanish", &["Worked in spanish kitchens"]),
             ("Patient care", &["Cared for 12 patients"]),
+            (
+                "Project management",
+                &["Project Manager, Acme", "Managed projects worth 2m"],
+            ),
+            ("Software engineering", &["Software Engineer, Acme"]),
+            ("Software development", &["Software Developer, Acme"]),
+            ("Data analysis", &["Data Analyst, Acme"]),
+            ("Carpentry", &["Carpenter, Acme"]),
             ("Microsoft Office", &["Excel, PowerPoint"]),
             (
                 "Spreadsheets",
@@ -1227,6 +1258,31 @@ mod tests {
                 true,
             ),
             (
+                "Ana Ruiz\n\nEducation\nPhD candidate in Physics",
+                "PhD".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nCFA Level II candidate",
+                "CFA".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nBSc Nursing, anticipated May 2027",
+                "Bachelor's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nSupervised 2 PhD students",
+                "PhD".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nACCA, results pending",
+                "ACCA".into(),
+                false,
+            ),
+            (
                 "Ana Ruiz\n\nEducation\n- MS PowerPoint, 2015",
                 "Master's degree".into(),
                 false,
@@ -1257,6 +1313,20 @@ mod tests {
             let in_cv = comparison.keywords.first().map(|keyword| keyword.in_cv);
             assert_eq!(in_cv, Some(want), "{cv}: {job}");
         }
+    }
+
+    #[test]
+    fn each_word_is_shown_with_the_line_it_was_found_in() {
+        let cv = "Ana Ruiz\n\nExperience\nCook, Acme\n- Kept stock in Excel\n\nEducation\nBSc Biology, Leeds";
+        let job = "Requirements\n- Excel\n- Degree in biology\n- Kafka\n";
+        let (comparison, _) = compare(&from_text(cv).unwrap(), job);
+        let line = |term: &str| {
+            let mut keywords = comparison.keywords.iter();
+            keywords.find(|one| one.term == term).unwrap().line.clone()
+        };
+        assert_eq!(line("Excel").as_deref(), Some("Kept stock in Excel"));
+        assert_eq!(line("biology").as_deref(), Some("BSc Biology, Leeds"));
+        assert_eq!(line("Kafka"), None);
     }
 
     /// Someone who has one qualification may have written another in their own way.
@@ -1299,7 +1369,7 @@ mod tests {
         let (comparison, _) = compare(&from_text("Excel. Used CRM.").unwrap(), job);
         let advice = &comparison.advice;
         assert!(
-            advice.contains("1 of the 2 things JobHelm is sure about"),
+            advice.contains("JobHelm found 1 of the 2 words it is sure about"),
             "{advice}"
         );
         assert!(
@@ -1449,7 +1519,11 @@ mod tests {
     fn advice_never_says_to_add_what_is_not_true() {
         let (comparison, found) =
             compare(&from_text("Cook").unwrap(), "You must have a CSCS card.");
-        assert!(comparison.advice.contains("If you have it, show it"));
+        assert!(
+            comparison
+                .advice
+                .contains("If one does not apply to you, leave it out")
+        );
         assert!(comparison.advice.contains("A third to a half is common"));
         assert!(
             found

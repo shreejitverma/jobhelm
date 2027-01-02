@@ -263,7 +263,7 @@ async fn cv_check_explains_itself() {
     assert!(out.contains(" out of 100\nThis score is JobHelm's own guide."));
     assert!(out.contains("\n- There is almost no text here."));
     assert!(out.contains("\n  What to do: "));
-    assert!(!out.contains("Not in your CV"));
+    assert!(!out.contains("did not find"));
     let problem = home.run(&["cv", "check", "missing.pdf"]).await.unwrap_err();
     assert!(problem.message.contains("missing.pdf"));
 }
@@ -275,8 +275,9 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
     let job = home.file("job.txt", "You must know Excel and triage.");
     let check = async |job: &str| home.run(&["cv", "check", &cv, "--job", job]).await;
     let (out, _) = check(&job).await.unwrap();
-    assert!(out.contains("In your CV: triage\n"));
-    assert!(out.contains("Not in your CV: Excel\n"));
+    assert!(out.contains("Words found in your CV:\n- triage: "), "{out}");
+    assert!(out.contains("This is about words, not about you."), "{out}");
+    assert!(out.contains("Words JobHelm did not find: Excel\n"));
 
     // Two jobs that differ only at the end of the link, as on some boards.
     let mut twins = [posting("1", "Nurse"), posting("2", "Cook")];
@@ -291,9 +292,14 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
         Ok(board_read(&[nurse, cook, only], true)),
     );
     let found = check("https://boards.example/acme?job=2").await.unwrap().0;
-    assert!(found.contains("Not in your CV: Excel"));
+    assert!(found.contains("Words JobHelm did not find: Excel"));
     let found = check("https://boards.example/acme/3/?from=a-friend").await;
-    assert!(found.unwrap().0.contains("Not in your CV: QuickBooks"));
+    assert!(
+        found
+            .unwrap()
+            .0
+            .contains("Words JobHelm did not find: QuickBooks")
+    );
 
     // A job that is stored is found by a shared link too, without reading its board.
     home.services.board_reads.lock().unwrap().clear();
@@ -304,7 +310,7 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
         .record_board("greenhouse:acme", &[stored], true, Timestamp::now())
         .unwrap();
     let found = check("https://boards.example/acme/6?from=a-friend").await;
-    assert!(found.unwrap().0.contains("Not in your CV: SAP"));
+    assert!(found.unwrap().0.contains("Words JobHelm did not find: SAP"));
     assert!(home.services.board_reads.lock().unwrap().is_empty());
 
     for unknown in [
@@ -325,7 +331,10 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
         .unwrap()
         .insert("greenhouse:acme".into(), Ok(board_read(&[baker], true)));
     let found = check("https://boards.example/acme/4").await.unwrap().0;
-    assert!(found.contains("Not in your CV: QuickBooks\n"), "{found}");
+    assert!(
+        found.contains("Words JobHelm did not find: QuickBooks\n"),
+        "{found}"
+    );
 
     let mut driver = posting("7", "Driver");
     driver.company = "ACME".into();
@@ -336,7 +345,10 @@ async fn cv_check_finds_the_job_in_a_file_or_behind_a_link() {
         .unwrap();
     home.services.boards.lock().unwrap().clear();
     let found = check("https://boards.example/acme/7").await.unwrap().0;
-    assert!(found.contains("Not in your CV: Salesforce\n"), "{found}");
+    assert!(
+        found.contains("Words JobHelm did not find: Salesforce\n"),
+        "{found}"
+    );
 }
 
 #[tokio::test]
@@ -360,7 +372,10 @@ async fn cv_check_reads_a_board_no_more_often_than_its_service_allows() {
         "https://boards.example/acme/1",
     ] {
         let found = check(link).await.unwrap().0;
-        assert!(found.contains("Not in your CV: QuickBooks"), "{link}");
+        assert!(
+            found.contains("Words JobHelm did not find: QuickBooks"),
+            "{link}"
+        );
         assert_eq!(reads(), 1, "{link}");
     }
     let early = check("https://boards.example/acme/2").await.unwrap_err();

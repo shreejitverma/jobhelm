@@ -10,7 +10,7 @@ import { changes, holdBack, open, useServer } from "../test/render.tsx";
 const words = (title: string) =>
   within(screen.getByRole("list", { name: title }))
     .getAllByRole("listitem")
-    .map((each) => each.textContent);
+    .map((each) => (each.querySelector("span") ?? each).textContent);
 
 const connectAi = (server: ReturnType<typeof useServer>) => {
   server.ai = {
@@ -119,6 +119,9 @@ describe("the CV check", () => {
     await user.click(screen.getByRole("button", { name: m.cv.compare }));
     await screen.findByRole("list", { name: m.cv.matched });
     expect(words(m.cv.matched)).toEqual(["SQL"]);
+    const found = screen.getByRole("list", { name: m.cv.matched });
+    expect(within(found).getByText(/SQL, spreadsheets, and dashboards/)).toBeVisible();
+    expect(screen.getByText(m.cv.missingHint)).toBeVisible();
     expect(words(m.cv.missing)).toEqual(["Figma"]);
     expect(changes(server).at(-1)?.body).toEqual({
       cv_id: 1,
@@ -166,8 +169,8 @@ describe("the CV check", () => {
     await screen.findByRole("list", { name: m.cv.missing });
     expect(words(m.cv.matched)).toContain(`SQL ${m.cv.required}`);
     expect(words(m.cv.missing)).toContain("Python");
-    expect(screen.getByText(/If you have one of these, show it/)).toBeVisible();
-    expect(screen.getByText(/shows \d+% of what JobHelm picked out/)).toBeVisible();
+    expect(screen.getByText(/If one does not apply to you, leave it out/)).toBeVisible();
+    expect(screen.getByText(/found \d+% of the words it is sure about/)).toBeVisible();
     expect(screen.getByLabelText(m.cv.matchSource)).toHaveDisplayValue(
       "Senior data analyst at Tallgrass Insights",
     );

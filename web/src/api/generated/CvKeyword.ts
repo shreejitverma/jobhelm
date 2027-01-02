@@ -19,9 +19,13 @@ importance: CvImportance,
  */
 confidence: CvConfidence, 
 /**
- * The CV has it.
+ * JobHelm found it in the CV.
  */
 in_cv: boolean, 
+/**
+ * The line of the CV in which it was found.
+ */
+line: string | null, 
 /**
  * How many times the job text names it.
  */

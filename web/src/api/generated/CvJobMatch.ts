@@ -11,7 +11,7 @@ export type CvJobMatch = {
  */
 keywords: Array<CvKeyword>, 
 /**
- * How many of the clear terms the CV has, in percent; empty when none is clear. A third to
+ * How many of the clear terms JobHelm found in the CV, in percent; empty when none is clear. A third to
  * a half is common; see `advice`.
  */
 coverage: number | null, 

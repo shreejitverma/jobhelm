@@ -54,6 +54,9 @@ pub struct JobQuery {
     #[serde(skip)]
     #[ts(skip)]
     pub locations: Option<Locations>,
+    /// Also postings that look like they are in other places, after all the others.
+    /// Only with `locations`.
+    pub elsewhere: bool,
     /// Also postings that are no longer listed.
     pub include_closed: bool,
     /// Also postings the user hid.
@@ -74,6 +77,8 @@ pub struct Locations {
     pub sure: Vec<Whereabouts>,
     /// Perhaps there, such as "Remote". Their jobs come last.
     pub unclear: Vec<Whereabouts>,
+    /// Somewhere else, as far as JobHelm can tell.
+    pub elsewhere: Vec<Whereabouts>,
 }
 
 impl JobQuery {
@@ -91,6 +96,7 @@ impl Default for JobQuery {
             posted_within_days: None,
             states_pay: false,
             locations: None,
+            elsewhere: false,
             include_closed: false,
             include_hidden: false,
             limit: 50,
@@ -112,6 +118,10 @@ pub struct Page<T> {
     /// When levels were asked for: how many postings fit everything else, but do
     /// not state a level. They count in `total` only when they were asked for.
     pub unstated_level: u32,
+    /// When a place was asked for: how many postings fit everything else, but look
+    /// like they are somewhere else. They count in `total` only when they were
+    /// asked for.
+    pub elsewhere: u32,
 }
 
 /// More words than anyone searches for. SQLite refuses very many.
@@ -388,11 +398,12 @@ impl Store {
     /// level come after those that do, and those whose location is unclear after
     /// all others.
     pub fn jobs(&self, query: &JobQuery) -> Result<Page<Job>> {
-        let places: Vec<(Option<&[Whereabouts]>, bool)> = match &query.locations {
-            None => vec![(None, false)],
+        let places: Vec<(Option<&[Whereabouts]>, PlacePart)> = match &query.locations {
+            None => vec![(None, PlacePart::Sure)],
             Some(places) => vec![
-                (Some(places.sure.as_slice()), false),
-                (Some(places.unclear.as_slice()), true),
+                (Some(places.sure.as_slice()), PlacePart::Sure),
+                (Some(places.unclear.as_slice()), PlacePart::Unclear),
+                (Some(places.elsewhere.as_slice()), PlacePart::Elsewhere),
             ],
         };
         let levels: &[LevelPart] = match (query.levels.is_empty(), query.unstated_level) {
@@ -405,13 +416,17 @@ impl Store {
             total: 0,
             unclear: 0,
             unstated_level: 0,
+            elsewhere: 0,
         };
         let limit = query.limit.min(JobQuery::MAX_LIMIT) as usize;
         // One part after the other: sorting them together would read every posting.
-        for (locations, is_unclear) in places {
+        for (locations, place) in places {
+            let is_elsewhere = place == PlacePart::Elsewhere;
             for level in levels {
                 let is_unstated = *level == LevelPart::Unstated;
-                let is_wanted = !is_unstated || query.unstated_level;
+                let has_level = !is_unstated || query.unstated_level;
+                let has_place = !is_elsewhere || query.elsewhere;
+                let is_wanted = has_level && has_place;
                 let room = if is_wanted {
                     limit - page.items.len()
                 } else {
@@ -420,10 +435,15 @@ impl Store {
                 let offset = query.offset.saturating_sub(page.total);
                 let (items, total) = self.part(query, locations, *level, room, offset)?;
                 page.items.extend(items);
-                page.unstated_level += if is_unstated { total } else { 0 };
+                page.unstated_level += if is_unstated && has_place { total } else { 0 };
+                page.elsewhere += if is_elsewhere && has_level { total } else { 0 };
                 if is_wanted {
                     page.total += total;
-                    page.unclear += if is_unclear { total } else { 0 };
+                    page.unclear += if place == PlacePart::Unclear {
+                        total
+                    } else {
+                        0
+                    };
                 }
             }
         }
@@ -574,6 +594,14 @@ fn leads_to(link: &str, posting: &str) -> bool {
     let (own_page, mut own) = link_parts(posting);
     let given: Vec<&str> = given.collect();
     page == own_page && own.all(|part| given.contains(&part))
+}
+
+/// Which part of a list by place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlacePart {
+    Sure,
+    Unclear,
+    Elsewhere,
 }
 
 /// Which postings of a list a part of it has.

@@ -18,6 +18,7 @@ describe("filters in the address", () => {
     expect(queryOf(filters)).toEqual({
       text: "nurse",
       place: "",
+      elsewhere: false,
       states_pay: false,
       levels: ["entry"],
       unstated_level: false,
@@ -243,20 +244,54 @@ describe("the Jobs page", () => {
     const before = await titles();
     expect(before).not.toContain("Home care assistant");
     expect(screen.getByText(m.jobs.unstated(1))).toBeVisible();
-    await user.click(screen.getByRole("button", { name: m.jobs.showUnstated }));
+    await user.click(screen.getByRole("button", { name: m.jobs.showMore }));
     await waitFor(async () => expect((await titles()).at(-1)).toBe("Home care assistant"));
     expect(window.location.hash).toContain("unstated=true");
     const row = screen.getByRole("link", { name: "Home care assistant" }).closest("li");
     expect(row).toHaveTextContent(m.jobs.levelUnstated);
-    await user.click(screen.getByRole("button", { name: m.jobs.hideUnstated }));
+    await user.click(screen.getByRole("button", { name: m.jobs.hideMore }));
     await waitFor(async () => expect(await titles()).not.toContain("Home care assistant"));
+  });
+
+  it("says how many jobs are in other places, and shows them last", async () => {
+    useServer();
+    const { user } = open("#/jobs?place=leeds&posted=14");
+    const before = await titles();
+    expect(before).not.toContain("Ward nurse, surgery");
+    const more = screen.getByText(/look like they are in other places/);
+    await user.click(within(more).getByRole("button", { name: m.jobs.showMore }));
+    await screen.findByText(/are shown after the others/);
+    window.location.hash = "#/jobs?place=leeds&posted=14&elsewhere=true";
+    await waitFor(async () => expect((await titles()).length).toBeGreaterThan(before.length));
+    expect((await titles()).slice(0, before.length)).toEqual(before);
+    const row = screen.getByRole("link", { name: "Ward nurse, surgery" }).closest("li");
+    expect(row).toHaveTextContent(m.jobs.otherPlace);
+  });
+
+  it("offers to clear a search that finds nothing, also without any job board", async () => {
+    const server = useServer();
+    server.state.boards = [];
+    const { user } = open("#/jobs?text=zebra");
+    expect(await screen.findByText(m.jobs.noneTitle)).toBeVisible();
+    expect(screen.queryByText(m.jobs.emptyTitle)).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.jobs.clear }));
+    expect((await titles()).length).toBeGreaterThan(20);
+  });
+
+  it("does not speak of filters when there are none", async () => {
+    const server = useServer();
+    server.state.jobs = [];
+    for (const board of server.state.boards) board.error = null;
+    open("#/jobs");
+    expect(await screen.findByText(m.jobs.emptyTitle)).toBeVisible();
+    expect(screen.queryByText(m.jobs.noneTitle)).toBeNull();
   });
 
   it("says so when every job that fits states no level", async () => {
     const server = useServer();
     for (const job of server.state.jobs) job.level = null;
     const { user } = open("#/jobs?levels=lead");
-    await user.click(await screen.findByRole("button", { name: m.jobs.showUnstated }));
+    await user.click(await screen.findByRole("button", { name: m.jobs.showMore }));
     expect((await titles()).length).toBeGreaterThan(20);
   });
 

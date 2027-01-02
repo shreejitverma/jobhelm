@@ -6,13 +6,15 @@ import type { MockServer } from "../mock/server.ts";
 import { open, useServer } from "../test/render.tsx";
 
 /** Answers with an overview in which some applications do not count. */
-function leaveOut(server: MockServer, rates: number, sources: number) {
+function leaveOut(server: MockServer, rates: number, sources: number, heard = 0) {
   const { handle } = server;
   server.handle = async (url, init) => {
     const answer = await handle(url, init);
     if (url.pathname !== "/api/overview") return answer;
     const overview = (await answer.json()) as Overview;
     overview.rates.left_out = rates;
+    overview.rates.response_left_out = heard;
+    if (heard > 0) overview.rates.interview = null;
     overview.sources.left_out = sources;
     return new Response(JSON.stringify(overview));
   };
@@ -41,4 +43,12 @@ it("says nothing about that when none are left out", async () => {
   expect(
     funnel.getByRole("rowheader", { name: m.stages.interview }).closest("tr"),
   ).toHaveTextContent("%");
+});
+
+it("names the base of the answers when some are not known", async () => {
+  leaveOut(useServer(), 12, 1, 6);
+  open("#/insights");
+  expect(await screen.findByText(m.insights.ofAnswered)).toBeVisible();
+  expect(screen.getByText(new RegExp(m.insights.heardLeftOut(6)))).toBeVisible();
+  expect(screen.getByText(m.insights.rateUnknown)).toBeVisible();
 });

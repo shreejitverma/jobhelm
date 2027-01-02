@@ -3,7 +3,8 @@
 use super::dates::Style;
 use super::document::{Document, Item, Section};
 use super::patterns::{
-    BIRTH_DATE, BROKEN_EMAIL, DOUBLED, EMAIL, ID_NUMBER, MARITAL, PHONE, PHONE_LABEL, TRAITS,
+    BIRTH_DATE, BROKEN_EMAIL, DOUBLED, EMAIL, ID_NUMBER, MARITAL, NI_NUMBER, PHONE, PHONE_LABEL,
+    TRAITS,
 };
 use super::spelling::{self, Slip};
 use crate::dictionary::is_common;
@@ -102,7 +103,7 @@ checks! {
     PERSONAL_TRAITS = "personal_traits" Privacy Medium 2 Judgment "Gender, religion, ethnicity, height, or weight.";
     PHOTO = "photo" Privacy Low 2 Judgment "A picture near the top that could be a photo of the person.";
 
-    JOB_TERMS_MISSING = "job_terms_missing" Writing Info 0 Weak "The CV shows fewer than 1 in 5 of the things the job text asks for.";
+    JOB_TERMS_MISSING = "job_terms_missing" Writing Info 0 Weak "JobHelm found fewer than 1 in 5 of the words the job text asks for.";
     JOB_TEXT_UNCLEAR = "job_text_unclear" Writing Info 0 Judgment "No skills or qualifications were found in the job text.";
 }
 
@@ -198,10 +199,11 @@ fn has_phone(text: &str) -> bool {
 /// A real number right after its name. An office, a job title, and a year are none.
 fn has_id_number(line: &str) -> bool {
     let dates = LazyCell::new(|| super::dates::find(line));
-    ID_NUMBER
+    let mut numbers = ID_NUMBER
         .captures_iter(line)
-        .filter_map(|found| found.name("number"))
-        .any(|found| {
+        .filter_map(|found| found.name("number"));
+    NI_NUMBER.is_match(line)
+        || numbers.any(|found| {
             let number = found.as_str();
             let digits = number.chars().filter(char::is_ascii_digit).count();
             let signs = number.chars().filter(|c| c.is_alphanumeric()).count();
@@ -1099,12 +1101,17 @@ mod tests {
             "Cooked with a pan 1500 times a week",
             "SSN and passport checks, 2011-12 to 2014-15",
             "Handled passports, 2018 to present",
+            "Belfast, NI 07700 900142",
+            "Belfast, NI - 07700 900142",
+            "Belfast, NI BT7 1NN 07700 900142",
         ] {
             assert!(!has_id_number(job), "{job}");
         }
         for number in [
             "National Insurance number: QQ 12 34 56 C",
             "NI number QQ123456C",
+            "NI: QQ 12 34 56 C",
+            "NI no. QQ123456C",
             "SSN: 123-45-6789",
             "Social Security Number 123-45-6789",
             "Passport no. A1234567",

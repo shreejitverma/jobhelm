@@ -244,8 +244,10 @@ pub struct CvKeyword {
     pub importance: CvImportance,
     /// How sure it is that the job text asks for it.
     pub confidence: CvConfidence,
-    /// The CV has it.
+    /// JobHelm found it in the CV.
     pub in_cv: bool,
+    /// The line of the CV in which it was found.
+    pub line: Option<String>,
     /// How many times the job text names it.
     pub mentions: u32,
     /// Other terms the job text accepts in its place.
@@ -262,7 +264,7 @@ pub struct CvJobMatch {
     /// What the job text asks for: clear terms first, and then what it stresses most. A term is left out when the CV has one of
     /// its alternatives instead.
     pub keywords: Vec<CvKeyword>,
-    /// How many of the clear terms the CV has, in percent; empty when none is clear. A third to
+    /// How many of the clear terms JobHelm found in the CV, in percent; empty when none is clear. A third to
     /// a half is common; see `advice`.
     pub coverage: Option<u32>,
     /// What to do with the list, in plain words.
@@ -279,12 +281,13 @@ pub struct CvReview {
     pub groups: Vec<CvGroupScore>,
     /// What to fix, most important first.
     pub findings: Vec<CvFinding>,
-    /// Terms of the job text that the CV has, most stressed first; empty without a job text.
+    /// Terms of the job text that JobHelm found in the CV, most stressed first; empty without a job text.
     pub matched: Vec<String>,
-    /// Clear terms of the job text that the CV does not have, most stressed first.
+    /// Clear terms of the job text that JobHelm did not find in the CV, most stressed first. That
+    /// is about words, and says nothing about what the person has.
     pub missing: Vec<String>,
     /// Terms the job text may ask for, or the CV may have. JobHelm is not sure of these, so show
-    /// them as a question, and not as something missing.
+    /// them as a question, and not as something that was not found.
     pub possible: Vec<String>,
     /// More about those terms, when a job text was given.
     pub job: Option<CvJobMatch>,

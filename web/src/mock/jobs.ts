@@ -357,6 +357,7 @@ const FROM_FEED: Omit<Job, "id"> = {
   described_at: null,
   added_by_user: false,
   location_unclear: false,
+  other_place: false,
   description_error: null,
 };
 
@@ -394,6 +395,7 @@ function toJob(
     described_at: null,
     added_by_user: false,
     location_unclear: false,
+    other_place: false,
     description_error: null,
   };
 }

@@ -64,6 +64,9 @@ export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
                 <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
                   {privacyNote(status)}
                 </p>
+                <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+                  {m.cv.aiCheckLimits}
+                </p>
                 {/*
                 A new job starts each tool again, so a draft never belongs to the wrong one. The
                 tools that are not shown keep their drafts.

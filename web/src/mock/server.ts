@@ -89,6 +89,7 @@ const FILTERS = [
   "posted_within_days",
   "place",
   "states_pay",
+  "elsewhere",
   "include_closed",
   "include_hidden",
   "limit",
@@ -421,6 +422,7 @@ export function createMockServer(kind: "full" | "empty" = "full"): MockServer {
           from_feed: false,
           added_by_user: true,
           location_unclear: false,
+          other_place: false,
           description_error: null,
         };
         state.jobs.push(job);
@@ -836,14 +838,14 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
   const elsewhere = (job: Job) => !job.location.toLowerCase().includes(place);
   // "Remote, UK" may or may not be where someone wants to work.
   const unclear = (job: Job) => elsewhere(job) && /remote|anywhere/i.test(job.location);
-  const fitting = jobs
+  const isOther = (job: Job) => place !== "" && known && elsewhere(job) && !unclear(job);
+  const fitsElse = jobs
     .filter((job) => {
       const text = `${job.title} ${job.company} ${job.location} ${job.description}`.toLowerCase();
       const date = job.posted_on ?? job.first_seen;
       return (
         words.every((word) => text.includes(word)) &&
         (workplaces.length === 0 || workplaces.includes(job.workplace ?? "")) &&
-        (!place || !known || !elsewhere(job) || unclear(job)) &&
         (query.get("states_pay") !== "true" || job.pay !== null) &&
         (within === null || daysFromToday(date) >= -Number(within)) &&
         (query.get("include_closed") === "true" || job.closed_at === null) &&
@@ -852,14 +854,17 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
     })
     .sort((a, b) => (b.posted_on ?? b.first_seen).localeCompare(a.posted_on ?? a.first_seen))
     .sort((a, b) => (place && known ? Number(unclear(a)) - Number(unclear(b)) : 0));
+  const showsOther = query.get("elsewhere") === "true";
+  const fitting = fitsElse.filter((job) => showsOther || !isOther(job));
   const unstated = levels.length > 0 ? fitting.filter((job) => job.level === null) : [];
-  const found = fitting
-    .filter((job) => levels.length === 0 || levels.includes(job.level ?? "unstated"))
-    .sort((a, b) => {
-      const later = (job: Job) =>
-        (place && known && unclear(job) ? 2 : 0) + (levels.length > 0 && !job.level ? 1 : 0);
-      return later(a) - later(b);
-    });
+  const hasLevel = (job: Job) => levels.length === 0 || levels.includes(job.level ?? "unstated");
+  const found = fitting.filter(hasLevel).sort((a, b) => {
+    const later = (job: Job) =>
+      (isOther(job) ? 4 : 0) +
+      (place && known && unclear(job) ? 2 : 0) +
+      (levels.length > 0 && !job.level ? 1 : 0);
+    return later(a) - later(b);
+  });
   const offset = Number(query.get("offset") ?? 0);
   const limit = Number(query.get("limit") ?? 50);
   // SmartRecruiters only gives a description when one job is opened.
@@ -867,12 +872,14 @@ function findJobs(jobs: Job[], query: URLSearchParams): JobList {
     ...job,
     description: job.service === "SmartRecruiters" ? "" : job.description,
     location_unclear: place !== "" && known && unclear(job),
+    other_place: isOther(job),
   }));
   return {
     items,
     total: found.length,
     unclear: place && known ? found.filter(unclear).length : 0,
     unstated_level: unstated.length,
+    elsewhere: fitsElse.filter((job) => isOther(job) && hasLevel(job)).length,
     place_unknown: place !== "" && !known,
   };
 }
@@ -1003,6 +1010,7 @@ function overviewOf(state: State): Overview {
       interview: rate(funnel[3]?.count ?? 0),
       offer: rate(funnel[4]?.count ?? 0),
       left_out: 0,
+      response_left_out: 0,
     },
     due: open
       .filter((each) => each.next_action_on !== null && daysFromToday(each.next_action_on) <= 0)
@@ -1165,6 +1173,10 @@ function review(state: State, choice: JobChoice): CvReview {
       importance: importance(term),
       confidence: BROAD.includes(term) ? "possible" : "clear",
       in_cv: text.includes(term.toLowerCase()),
+      line:
+        (cv?.text ?? "")
+          .split("\n")
+          .find((each) => each.toLowerCase().includes(term.toLowerCase())) ?? null,
       mentions: 1,
       alternatives: [],
       general: term === "driving licence" && text.includes("licence") ? "licence" : null,
@@ -1200,7 +1212,7 @@ function review(state: State, choice: JobChoice): CvReview {
           coverage:
             clear.length > 0 ? Math.floor((terms(clear, true).length / clear.length) * 100) : null,
           advice:
-            "A third to a half is common, and many people get interviews with less. If you have one of these, show it. If you do not have it, leave it out.",
+            "A third to a half is common, and many people get interviews with less. If one does not apply to you, leave it out.",
         }
       : null,
     note: "This score is JobHelm's own guide. It shows how clear and easy to read your CV is, not how good you are at your job. Employers use different systems and people, so no score can promise an interview.",

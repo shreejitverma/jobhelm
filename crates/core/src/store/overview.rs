@@ -122,6 +122,8 @@ pub struct Rates {
     /// Applications left out of the interviews and offers above. They came from
     /// a file as closed, and it did not say how far they got.
     pub left_out: u32,
+    /// Those of them that are left out of `response` too.
+    pub response_left_out: u32,
 }
 
 /// An application that has gone quiet.
@@ -235,6 +237,7 @@ impl Store {
                 interview: share_of(reached(Stage::Interview), known),
                 offer: share_of(reached(Stage::Offer), known),
                 left_out,
+                response_left_out: answer_unknown,
             },
             due: due.into_iter().cloned().collect(),
             stale,

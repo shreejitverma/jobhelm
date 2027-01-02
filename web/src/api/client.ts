@@ -152,6 +152,7 @@ export function jobQueryString(query: Partial<JobSearch>): string {
   const place = query.place?.trim();
   if (place) params.set("place", place);
   if (query.states_pay) params.set("states_pay", "true");
+  if (query.elsewhere) params.set("elsewhere", "true");
   if (query.include_closed) params.set("include_closed", "true");
   if (query.include_hidden) params.set("include_hidden", "true");
   if (query.limit != null) params.set("limit", String(query.limit));

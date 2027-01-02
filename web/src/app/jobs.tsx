@@ -13,6 +13,7 @@ export function JobFacts({ job, levelAsked = false }: { job: Job; levelAsked?: b
       items={[
         job.location,
         job.location_unclear && m.jobs.locationUnclear,
+        job.other_place && m.jobs.otherPlace,
         job.workplace && m.workplaces[job.workplace],
         job.level ? m.levels[job.level] : levelAsked && m.jobs.levelUnstated,
         job.pay && <span className="text-foreground">{job.pay}</span>,
