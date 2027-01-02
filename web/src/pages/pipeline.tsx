@@ -253,6 +253,7 @@ function BoardCard({
 }) {
   const { openApplication } = usePanels();
   const { company, role, next_action, next_action_on, applied_on, created_at } = application;
+  const isUndated = applied_on === null && isSent(application.stage);
   const late =
     next_action_on !== null && !isClosed(application.stage) && daysFromToday(next_action_on) < 0;
   return (
@@ -287,10 +288,10 @@ function BoardCard({
         </p>
       )}
       <div className="mt-1.5 -mb-1 flex flex-wrap items-center justify-between gap-x-2">
-        <span className="label-mono whitespace-nowrap">
+        <span className={`label-mono ${isUndated ? "" : "whitespace-nowrap"}`}>
           {applied_on
             ? m.pipeline.sentOn(formatDate(applied_on))
-            : isSent(application.stage)
+            : isUndated
               ? m.pipeline.sentUnknown
               : m.pipeline.savedOn(formatDate(created_at))}
         </span>
@@ -396,7 +397,8 @@ function Table({ applications }: { applications: Application[] }) {
                   formatDate(application.applied_on)
                 ) : (
                   <span className="text-muted-foreground">
-                    {application.stage === "saved" ? m.pipeline.notSent : m.pipeline.dayUnknown}
+                    {application.stage === "saved" && m.pipeline.notSent}
+                    {isSent(application.stage) && m.pipeline.dayUnknown}
                   </span>
                 )}
               </td>

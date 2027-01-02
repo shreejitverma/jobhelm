@@ -1408,6 +1408,71 @@ async fn a_link_to_a_job_that_was_closed_says_so() {
     assert_eq!(desk.get("/api/jobs").await.json()["total"], 0);
 }
 
+/// A feed has the jobs of many employers, so it is not one to follow.
+#[tokio::test]
+async fn a_job_from_a_feed_does_not_offer_to_follow_its_employer() {
+    let desk = Desk::new();
+    let listed = Posting {
+        source: "remotive".into(),
+        url: "https://remotive.com/jobs/1".into(),
+        ..posting("1", "Nurse")
+    };
+    desk.board("remotive", Ok(board_read(&[listed], false)));
+    let link = json!({ "url": "https://remotive.com/jobs/1" });
+    let added = desk.post("/api/jobs", link).await.json();
+    assert_eq!(added["is_new"], true);
+    assert_eq!(added["can_follow"], json!(null));
+    let named = json!({ "url": "remotive", "company": "Acme" });
+    let board = desk.post("/api/boards", named).await.json();
+    assert_eq!(board["company"], "Remotive");
+}
+
+/// What a partial read did not list may still be there.
+#[tokio::test]
+async fn a_partial_read_does_not_say_that_a_job_is_gone() {
+    let desk = Desk::new();
+    let all = [posting("1", "Nurse"), posting("2", "Cook")];
+    desk.board("greenhouse:acme", Ok(board_read(&all, true)));
+    let add = async |id: u8| {
+        let link = json!({ "url": format!("https://boards.example/acme/{id}") });
+        desk.post("/api/jobs", link).await
+    };
+    add(1).await;
+    let part = BoardRead {
+        problem: Some(SourceError::Format {
+            host: "boards.example".into(),
+        }),
+        ..board_read(&all[..1], false)
+    };
+    desk.board("greenhouse:acme", Ok(part));
+    let unknown = add(2).await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        unknown.error().contains("could not read"),
+        "{}",
+        unknown.error()
+    );
+}
+
+/// Adding a job by its link shows it, also when it was hidden before.
+#[tokio::test]
+async fn a_hidden_job_is_shown_when_its_link_is_added() {
+    let desk = Desk::new();
+    desk.board(
+        "greenhouse:acme",
+        Ok(board_read(&[posting("1", "Nurse")], true)),
+    );
+    desk.post("/api/boards", json!({ "url": "greenhouse:acme" }))
+        .await;
+    let id = desk.get("/api/jobs").await.json()["items"][0]["id"].clone();
+    desk.post(&format!("/api/jobs/{id}/hidden"), json!({ "hidden": true }))
+        .await;
+    desk.delete("/api/boards/greenhouse:acme").await;
+    let link = json!({ "url": "https://boards.example/acme/1" });
+    assert_eq!(desk.post("/api/jobs", link).await.json()["is_new"], true);
+    assert_eq!(desk.get("/api/jobs").await.json()["total"], 1);
+}
+
 #[tokio::test]
 async fn a_job_from_anywhere_else_is_kept_as_text() {
     let desk = Desk::new();
@@ -3093,6 +3158,31 @@ async fn an_upload_that_stands_still_does_not_hold_up_quitting() {
     let (answer, ()) = tokio::join!(desk.send(request), quitting);
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert!(answer.error().contains("did not arrive completely"));
+}
+
+/// The data stays as it is when a CV in the backup is not one that JobHelm wrote.
+#[tokio::test]
+async fn a_backup_with_a_cv_of_another_shape_is_refused() {
+    let forged = Desk::new();
+    forged
+        .app
+        .with_store(|store| store.add_cv("Mine", "cv.txt", &json!({ "text": 5 }), Timestamp::now()))
+        .await
+        .unwrap();
+    let backup = forged.get("/api/backup").await.body;
+    let desk = Desk::new();
+    desk.post("/api/applications", application("Now", "applied"))
+        .await;
+    for path in ["/api/restore/check", "/api/restore"] {
+        let request = common::change(Method::POST, path)
+            .body(backup.clone().into())
+            .unwrap();
+        let refused = desk.send(request).await;
+        assert!(refused.status.is_client_error(), "{path}");
+        assert!(refused.error().contains("damaged"), "{}", refused.error());
+    }
+    let left = desk.get("/api/applications").await.json();
+    assert_eq!(left[0]["company"], "Now");
 }
 
 #[tokio::test]

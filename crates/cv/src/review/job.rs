@@ -85,6 +85,20 @@ enum Found {
     Nothing,
 }
 
+/// Words on the line of a qualification that someone does not have yet, or no longer.
+const NOT_HELD: &[&str] = &[
+    "expected",
+    "expired",
+    "lapsed",
+    "not",
+    "ongoing",
+    "progress",
+    "provisional",
+    "pursuing",
+    "studying",
+    "towards",
+];
+
 const DEGREES: &[&str] = &["bachelor's degree", "master's degree", "doctorate"];
 
 const SCHOOLS: &[&str] = &[
@@ -108,8 +122,8 @@ struct Evidence {
     maybe_studied: HashSet<String>,
     /// The lines of each word, without its ending.
     lines_with: HashMap<String, Vec<usize>>,
-    names_degree: bool,
-    names_status: bool,
+    /// It names a degree, a licence, a certificate, or the standing in a profession.
+    names_qualification: bool,
 }
 
 impl Evidence {
@@ -120,7 +134,7 @@ impl Evidence {
         let line_at = |at: usize| breaks.partition_point(|&end| end < at);
         let lines: Vec<&str> = text.split('\n').collect();
         // One line can hold thousands of terms, so each line is looked through once.
-        let mut facts: Option<LineFacts<'_>> = None;
+        let mut facts: Option<LineFacts> = None;
         let mut known: Vec<(FoundTerm, bool)> = Vec::new();
         for term in terms::find(&text) {
             let line = line_at(term.start);
@@ -147,23 +161,18 @@ impl Evidence {
         phrases(&text, &all_tokens, |key, _, _| {
             written.insert(key.to_owned());
         });
-        // "HGV Class 1" is a licence, although it does not say so.
-        let names = |names: fn(&str) -> bool| {
-            let mut held = known
+        let names_qualification = words_of(&text)
+            .any(|word| names_a_degree(word) || names_a_status(word))
+            || known
                 .iter()
-                .filter(|(term, _)| term.kind == TermKind::Qualification);
-            words_of(&text).any(names) || held.any(|(term, _)| is_named_so(term.name, names))
-        };
-        let names_degree = names(names_a_degree);
-        let names_status = names(names_a_status);
+                .any(|(term, _)| term.kind == TermKind::Qualification);
         let mut evidence = Self {
             known,
             written,
             studied: HashSet::new(),
             maybe_studied: HashSet::new(),
             lines_with,
-            names_degree,
-            names_status,
+            names_qualification,
             text,
         };
         let with_degree: HashSet<usize> = evidence
@@ -236,7 +245,7 @@ impl Evidence {
             let field = subject(&asked.key);
             return if self.studied.contains(&field) {
                 Found::Clear
-            } else if self.names_degree
+            } else if self.names_qualification
                 || self.maybe_studied.contains(&field)
                 || self.written.contains(&asked.key)
             {
@@ -246,10 +255,15 @@ impl Evidence {
             };
         }
         let Some(term) = &asked.known else {
-            return if self.written.contains(&asked.key) {
-                Found::Clear
-            } else {
+            // "Act as key worker" is not ACT.
+            let is_short =
+                asked.term.chars().count() > 1 && !asked.term.contains(char::is_lowercase);
+            return if !self.written.contains(&asked.key) {
                 Found::Nothing
+            } else if is_short && !words_of(&self.text).any(|word| word == asked.term) {
+                Found::Unclear(None)
+            } else {
+                Found::Clear
             };
         };
         let said = |found: &FoundTerm| {
@@ -293,10 +307,7 @@ impl Evidence {
     /// that something is missing when they may have written it in their own way.
     fn may_say(&self, term: &FoundTerm) -> bool {
         let spellings = terms::spellings(term.name);
-        if term.kind == TermKind::Qualification
-            && (self.names_degree && is_named_so(term.name, names_a_degree)
-                || self.names_status && is_named_so(term.name, names_a_status))
-        {
+        if term.kind == TermKind::Qualification && self.names_qualification {
             return true;
         }
         let is_part = |word: &str| {
@@ -396,12 +407,6 @@ fn words_of(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// True when a term is written with a word of this kind in any of its spellings.
-fn is_named_so(term: &str, names: fn(&str) -> bool) -> bool {
-    let mut spellings = terms::spellings(term).iter();
-    spellings.any(|(_, spelling)| words_of(spelling).any(names))
-}
-
 /// True for a word about studying, or the letters of a degree.
 fn names_a_degree(word: &str) -> bool {
     const WORDS: &[&str] = &[
@@ -460,12 +465,17 @@ fn names_a_degree(word: &str) -> bool {
     WORDS.contains(&folded.as_str()) || CAPITALS.contains(&folded.as_str()) && capitals()
 }
 
-/// True for a word about a licence or the standing in a profession.
+/// True for a word about a licence, a certificate, or the standing in a profession.
 fn names_a_status(word: &str) -> bool {
     const WORDS: &[&str] = &[
         "accredited",
+        "apprentice",
+        "apprenticeship",
         "attorney",
         "barrister",
+        "certificate",
+        "certificates",
+        "certification",
         "certified",
         "chartered",
         "lawyer",
@@ -475,6 +485,8 @@ fn names_a_status(word: &str) -> bool {
         "licensed",
         "licenses",
         "licensure",
+        "qualification",
+        "qualifications",
         "qualified",
         "registered",
         "registration",
@@ -513,22 +525,22 @@ fn subject(key: &str) -> String {
 }
 
 /// What a line of the CV, or of its header and footer, says about the terms in it.
-struct LineFacts<'a> {
+struct LineFacts {
     line: usize,
-    text: &'a str,
     /// `None` in a header or footer.
     section: Option<Section>,
     /// It is short, and can be all name.
     is_name: bool,
     /// Parts that can be a name: "Ruby Patel | Leeds".
     names: Vec<(usize, usize)>,
-    names_school: bool,
+    /// It says that a qualification is not held yet, or no longer.
+    is_open: bool,
     /// Where its languages are spoken, and not a kitchen or a school.
     spoken: Vec<(usize, usize)>,
 }
 
-impl<'a> LineFacts<'a> {
-    fn new(document: &Document<'_>, line: usize, text: &'a str) -> Self {
+impl LineFacts {
+    fn new<'a>(document: &Document<'_>, line: usize, text: &'a str) -> Self {
         let section = (line < document.lines.len()).then(|| document.section_of(line));
         let words = |text: &'a str| {
             text.split(|c: char| !c.is_alphanumeric())
@@ -544,6 +556,10 @@ impl<'a> LineFacts<'a> {
                 section == Section::Top && line < NAME_LINES && document.lines.len() > 1
             }
         };
+        // "Dawn" on one line, and "French" on the next.
+        let is_second = line == 1
+            && section.is_some()
+            && document.lines[0].text.split_whitespace().nth(1).is_none();
         let mut names = Vec::new();
         if at_top {
             let mut start = 0;
@@ -557,12 +573,11 @@ impl<'a> LineFacts<'a> {
         }
         Self {
             line,
-            text,
             section,
-            is_name: at_top && (section.is_none() || line == 0) && is_name(text),
+            is_name: at_top && (section.is_none() || line == 0 || is_second) && is_name(text),
             names,
-            names_school: words(text).any(|word| SCHOOLS.contains(&fold(word).as_str())),
-            spoken: spoken(text),
+            is_open: words(text).any(|word| NOT_HELD.contains(&fold(word).as_str())),
+            spoken: spoken(text, at_top),
         }
     }
 
@@ -583,20 +598,16 @@ impl<'a> LineFacts<'a> {
                 Some(_) => is_in(&self.spoken),
             };
         }
-        let in_education = self.section == Some(Section::Education);
-        if term.doubtful && DEGREES.contains(&term.name) && in_education {
-            // "Boston, MA" is a place, and "MS PowerPoint" is a program.
-            let before = self.text[..at].trim_start_matches(['-', ' ']);
-            let opens = before.is_empty() || before.ends_with(": ");
-            return term.name == "bachelor's degree" || opens && self.names_school;
-        }
-        !term.doubtful
+        // "Reported to senior leadership"
+        let is_only_a_word = term.broad && self.section != Some(Section::Skills);
+        let is_not_held = term.kind == TermKind::Qualification && self.is_open;
+        !term.doubtful && !is_only_a_word && !is_not_held
     }
 }
 
 /// The parts of a line in which languages are spoken: next to a word such as "fluent", or all of
-/// it when it is a list of languages and nothing else.
-fn spoken(text: &str) -> Vec<(usize, usize)> {
+/// it when it is a list of languages and nothing else, which at the top can be a name.
+fn spoken(text: &str, at_top: bool) -> Vec<(usize, usize)> {
     const SPOKEN: &[&str] = &[
         "bilingual",
         "conversational",
@@ -604,7 +615,6 @@ fn spoken(text: &str) -> Vec<(usize, usize)> {
         "fluently",
         "speak",
         "speaker",
-        "speaking",
         "speaks",
         "spoken",
     ];
@@ -647,6 +657,10 @@ fn spoken(text: &str) -> Vec<(usize, usize)> {
             continue;
         }
         let folded = fold(word);
+        // "Fluent Arabic-speaking patients" are not the person.
+        if matches!(folded.as_str(), "speaking" | "interpreter" | "interpreters") {
+            open = None;
+        }
         let says_so = SPOKEN.contains(&folded.as_str());
         if says_so || LEVELS.contains(&folded.as_str()) || terms::names_a_language(word) {
             let (from, _, before) = open.unwrap_or((at, at, false));
@@ -661,7 +675,7 @@ fn spoken(text: &str) -> Vec<(usize, usize)> {
         }
     }
     parts.extend(open.filter(|part| part.2).map(|part| (part.0, part.1)));
-    if is_list {
+    if is_list && !at_top {
         vec![(0, text.len())]
     } else {
         parts
@@ -783,12 +797,12 @@ mod tests {
             assert!(!has(cv, field), "{field}: {cv}");
         }
         for (cv, field) in [
-            ("Ana Ruiz\nBA in Education, 2010", "Education"),
+            ("Ana Ruiz\nB.A. in Education, 2010", "Education"),
             (
                 "Ana Ruiz\n\nEducation\nBSc Maths, University of Leeds, 2010",
                 "Mathematics",
             ),
-            ("Ana Ruiz\n\nEducation: BA English, 2010", "English"),
+            ("Ana Ruiz\n\nEducation: BSc English, 2010", "English"),
             ("Ana Ruiz\nI have a biology degree.", "Biology"),
         ] {
             assert!(has(cv, field), "{field}: {cv}");
@@ -822,28 +836,29 @@ mod tests {
             (
                 "Education\nBA Drama, University of Kent, 2012",
                 "Bachelor's degree",
-                "has",
+                "possible",
             ),
             (
                 "Education\nBS Kinesiology, Ohio State University, 2014",
                 "Bachelor's degree",
-                "has",
+                "possible",
             ),
             (
                 "Education\nUniversity of Leeds, BA, 2012",
                 "Bachelor's degree",
-                "has",
+                "possible",
             ),
-            ("Education\nDegree: BA", "Bachelor's degree", "has"),
+            ("Education\nB.A. Drama, 2012", "Bachelor's degree", "has"),
+            ("Education\nDegree: BA", "Bachelor's degree", "possible"),
             (
                 "Education\nMS Computer Science, Ohio State University",
                 "Master's degree",
-                "has",
+                "possible",
             ),
             (
                 "Education\nMA History, University of Leeds",
                 "Master's degree",
-                "has",
+                "possible",
             ),
             (
                 "Education\nBoston University, Boston, MA",
@@ -1080,6 +1095,7 @@ mod tests {
 
     /// The CV has the words, and says something else with them.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one table")]
     fn words_about_something_else_are_no_evidence() {
         let degree = |field: &str| format!("Degree in {field}");
         for (cv, job, want) in [
@@ -1124,6 +1140,93 @@ mod tests {
                 true,
             ),
             (
+                "Ana Ruiz\n\nExperience\nAcme Corp, Boston, MA - Marketing Manager",
+                "Master's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz | Boston, MA | Marketing Manager\n\nExperience\nCook",
+                "Master's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nHSBC, BA, Finance Transformation",
+                "Bachelor's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nBS EN ISO 9606-1 coded welder",
+                "Bachelor's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nMS PowerPoint and Outlook, Leeds City College",
+                "Master's degree".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nServed Spanish-speaking customers",
+                "Spanish".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nBooked interpreters for Arabic-speaking patients",
+                "Arabic".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nLed a fluent Spanish-speaking team",
+                "Spanish".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nAct as key worker for 12 families",
+                "Experience with ACT".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nUsed ACT with 12 families",
+                "Experience with ACT".into(),
+                true,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nLed 360-degree marketing campaigns",
+                "Degree in marketing".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz, BSc, Marketing Manager\n\nExperience\nCook",
+                "Degree in marketing".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nSkills\nProvisional driving licence",
+                "Driving licence".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nACCA (in progress)",
+                "ACCA".into(),
+                false,
+            ),
+            (
+                "Ana Ruiz\n\nExperience\nReported weekly to senior leadership",
+                "Leadership skills".into(),
+                false,
+            ),
+            ("Dawn\nFrench\n\nExperience\nCook", "French".into(), false),
+            ("Tom\nJenkins\n\nExperience\nCook", "Jenkins".into(), false),
+            (
+                "Ana Ruiz\n\nEducation\nMBA, 2015",
+                "Master's degree".into(),
+                true,
+            ),
+            (
+                "Ana Ruiz\n\nEducation\nMaster of Arts in History",
+                "Master's degree".into(),
+                true,
+            ),
+            (
                 "Ana Ruiz\n\nEducation\n- MS PowerPoint, 2015",
                 "Master's degree".into(),
                 false,
@@ -1136,7 +1239,7 @@ mod tests {
             (
                 "Ana Ruiz\n\nEducation\nMS Kinesiology, Ohio State University",
                 "Master's degree".into(),
-                true,
+                false,
             ),
             (
                 "Curriculum Vitae\nTom Jenkins\n\nExperience\nCook",
@@ -1151,7 +1254,42 @@ mod tests {
         ] {
             let (comparison, _) =
                 compare(&from_text(cv).unwrap(), &format!("Requirements\n- {job}\n"));
-            assert_eq!(comparison.keywords[0].in_cv, want, "{cv}: {job}");
+            let in_cv = comparison.keywords.first().map(|keyword| keyword.in_cv);
+            assert_eq!(in_cv, Some(want), "{cv}: {job}");
+        }
+    }
+
+    /// Someone who has one qualification may have written another in their own way.
+    #[test]
+    fn a_qualification_is_not_missing_from_a_cv_with_another() {
+        for (cv, job) in [
+            (
+                "PGCE Secondary Mathematics, University of Leeds\nQualified Teacher Status",
+                "Recognised teaching qualification",
+            ),
+            (
+                "Licensed attorney, State Bar of California",
+                "Admitted to the bar",
+            ),
+            (
+                "Apprentice electrician, 2008 - 2012",
+                "Completed apprenticeship",
+            ),
+            ("Registered nurse", "Security clearance"),
+            ("First aid certificate", "Early years qualification"),
+        ] {
+            let of = |cv: &str| {
+                let cv = from_text(&format!("Ana Ruiz\n\n{cv}")).unwrap();
+                let (comparison, _) = compare(&cv, &format!("Requirements\n- {job}\n"));
+                let keyword = &comparison.keywords[0];
+                (keyword.in_cv, keyword.confidence)
+            };
+            assert_eq!(of(cv), (false, CvConfidence::Possible), "{cv}: {job}");
+            assert_eq!(
+                of("Cook at a small cafe"),
+                (false, CvConfidence::Clear),
+                "{job}"
+            );
         }
     }
 
@@ -1235,7 +1373,7 @@ mod tests {
     #[test]
     fn plural_short_and_joined_forms_match() {
         let (matched, missing) = lists(
-            "B.Sc. Nursing. Gave IV fluids. K8s, CI pipelines and a frontend in JS. Wound dressings.",
+            "Ana Ruiz\n\nSkills\nB.Sc. Nursing. Gave IV fluids. K8s, CI pipelines and a frontend in JS. Wound dressings.",
             "Requirements\n- Bachelor's degree\n- Intravenous therapy\n- Kubernetes, continuous integration and JavaScript\n- Experience with front-end work and wound care\n",
         );
         assert_eq!(missing, Vec::<String>::new());

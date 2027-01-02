@@ -177,6 +177,7 @@ A list with noise in it makes people doubt themselves, so a term has to earn its
 
 - **Clear** terms are in JobHelm's own list of about 1,100 skills, tools, and qualifications (`crates/cv/src/terms.txt`), in a part of the text about the work.
   Only these count for the share that is shown, and only these are called missing.
+  MA, MS, BA, BS, and MD ask for a degree only when the word "degree" is next to them, or when they have dots, because "Cambridge, MA" is a place.
 - **Possible** terms are broad words such as "leadership", abbreviations, and phrases after words such as "experience with".
   They are shown as a question.
 - Everything about the employer, its products, other teams, pay, benefits, places, time zones, and the law is left out.
@@ -187,16 +188,18 @@ That holds too when the text names one of them elsewhere, unless it asks for tha
 There are three answers.
 A term is in the CV only when the CV shows it clearly.
 It is not in the CV only when nothing there could be it: no form of its words, in any capitals or order.
-For a degree, a professional status, or a licence, any words of that kind in the CV are enough to ask instead.
+When the CV names any degree, licence, certificate, or professional status, another qualification is asked about, and never called missing.
 Everything between is asked about, as a possible term:
 
 - another form of the same thing, such as HGV Class 2 for HGV Class 1;
-- short letters that often mean something else, such as AR, IV, MD, BA, and BS, unless the words around them settle it ("BA History", or a BA in the education section);
+- short letters that often mean something else, such as AR, IV, MA, MD, BA, and BS, even in "BA History" (with dots, as in B.A., they count);
+- an abbreviation that is written without its capitals, such as "act" for ACT;
+- a qualification on a line with a word such as "provisional" or "in progress";
+- a broad word such as "leadership" outside the skills section;
 - the same words in another form, such as "planned lessons" for lesson planning, or MySQL for SQL;
-- another degree, or the subject of one, when the CV names any degree or university;
-- another licence or professional status, when the CV names any, also by its letters, such as CDL;
+- the subject of a degree, when the CV names any qualification or university;
 - a kind of tool and a product of that kind, such as CRM and Salesforce, in both directions;
-- a language that is not in a section for languages, in a line of nothing but languages, or next to a word such as "fluent";
+- a language that is not in a section for languages, in a line of nothing but languages, or next to a word such as "fluent" ("Spanish-speaking customers" are not the person);
 - a tool that is also in the person's name at the top or in a page header.
 
 A heading, such as "Education" or "Work History", shows nothing.

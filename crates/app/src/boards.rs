@@ -209,7 +209,7 @@ pub async fn add(app: &App, board: NewBoard) -> Result<BoardStatus, Problem> {
     let company = board
         .company
         .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty());
+        .filter(|name| !name.is_empty() && !is_feed(app, &key));
     let saved_key = key.clone();
     let (statuses_before, reopened) = app
         .with_store(move |store| {
@@ -439,11 +439,18 @@ pub(crate) async fn is_set_aside(app: &App, job: &Job) -> Result<bool, Problem> 
     Ok(is_closed && !is_watched(app, source).await?)
 }
 
+/// True for a service with the jobs of many employers.
+pub(crate) fn is_feed(app: &App, key: &str) -> bool {
+    let rules = app.services().board_rules(key);
+    rules.is_some_and(|rules| rules.is_feed)
+}
+
 /// Says whether the employer still lists a job that [`is_set_aside`], from a new
 /// read of the board or, when that is not allowed yet, from the last one. The
 /// inner error says why that is not known.
 pub(crate) async fn is_still_listed(app: &App, job: &Job) -> Result<Result<bool, String>, Problem> {
     let (id, key) = (job.id, job.posting.source.clone());
+    let is_feed = is_feed(app, &key);
     read_board(app, key.clone()).await?;
     app.with_store(move |store| {
         let log: Log = store.get(&format!("{LOG}{key}"))?.unwrap_or_default();
@@ -452,7 +459,16 @@ pub(crate) async fn is_still_listed(app: &App, job: &Job) -> Result<Result<bool,
         }
         match (log.read_at, log.removed_at) {
             (Some(read_at), Some(removed_at)) if log.tried_at.is_none_or(|at| at <= read_at) => {
-                store.was_listed(id, read_at, removed_at).map(Ok)
+                let listed = store.was_listed(id, read_at, removed_at)?;
+                // A read that was not complete proves only what it listed.
+                let gap = log.error.or(log.question).or(is_feed.then(|| {
+                    "This service lists only its newest jobs, and this one is not among them."
+                        .to_owned()
+                }));
+                Ok(match gap {
+                    Some(reason) if !listed => Err(reason),
+                    _ => Ok(listed),
+                })
             }
             _ => Ok(Err(log.error.unwrap_or_else(|| {
                 "JobHelm could not ask this employer about the job.".to_owned()

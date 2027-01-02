@@ -243,6 +243,16 @@ it("says that the day is not known when an application was sent without one", as
   expect(row).not.toHaveTextContent(m.pipeline.notSent);
 });
 
+it("says nothing about the day of an application that was withdrawn before it was sent", async () => {
+  const server = useServer();
+  changeElsewhere(server, 4, { applied_on: null, stage: "withdrawn" });
+  open("#/pipeline?view=table&finished=true");
+  const row = (await screen.findByRole("rowheader", { name: /Copperline Electric/ })).closest("tr");
+  expect(row).toHaveTextContent(m.stages.withdrawn);
+  expect(row).not.toHaveTextContent(m.pipeline.dayUnknown);
+  expect(row).not.toHaveTextContent(m.pipeline.notSent);
+});
+
 describe("the application panel", () => {
   it("saves notes and the next step", async () => {
     const server = useServer();

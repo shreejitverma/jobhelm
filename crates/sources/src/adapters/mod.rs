@@ -22,7 +22,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::fold::fold;
-use crate::place::says_remote;
+use crate::place::{REMOTE, says_remote};
 use crate::{Board, BoardRead, Client, SourceError, level_of, text};
 
 /// Longest id, name, and place kept, in characters. Anyone can publish a posting,
@@ -321,8 +321,10 @@ fn workplace_in(location: &str) -> Option<Workplace> {
             .split(|c: char| !c.is_alphanumeric())
             .any(|part| part == word)
     };
-    let is_partly = ["day", "days", "partly", "partially"].into_iter().any(says)
-        || fold(&location).contains("part remote");
+    let is_partly = says("partly")
+        || says("partially")
+        || fold(&location).contains("part remote")
+        || some_days(&location);
     if says("hybrid") || is_remote && is_partly {
         Some(Workplace::Hybrid)
     } else if is_remote {
@@ -332,6 +334,41 @@ fn workplace_in(location: &str) -> Option<Workplace> {
     } else {
         None
     }
+}
+
+/// True when a number of days stands right next to a word for remote work, as in
+/// "2 days remote", or when the location has days and an office. Other days are
+/// about hours or travel: "Remote (4-day week)".
+fn some_days(location: &str) -> bool {
+    let divided = location.replace(" - ", ",");
+    let mut has_days = false;
+    for part in divided.split(|c: char| !c.is_alphanumeric() && !matches!(c, ' ' | '-')) {
+        let part = format!(" {} ", fold(part));
+        let part = part.replace(" a week ", " ").replace(" per week ", " ");
+        for (at, days) in part
+            .match_indices(" day ")
+            .chain(part.match_indices(" days "))
+        {
+            let (before, after) = (&part[..at], &part[at + days.len()..]);
+            if after.starts_with("week ") || after.starts_with("shift ") {
+                continue;
+            }
+            has_days = true;
+            let before_number = before.rsplit_once(' ').map_or("", |(before, _)| before);
+            let is_next = REMOTE.iter().any(|remote| {
+                after.starts_with(&format!("{remote} "))
+                    || before_number.ends_with(&format!(" {remote}"))
+            });
+            if is_next {
+                return true;
+            }
+        }
+    }
+    let words = format!(" {} ", fold(location));
+    has_days
+        && [" office ", " onsite ", " on site "]
+            .iter()
+            .any(|word| words.contains(word))
 }
 
 /// The non-empty parts, each once, joined.

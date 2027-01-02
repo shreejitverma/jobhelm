@@ -27,7 +27,7 @@ export function InsightsPage() {
                 <Note tone="info">{m.insights.leftOut(data.rates.left_out)}</Note>
               )}
               <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-                <Funnel funnel={data.funnel} />
+                <Funnel funnel={data.funnel} hasShares={data.rates.left_out === 0} />
                 <Weekly weeks={data.weeks} undated={data.undated} />
               </div>
               {data.sources.counts.length > 0 && <Sources sources={data.sources} />}
@@ -46,6 +46,7 @@ const sentCount = (overview: Overview) =>
 function Rates({ overview }: { overview: Overview }) {
   const rate = (value: number | null) =>
     value === null ? m.insights.noRate : formatPercent(value);
+  const ofKnown = overview.rates.left_out > 0 ? m.insights.ofKnown : m.insights.ofSent;
   const tiles = [
     {
       label: m.insights.sent,
@@ -60,9 +61,9 @@ function Rates({ overview }: { overview: Overview }) {
     {
       label: m.insights.interviewRate,
       value: rate(overview.rates.interview),
-      note: m.insights.ofSent,
+      note: ofKnown,
     },
-    { label: m.insights.offerRate, value: rate(overview.rates.offer), note: m.insights.ofSent },
+    { label: m.insights.offerRate, value: rate(overview.rates.offer), note: ofKnown },
   ];
   return (
     <dl className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -135,8 +136,11 @@ function Sources({ sources }: { sources: SourceInsight }) {
   );
 }
 
-/** Every bar carries its own number, and the whole thing is a real table underneath. */
-function Funnel({ funnel }: { funnel: StageCount[] }) {
+/**
+ * Every bar carries its own number, and the whole thing is a real table underneath. Without
+ * `hasShares`, some applications may have got further than is known, so only Applied has a share.
+ */
+function Funnel({ funnel, hasShares }: { funnel: StageCount[]; hasShares: boolean }) {
   const sent = Math.max(1, funnel.find((step) => step.stage === "applied")?.count ?? 1);
   // Saved jobs were never sent, so they have no share of what was sent.
   const steps = funnel.filter((step) => step.stage !== "saved");
@@ -171,7 +175,7 @@ function Funnel({ funnel }: { funnel: StageCount[] }) {
                 </span>
               </td>
               <td className="w-12 py-2.5 text-right font-mono text-muted-foreground">
-                {formatPercent(step.count / sent)}
+                {(hasShares || step.stage === "applied") && formatPercent(step.count / sent)}
               </td>
             </tr>
           ))}

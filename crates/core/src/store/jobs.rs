@@ -219,10 +219,12 @@ impl Store {
         Ok(())
     }
 
-    /// Opens one posting of a board that is not watched, as it is stored.
+    /// Opens one posting of a board that is not watched, as it is stored, and shows it.
     pub fn open_job(&mut self, id: i64) -> Result<()> {
-        self.connection
-            .execute("UPDATE jobs SET closed_at = NULL WHERE id = ?1", [id])?;
+        self.connection.execute(
+            "UPDATE jobs SET closed_at = NULL, hidden = 0 WHERE id = ?1",
+            [id],
+        )?;
         Ok(())
     }
 

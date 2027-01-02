@@ -375,11 +375,14 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
                 && folded[..term.start].contains("with ");
             asked || !named_team
         })
-        // "Baltimore, MD" is a place.
+        // "Baltimore, MD" is a place, and "BS 5839" a standard.
         .filter(|term| {
-            let is_state = matches!(&sentence[term.start..term.end], "AR" | "MA" | "MD" | "MS")
-                && sentence[..term.start].ends_with(", ");
-            !term.doubtful || asked && !is_state
+            let is_meant = match &sentence[term.start..term.end] {
+                "BA" | "BS" | "MA" | "MD" | "MS" => says_degree(&folded, term),
+                "AR" => !sentence[..term.start].ends_with(", "),
+                _ => true,
+            };
+            !term.doubtful || asked && is_meant
         })
         .filter(|term| !term.broad || asked && is_asked_for(&folded, term, listed))
         .map(|term| Term {
@@ -431,6 +434,16 @@ fn sentence_terms(sentence: &str, importance: CvImportance, listed: bool) -> Vec
         }
     }
     out
+}
+
+/// True when the clause around a term has the word "degree".
+fn says_degree(folded: &str, term: &FoundTerm) -> bool {
+    let ends = [',', ';', ':', '(', ')'];
+    let start = folded[..term.start].rfind(ends).map_or(0, |at| at + 1);
+    let end = folded[term.end..]
+        .find(ends)
+        .map_or(folded.len(), |at| term.end + at);
+    folded[start..end].contains("degree")
 }
 
 /// Lower case, with every position kept.
@@ -528,12 +541,8 @@ const DEGREES: &[&str] = &[
     "masters",
     "master",
     "phd",
-    "bs",
-    "ba",
     "bsc",
     "msc",
-    "ms",
-    "ma",
     "diploma",
 ];
 
@@ -543,7 +552,17 @@ pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, u
         |index: usize| fold(&sentence[tokens[index].start..tokens[index].end]).replace('.', "");
     let engineering = (0..tokens.len()).rfind(|&index| word(index) == "engineering");
     let before_engineering = |index: usize| engineering.is_some_and(|last| index < last);
-    let is_degree = |index: usize| DEGREES.contains(&word(index).as_str());
+    let is_degree = |index: usize| {
+        let word = word(index);
+        let has_dots = sentence[tokens[index].start..tokens[index].end].contains('.');
+        // "360-degree feedback"
+        let is_angle = index > 0
+            && sentence[tokens[index - 1].start..tokens[index - 1].end]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit());
+        DEGREES.contains(&word.as_str()) && !is_angle
+            || has_dots && matches!(word.as_str(), "ba" | "bs" | "ma" | "ms")
+    };
     let Some(degree) = (0..tokens.len()).find(|&index| is_degree(index)) else {
         return Vec::new();
     };
@@ -551,6 +570,8 @@ pub(super) fn fields_of_study(sentence: &str, tokens: &[Token]) -> Vec<(usize, u
     let mut index = degree + 1;
     // The list of fields ends where the sentence turns to experience.
     while index < tokens.len()
+        // "Ana Ruiz, BSc, Marketing Manager"
+        && !(out.is_empty() && sentence[tokens[index - 1].end..tokens[index].start].contains([',', '|', '-']))
         && ![
             "experience",
             "years",
@@ -871,6 +892,25 @@ mod tests {
             ),
             ["nursing", "biology"]
         );
+    }
+
+    #[test]
+    fn two_letters_ask_for_a_degree_only_next_to_the_word() {
+        for (job, want) in [
+            ("Work on site at our Cambridge, MA engineering lab", vec![]),
+            (
+                "Requirements\n- Based in Baltimore, MD or Boston, MA\n",
+                vec![],
+            ),
+            ("Requirements\n- Fit alarms to BS 5839\n", vec![]),
+            (
+                "Requirements\n- BA degree in history\n",
+                vec!["BA", "history"],
+            ),
+            ("Requirements\n- M.S. in biology\n", vec!["M.S", "biology"]),
+        ] {
+            assert_eq!(terms(job), want, "{job}");
+        }
     }
 
     #[test]

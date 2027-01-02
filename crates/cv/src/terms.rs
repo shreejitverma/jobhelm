@@ -4,7 +4,6 @@
 //! [`FoundTerm::shows`]. `terms.txt` says how the list is written.
 
 use crate::dictionary::is_common;
-use crate::review::FIELDS;
 use crate::words::{Token, fold, key, phrases, tokens};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -224,9 +223,7 @@ pub fn find(text: &str) -> Vec<FoundTerm> {
                     form: spelling.form,
                     kind: spelling.kind,
                     broad: spelling.broad,
-                    doubtful: spelling.doubtful
-                        && !written.contains('.')
-                        && !is_degree(text, &tokens, first),
+                    doubtful: spelling.doubtful && !written.contains('.'),
                     is_language: spelling.is_language,
                     start,
                     end,
@@ -347,34 +344,6 @@ fn is_season(text: &str, tokens: &[Token], index: usize) -> bool {
             fold(next).as_str(),
             "autumn" | "break" | "fall" | "of" | "season" | "semester" | "summer" | "term"
         )
-}
-
-/// True when `BS`, `BA`, `MA`, or `MS` is a degree without a doubt: its subject follows, as in
-/// "BA History". A British Standard, a business analyst, and a state are written the same way.
-fn is_degree(text: &str, tokens: &[Token], index: usize) -> bool {
-    let near = Nearby::new(text, tokens, index);
-    let word = |steps: isize| near.word(steps).unwrap_or_default();
-    if !matches!(word(0), "BS" | "BA" | "MA" | "MS") {
-        return false;
-    }
-    // "Senior BA Finance" is a job.
-    let previous = word(-1);
-    let opens = previous.is_empty()
-        || near.gap(-1) != " "
-        || matches!(fold(previous).as_str(), "a" | "an")
-        || previous.bytes().all(|byte| byte.is_ascii_digit());
-    let is_field = |from: isize| {
-        (1..=3).any(|count| {
-            let words: Vec<&str> = (from..from + count).map(word).collect();
-            FIELDS.contains(&fold(&words.join(" ")).as_str())
-        })
-    };
-    let next = fold(word(1));
-    let is_named = matches!(
-        next.as_str(),
-        "degree" | "degrees" | "hons" | "honours" | "honors"
-    );
-    opens && (is_named || is_field(1) || next == "in" && is_field(2))
 }
 
 /// True when a single letter, `C` or `R`, can be the language: not a grade or a class, not
@@ -848,17 +817,6 @@ mod tests {
             );
         }
         for (text, name) in [
-            ("BS in Computer Science", "bachelor's degree"),
-            ("BS Biology, 2014", "bachelor's degree"),
-            ("BS in nursing", "bachelor's degree"),
-            ("BA History, First Class, 2011", "bachelor's degree"),
-            ("BA (Hons) Fine Art", "bachelor's degree"),
-            ("2012 BA English", "bachelor's degree"),
-            (
-                "MS Computer Science, Ohio State University",
-                "master's degree",
-            ),
-            ("MA History, University of Leeds", "master's degree"),
             ("B.A. 2011", "bachelor's degree"),
             ("M.D.", "medical degree"),
         ] {
@@ -876,6 +834,8 @@ mod tests {
             ("BA, University of Leeds", "bachelor's degree"),
             ("Ana Ruiz, MD", "medical degree"),
             ("lives in MA", "master's degree"),
+            ("BA History, First Class, 2011", "bachelor's degree"),
+            ("MS in Computer Science", "master's degree"),
         ] {
             let found = find(text);
             let term = found.iter().find(|term| term.name == name);

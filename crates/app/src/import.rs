@@ -1207,6 +1207,12 @@ impl Reading<'_> {
             stage,
         } = entry;
         draft.notes = notes.join("\n");
+        // A day needs something to do on it.
+        if draft.next_action.is_empty() && draft.next_action_on.is_some() {
+            let mut columns = self.fields.iter().zip(self.names);
+            let column = columns.find(|(field, _)| **field == ImportField::NextActionOn);
+            draft.next_action = column.map_or_else(String::new, |(_, name)| name.clone());
+        }
         let interviewed = stage.is_some_and(|(cell, _)| plain_interview(cell));
         let stage = match stage {
             Some((_, stage)) => stage,
@@ -1744,6 +1750,25 @@ mod tests {
         ] {
             assert!(!plain_interview(words), "{words}");
         }
+    }
+
+    #[test]
+    fn a_date_without_a_step_is_named_after_its_column() {
+        let text =
+            "Company,Role,Status,Deadline\nInitech,Clerk,Applied,2026-03-04\nAcme,Cook,Applied,\n";
+        let (preview, items) = read(&request(text), TODAY).unwrap();
+        let steps: Vec<&str> = preview
+            .rows
+            .iter()
+            .map(|row| row.next_action.as_str())
+            .collect();
+        assert_eq!(steps, ["Deadline", ""]);
+        let first = &items[0].as_ref().unwrap().draft;
+        assert_eq!(first.next_action, "Deadline");
+        assert!(first.next_action_on.is_some());
+        let text = "Company,Role,Next step,Deadline\nInitech,Clerk,Call them,2026-03-04\n";
+        let (preview, _) = read(&request(text), TODAY).unwrap();
+        assert_eq!(preview.rows[0].next_action, "Call them");
     }
 
     #[test]

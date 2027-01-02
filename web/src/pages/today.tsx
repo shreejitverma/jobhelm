@@ -43,6 +43,7 @@ import {
   EmptyState,
   Facts,
   Loaded,
+  Note,
   PageHeader,
   RowList,
   Section,
@@ -382,6 +383,11 @@ function NewJobs() {
           if (fresh.length > 0) {
             return (
               <>
+                {page.place_unknown && (
+                  <div className="mb-4">
+                    <Note tone="info">{m.jobs.placeUnknown(lookingFor?.place ?? "")}</Note>
+                  </div>
+                )}
                 <BoardsAge boards={boards.data} />
                 <RowList label={m.today.newJobsTitle}>
                   {fresh.slice(0, NEW_JOBS_SHOWN).map((job) => (

@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import type { Overview } from "../api/types.ts";
 import { m } from "../messages.ts";
@@ -23,6 +23,12 @@ it("says how many applications the interview numbers leave out, and why", async 
   open("#/insights");
   expect(await screen.findByText(m.insights.leftOut(12))).toBeVisible();
   expect(screen.getByText(new RegExp(m.insights.sourcesLeftOut(1)))).toBeVisible();
+  // One number for one thing: the funnel divides by all that were sent.
+  const funnel = within(screen.getByRole("table", { name: m.insights.funnelCaption }));
+  const row = (stage: string) => funnel.getByRole("rowheader", { name: stage }).closest("tr");
+  expect(row(m.stages.applied)).toHaveTextContent("100%");
+  expect(row(m.stages.interview)).not.toHaveTextContent("%");
+  expect(screen.getAllByText(m.insights.ofKnown)).toHaveLength(2);
 });
 
 it("says nothing about that when none are left out", async () => {
@@ -30,4 +36,9 @@ it("says nothing about that when none are left out", async () => {
   open("#/insights");
   await screen.findByText(m.insights.funnelTitle);
   expect(screen.queryByText(/spreadsheet/)).toBeNull();
+  expect(screen.queryByText(m.insights.ofKnown)).toBeNull();
+  const funnel = within(screen.getByRole("table", { name: m.insights.funnelCaption }));
+  expect(
+    funnel.getByRole("rowheader", { name: m.stages.interview }).closest("tr"),
+  ).toHaveTextContent("%");
 });

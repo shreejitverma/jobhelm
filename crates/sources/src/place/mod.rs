@@ -16,6 +16,7 @@ use serde::{Serialize, Serializer};
 
 pub(crate) use parse::says_remote;
 pub use parse::{place_of, wanted_of};
+pub(crate) use tables::REMOTE;
 
 /// A country's two-letter code (ISO 3166-1), such as `GB`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,12 +72,14 @@ impl Serialize for CountryCode {
 }
 
 /// How far around a city a place can be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     /// The city itself.
     City,
     /// Its region has the same name, and may be what is meant, as in "New York".
     Region,
+    /// The towns around it in these regions.
+    Regions(&'static [&'static str]),
     /// The towns around it, some in another region, as in "Greater Boston".
     Country,
 }
@@ -297,12 +300,13 @@ fn covers(given: &Spot, wanted: &Spot, remote: bool) -> Match {
         .min(in_city)
         .min(in_area)
         .min(agree(given.district, wanted.district));
-    let may_reach = match given.reach.max(wanted.reach) {
+    let may_reach = |from: &Spot, to: &Spot| match from.reach {
         Reach::City => false,
         Reach::Region => region != Match::No,
+        Reach::Regions(names) => to.region.is_none_or(|name| names.contains(&name)),
         Reach::Country => true,
     };
-    if may_reach {
+    if may_reach(given, wanted) || may_reach(wanted, given) {
         fit.max(Match::Maybe)
     } else {
         fit

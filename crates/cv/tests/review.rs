@@ -390,7 +390,7 @@ fn every_check_finds_its_problem_and_costs_what_it_says() {
         seen.insert(code);
     }
     let job = [
-        ("job_terms_missing", "You must have a CSCS card."),
+        ("job_terms_missing", "You must know Terraform."),
         ("job_text_unclear", "Come and join us!"),
     ];
     for (code, text) in job {

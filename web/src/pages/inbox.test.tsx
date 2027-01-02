@@ -108,6 +108,7 @@ describe("email suggestions", () => {
 
   it.each([
     ["interview", "other"],
+    ["interview", "assessment"],
     ["rejected", "offer"],
     ["applied", "other"],
   ] as const)("at %s with the signal %s ask the user to read them", async (stage, signal) => {

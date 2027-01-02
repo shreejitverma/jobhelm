@@ -486,7 +486,9 @@ async fn keep(app: &App, job: Job, is_known: bool) -> Result<AddedJob, Problem> 
 
 async fn finish(app: &App, job: Job, is_new: bool) -> Result<AddedJob, Problem> {
     let source = job.posting.source.clone();
-    let can_follow = source != ADDED && !boards::is_watched(app, &source).await?;
+    let can_follow = source != ADDED
+        && !boards::is_feed(app, &source)
+        && !boards::is_watched(app, &source).await?;
     Ok(AddedJob {
         job: listed(app, job),
         is_new,

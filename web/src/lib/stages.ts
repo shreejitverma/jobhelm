@@ -35,6 +35,8 @@ export function movesForward(from: Stage, to: Stage): boolean {
 export function hasReached(stage: Stage, past: Stage): boolean {
   if (stage === past) return true;
   if (past === "applied") return isSent(stage);
+  // Many applications go to an interview without a test, so a later one is news.
+  if (past === "assessment") return false;
   return (
     !isClosed(stage) && !isClosed(past) && ALL_STAGES.indexOf(stage) > ALL_STAGES.indexOf(past)
   );

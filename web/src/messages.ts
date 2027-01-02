@@ -832,6 +832,7 @@ export const m = {
     offerRate: "Got an offer",
     noRate: "Not yet",
     ofSent: "of applications sent",
+    ofKnown: "of those where JobHelm knows how far they got",
     sentSoFar: "since you started",
     leftOut: (n: number) =>
       `${count(n, "application", "applications")} from your spreadsheet ${n === 1 ? "is" : "are"} not in the interview and offer numbers above. ${n === 1 ? "It was" : "They were"} closed already, and the file did not say how far ${n === 1 ? "it" : "they"} got.`,

@@ -723,8 +723,8 @@ fn look_up(name: &str) -> Option<Part> {
             .filter(|city| city.own_name)
             .max_by_key(|city| city.thousands)
             .map(|city| City {
-                reach: if tables::WIDE.contains(&folded) {
-                    Reach::Country
+                reach: if tables::DELHI_NCR.contains(&folded) {
+                    Reach::Regions(tables::AROUND_DELHI)
                 } else {
                     city.reach
                 },

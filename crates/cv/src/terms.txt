@@ -12,7 +12,7 @@
 #   ?      like =, and often something else: it never counts as clear on its own
 #
 # When in doubt, use a bar or a line of its own. A comma claims that someone who has one has the other.
-# BS, BA, MA, and MS are clear where the words around make them degrees: see `is_degree` in terms.rs.
+# BS, BA, MA, MS, and MD are clear only with dots, because places, jobs, and standards are written the same way.
 # Plurals, hyphens, spaces, and accents are handled by the code, so they are not listed.
 
 # Education

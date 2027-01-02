@@ -257,6 +257,13 @@ describe("Today", () => {
     );
   });
 
+  it("says so when it does not know the place that was asked for", async () => {
+    useServer();
+    setPreference("lookingFor", { text: "", place: "Qwertyville", levels: [], workplaces: [] });
+    open("#/today");
+    expect(await screen.findByText(m.jobs.placeUnknown("Qwertyville"))).toBeVisible();
+  });
+
   it("shows jobs that state no level after the ones at the level asked for", async () => {
     const server = useServer();
     setPreference("lookingFor", { text: "", place: "", levels: ["senior"], workplaces: [] });

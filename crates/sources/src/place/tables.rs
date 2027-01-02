@@ -429,8 +429,9 @@ pub(super) const CITIES: &[(&str, &str)] = &[
     ("londonderry", "derry"),
 ];
 
-/// Names in [`CITIES`] that take in the towns around the city.
-pub(super) const WIDE: &[&str] = &["delhi ncr", "ncr"];
+/// Names in [`CITIES`] for Delhi with the towns around it, and the regions those are in.
+pub(super) const DELHI_NCR: &[&str] = &["delhi ncr", "ncr"];
+pub(super) const AROUND_DELHI: &[&str] = &["Delhi", "Haryana", "Rajasthan", "Uttar Pradesh"];
 
 /// Areas: whole continents by GeoNames' code, and single countries.
 pub(super) struct Area {
@@ -578,7 +579,7 @@ pub(super) const AREAS: &[Area] = &[
 ];
 
 /// Words that say the work is remote, folded.
-pub(super) const REMOTE: &[&str] = &[
+pub(crate) const REMOTE: &[&str] = &[
     "remote",
     "remotely",
     "anywhere",

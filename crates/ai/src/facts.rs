@@ -714,7 +714,7 @@ mod tests {
         }
         for (cv, text) in [
             ("Ana Ruiz, Boston, MA", "I live in Boston, MA."),
-            ("MA History, Leeds", "I have an MA in History."),
+            ("M.A. History, Leeds", "I have an M.A. in History."),
         ] {
             assert_eq!(check_facts(text, &[cv]), [], "{cv}: {text}");
         }

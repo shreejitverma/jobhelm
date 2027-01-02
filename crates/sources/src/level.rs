@@ -16,9 +16,11 @@ const RUNS_PROGRAMMES: &[&str] = &[
     "advisor",
     "assessor",
     "assistant",
+    "chair",
     "coordinator",
     "counselor",
     "counsellor",
+    "dean",
     "director",
     "faculty",
     "head",
@@ -60,6 +62,7 @@ const NOT_RANKS: &[&str] = &[
     "home",
     "homes",
     "housing",
+    "kindergarten",
     "league",
     "living",
     "school",
@@ -86,14 +89,14 @@ const JOBS: &[&str] = &[
 
 /// The version of [`level_of`]. Raise it with every change to what it answers,
 /// so that stored jobs are looked at again.
-pub const LEVEL_RULE: u32 = 6;
+pub const LEVEL_RULE: u32 = 7;
 
 /// Judges a role's level from its title, or `None` when the title does not say so
 /// in one of these forms:
 ///
 /// - an intern or internship, an apprentice or apprenticeship, a trainee, or a
-///   graduate programme, unless the job is to run one, or another part of the title
-///   names a job;
+///   graduate programme, unless the job is to run one. A programme does not count
+///   either when another part of the title names a job;
 /// - "junior" at the start, and "senior" at the start before a job;
 /// - "head of", "director of", "vice president", and "chief ... officer" at the start.
 ///
@@ -112,8 +115,9 @@ pub fn level_of(title: &str) -> Option<Level> {
         let words: Vec<&str> = part.iter().map(String::as_str).collect();
         let others = parts.iter().enumerate().filter(|(other, _)| *other != at);
         let is_named = others.flat_map(|(_, part)| part).any(|word| is_job(word));
-        let runs_one = runs_programmes || is_named;
-        let Some(level) = learner(&words, runs_one).or_else(|| rank(&words, helps)) else {
+        let Some(level) =
+            learner(&words, runs_programmes, is_named).or_else(|| rank(&words, helps))
+        else {
             continue;
         };
         if found.is_some_and(|other| other != level) {
@@ -141,7 +145,7 @@ fn parts(title: &str) -> Vec<Vec<String>> {
 }
 
 /// The level of someone who learns the job.
-fn learner(words: &[&str], runs_programmes: bool) -> Option<Level> {
+fn learner(words: &[&str], runs_programmes: bool, is_named: bool) -> Option<Level> {
     let is_year = |word: &&str| word.bytes().all(|byte| byte.is_ascii_digit());
     let end = words.iter().rposition(|word| !is_year(word))? + 1;
     let (words, is_programme) = match &words[..end] {
@@ -157,15 +161,19 @@ fn learner(words: &[&str], runs_programmes: bool) -> Option<Level> {
     if !is_programme && let Some(level) = of_a_person(last) {
         return Some(level);
     }
-    if runs_programmes {
+    if runs_programmes || is_programme && is_named {
         return None;
     }
+    let learns = words.iter().find_map(|word| match *word {
+        "intern" | "internship" => Some(Level::Intern),
+        "apprentice" | "apprenticeship" => Some(Level::Entry),
+        _ => None,
+    });
     match last {
-        "internship" => Some(Level::Intern),
-        "apprenticeship" => Some(Level::Entry),
         "graduate" if is_programme => Some(Level::Entry),
-        // "Apprentice Plumber"
-        _ => of_a_person(last).or_else(|| of_a_person(words[0])),
+        _ => learns
+            .or_else(|| of_a_person(last))
+            .or_else(|| of_a_person(words[0])),
     }
 }
 
@@ -219,6 +227,18 @@ mod tests {
             ("Senior Director of Engineering", None),
             ("Senior Vice President, Sales", None),
             ("Junior Vice President", None),
+            ("Software Engineer - Internship", Some(Intern)),
+            ("Software Engineer (Internship)", Some(Intern)),
+            ("Electrician - Apprenticeship", Some(Entry)),
+            ("Plumber (Apprenticeship)", Some(Entry)),
+            ("Marketing Internship - September 2027", Some(Intern)),
+            ("Engineering Internship - Denver", Some(Intern)),
+            ("Summer Intern Engineering", Some(Intern)),
+            ("Internship Coordinator", None),
+            ("Head of Apprenticeship Delivery", Some(Lead)),
+            ("Dean, Graduate Program", None),
+            ("Chair, Graduate Programme", None),
+            ("Junior Kindergarten Teacher", None),
             ("Professor, Graduate Program", None),
             ("Professor of Nursing, Graduate Program", None),
             ("Lecturer, Graduate Programme", None),

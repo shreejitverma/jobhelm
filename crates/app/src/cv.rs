@@ -302,8 +302,11 @@ fn describe(posting: &Posting) -> String {
     .join("\n")
 }
 
-/// Fails when what is stored about words is not what this module writes.
+/// Fails when what is stored about words and CVs is not what this module writes.
 pub(crate) fn check_settings(store: &jobhelm_core::Store) -> Result<(), jobhelm_core::StoreError> {
     store.list::<bool>(ACCEPTED)?;
+    for cv in store.cvs()? {
+        store.cv::<CvText>(Some(cv.id))?;
+    }
     Ok(())
 }

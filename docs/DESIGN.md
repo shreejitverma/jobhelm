@@ -464,3 +464,11 @@ Before the first release:
 - The position of each town in the table of places, so that nearby towns and parts of a city are found with the city.
 - A browser extension (TypeScript) that fills in application forms from the saved profile, for the user to check and submit.
 - More sources, more languages, and signed installers.
+
+Known limits of 0.1.0, to look at next:
+
+- An application without a date that is kept when its import is undone counts as sent in the week of the import.
+- Following a feed again opens its old jobs again.
+- A description that arrives after a restore can be stored with another job that has the same number.
+- The picture of the Jobs page and the picture of the Pipeline show different stages for the same job.
+- "We are sorry for the delay" next to an invitation leaves the message to the person.
