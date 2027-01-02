@@ -14,6 +14,12 @@ describe("calendar days", () => {
     vi.useRealTimers();
   });
 
+  it("are tested west of UTC, where the clocks change", () => {
+    // A test in UTC would pass with code that is wrong everywhere else.
+    expect(new Date(2026, 9, 24).getTimezoneOffset()).toBe(420);
+    expect(new Date(2026, 10, 7).getTimezoneOffset()).toBe(480);
+  });
+
   it("do not shift with the time zone or late in the evening", () => {
     expect(today()).toBe("2026-10-24");
     expect(parseDate("2026-10-24").getDate()).toBe(24);

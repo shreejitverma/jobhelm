@@ -9,6 +9,8 @@ import { m } from "../messages.ts";
 
 type Labelled = {
   label: string;
+  /** Only for screen readers, when the place on the page says it to everyone else. */
+  hideLabel?: boolean;
   hint?: ReactNode;
   error?: string | undefined;
   optional?: boolean;
@@ -23,6 +25,7 @@ type Ids = { id: string; describedBy: string | undefined };
 /** A label, its control, a hint, and an error, tied together for screen readers. */
 function Field({
   label,
+  hideLabel = false,
   hint,
   error,
   optional,
@@ -34,7 +37,7 @@ function Field({
     [hint ? `${id}-hint` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined;
   return (
     <div className={className}>
-      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
+      <label htmlFor={id} className={hideLabel ? "sr-only" : "mb-1.5 block text-sm font-medium"}>
         {label}
         {optional && (
           <span className="font-normal text-muted-foreground"> ({m.common.optional})</span>
@@ -47,7 +50,7 @@ function Field({
         </p>
       )}
       {error && (
-        <p id={`${id}-error`} className="mt-1.5 text-[0.8125rem] font-medium text-bad">
+        <p id={`${id}-error`} role="alert" className="mt-1.5 text-[0.8125rem] font-medium text-bad">
           {error}
         </p>
       )}
@@ -78,6 +81,48 @@ export function TextField({
   );
 }
 
+/** Nobody applies for a job before this. A year typed as "27" is the year 27. */
+const EARLIEST = "2000-01-01";
+/** Without this, the year takes six figures. */
+const LATEST = "2100-12-31";
+
+/**
+ * Why a date cannot be used. A browser says "empty" for a date that is only half filled in, or that
+ * does not exist, and only the field itself knows that something was typed.
+ */
+export function dateProblem(field: HTMLInputElement): string | undefined {
+  if (field.validity.badInput) return m.dates.unclear;
+  return field.value && field.value < EARLIEST ? m.dates.year : undefined;
+}
+
+/** A date, or null. What is half filled in is reported, so that it is never dropped in silence. */
+export function DateField({
+  onChange,
+  onUnclear,
+  ...rest
+}: Omit<Parameters<typeof TextField>[0], "onChange" | "type"> & {
+  onChange: (date: string | null) => void;
+  onUnclear?: (isUnclear: boolean) => void;
+}) {
+  // Filling in a part sends no change, so this looks after every key, and when the field is left.
+  const look = (event: { currentTarget: HTMLInputElement }) =>
+    onUnclear?.(event.currentTarget.validity.badInput);
+  return (
+    <TextField
+      min={EARLIEST}
+      max={LATEST}
+      {...rest}
+      type="date"
+      onKeyUp={look}
+      onBlur={look}
+      onChange={(event) => {
+        onChange(event.target.value || null);
+        look(event);
+      }}
+    />
+  );
+}
+
 export function TextArea({
   label,
   hint,
@@ -104,6 +149,7 @@ export function TextArea({
 
 export function SelectField({
   label,
+  hideLabel = false,
   hint,
   error,
   optional,
@@ -112,7 +158,7 @@ export function SelectField({
   ...rest
 }: Labelled & Omit<SelectHTMLAttributes<HTMLSelectElement>, "id">) {
   return (
-    <Field {...{ label, hint, error, optional, className }}>
+    <Field {...{ label, hideLabel, hint, error, optional, className }}>
       {({ id, describedBy }) => (
         <select
           {...rest}

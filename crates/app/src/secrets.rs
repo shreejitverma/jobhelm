@@ -53,6 +53,22 @@ pub trait Secrets: Send + Sync {
     fn delete(&self, name: &str) -> Result<(), SecretsError>;
 }
 
+/// Removes entries that are of no use any more. Says so when one stays behind.
+pub(crate) fn forget(
+    secrets: &dyn Secrets,
+    names: impl IntoIterator<Item = String>,
+) -> Option<String> {
+    let failed = names
+        .into_iter()
+        .filter_map(|name| secrets.delete(&name).err())
+        .last()?;
+    Some(format!(
+        "JobHelm could not remove an old password or key from your computer's password store \
+         ({failed}). Nothing uses it any more. To remove it yourself, open the password store and \
+         look for JobHelm."
+    ))
+}
+
 /// The name JobHelm's entries have in the password store.
 const SERVICE: &str = "JobHelm";
 

@@ -36,6 +36,11 @@ where: string,
  */
 places: Array<CvPlace>, 
 /**
+ * The words a `spelling` or `check_words` finding is about, as the CV writes them, so that
+ * the person can say one is right; empty for others.
+ */
+words: Array<string>, 
+/**
  * Points it took off the score.
  */
 points: number, };

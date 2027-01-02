@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { api, messageOf } from "../api/client.ts";
-import type { AiStatus, AiText, CvAdvice, FactWarning, JobChoice } from "../api/types.ts";
+import type { AiStatus, AiText, CvAdvice, CvInfo, FactWarning, JobChoice } from "../api/types.ts";
+import { forget, keep, keptValue, useKept } from "../lib/kept.ts";
 import { href } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -24,11 +25,11 @@ function privacyNote(ai: AiStatus): string {
   return here ? m.cv.aiPrivacyLocal(address) : m.cv.aiPrivacy(address);
 }
 
-export function AiHelp({ job }: { job: JobChoice | null }) {
+export function AiHelp({ cv, job }: { cv: CvInfo; job: JobChoice | null }) {
   const ai = useAi();
-  const [tool, setTool] = useState<Tool>("improve");
-  const [notes, setNotes] = useState("");
-  const [question, setQuestion] = useState("");
+  const [tool, setTool] = useKept<Tool>("ai tool", "improve", () => false);
+  const [notes, setNotes] = useKept("ai notes", "");
+  const [question, setQuestion] = useKept("ai question", "");
   // What was made for the last job waits while no job is chosen, and returns with that job.
   const [last, setLast] = useState(job);
   if (job && JSON.stringify(job) !== JSON.stringify(last)) setLast(job);
@@ -36,7 +37,7 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
     <Section title={m.cv.aiTitle} actions={<Tag>{m.cv.aiOptional}</Tag>} className="border-t pt-10">
       <Loaded resource={ai} rows={1}>
         {(status) => {
-          if (!status.connected) {
+          if (status.provider === null) {
             return (
               <Card className="flex flex-wrap items-center justify-between gap-4">
                 <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
@@ -63,16 +64,26 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
                 <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
                   {privacyNote(status)}
                 </p>
+                <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+                  {m.cv.aiCheckLimits}
+                </p>
                 {/*
                 A new job starts each tool again, so a draft never belongs to the wrong one. The
                 tools that are not shown keep their drafts.
               */}
                 <div hidden={tool !== "improve"}>
-                  <Improve key={jobKey} job={last} />
+                  <Improve
+                    key={jobKey}
+                    about={`${cv.id} improve ${jobKey}`}
+                    version={cv.updated_at}
+                    job={last}
+                  />
                 </div>
                 <div hidden={tool !== "letter"}>
                   <Writer
                     key={jobKey}
+                    about={`${cv.id} letter ${jobKey}`}
+                    version={cv.updated_at}
                     label={m.cv.letterNotes}
                     placeholder={m.cv.letterNotesPlaceholder}
                     button={m.cv.letterButton}
@@ -85,6 +96,8 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
                 <div hidden={tool !== "question"}>
                   <Writer
                     key={jobKey}
+                    about={`${cv.id} answer ${jobKey}`}
+                    version={cv.updated_at}
                     label={m.cv.question}
                     placeholder={m.cv.questionPlaceholder}
                     button={m.cv.questionButton}
@@ -102,32 +115,45 @@ export function AiHelp({ job }: { job: JobChoice | null }) {
   );
 }
 
-/** Runs one request at a time and ignores its answer if the user has moved on. */
-function useRequest<T>() {
-  const [state, setState] = useState<{ busy: boolean; error?: string; result?: T }>({
-    busy: false,
-  });
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => {
-      open.current = false;
-    };
-  }, []);
+type Request<T> = {
+  busy: boolean;
+  error?: string;
+  result?: T;
+  /** The version of the CV that was sent. */
+  version: string;
+  /** Tells this try from a later one. */
+  turn: number;
+};
+let turns = 0;
+
+/**
+ * Runs one request at a time. Its answer is kept even when the page was left while it was being
+ * written. `isOlder` says that the CV was replaced since.
+ */
+function useRequest<T>(key: string, version: string) {
+  const none: Request<T> = { busy: false, version, turn: 0 };
+  const [kept] = useKept<Request<T>>(key, none, () => false);
+
   const run = async (request: () => Promise<T>) => {
+    turns += 1;
+    const turn = turns;
     // The earlier result stays until there is a new one.
-    const keep = (before: { result?: T }) => (before.result ? { result: before.result } : {});
-    setState((before) => ({ busy: true, ...keep(before) }));
+    const before =
+      kept.result === undefined ? { version } : { result: kept.result, version: kept.version };
+    const show = (next: Partial<Request<T>>) => {
+      // It was not typed, so nobody is asked before it goes.
+      keep(key, { ...before, busy: false, turn, ...next }, false);
+    };
+    show({ busy: true });
+    const isLatest = () => keptValue<Request<T>>(key)?.turn === turn;
     try {
       const result = await request();
-      if (open.current) setState({ busy: false, result });
+      if (isLatest()) show({ result, version });
     } catch (error) {
-      if (open.current) {
-        setState((before) => ({ busy: false, error: messageOf(error), ...keep(before) }));
-      }
+      if (isLatest()) show({ error: messageOf(error) });
     }
   };
-  return { ...state, run };
+  return { ...kept, isOlder: kept.version !== version, run, discard: () => forget(key) };
 }
 
 function Progress({ busy, error }: { busy: boolean; error: string | undefined }) {
@@ -145,8 +171,11 @@ function Progress({ busy, error }: { busy: boolean; error: string | undefined })
   );
 }
 
-function Improve({ job }: { job: JobChoice }) {
-  const { busy, error, result, run } = useRequest<CvAdvice>();
+function Improve({ about, version, job }: { about: string; version: string; job: JobChoice }) {
+  const { busy, error, result, isOlder, run, discard } = useRequest<CvAdvice>(
+    `ai ${about}`,
+    version,
+  );
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -157,10 +186,12 @@ function Improve({ job }: { job: JobChoice }) {
         >
           {result ? m.cv.improveAgain : m.cv.improveButton}
         </Button>
+        {result && !busy && <Button onClick={discard}>{m.cv.aiDiscard}</Button>}
         <p className="text-sm text-muted-foreground">{m.cv.improveHint}</p>
       </div>
       <Progress busy={busy} error={error} />
-      {result && <Advice advice={result} />}
+      {result && isOlder && <OlderCv />}
+      {result && <Advice advice={result} isOlder={isOlder} />}
     </div>
   );
 }
@@ -204,7 +235,12 @@ function FactsToCheck({ warnings }: { warnings: FactWarning[] }) {
   );
 }
 
-export function Advice({ advice }: { advice: CvAdvice }) {
+/** The draft may still be wanted, so it stays, and says what it was made from. */
+function OlderCv() {
+  return <Note tone="warn">{m.cv.olderCv}</Note>;
+}
+
+export function Advice({ advice, isOlder = false }: { advice: CvAdvice; isOlder?: boolean }) {
   return (
     <div className="space-y-5">
       {advice.summary && <PlainText text={advice.summary} className="text-sm" />}
@@ -221,10 +257,10 @@ export function Advice({ advice }: { advice: CvAdvice }) {
             <h3 className="label-mono border-b px-5 py-3">
               {m.cv.editTitle(index + 1, advice.edits.length)}
             </h3>
-            <div className="grid sm:grid-cols-2 sm:divide-x">
+            <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x">
               <div className="p-5 max-sm:border-b">
                 <p className="mb-2 text-[0.8125rem] font-medium text-muted-foreground">
-                  {m.cv.before}
+                  {isOlder ? m.cv.beforeOlder : m.cv.before}
                 </p>
                 <PlainText text={edit.original} className="text-sm text-muted-foreground" />
               </div>
@@ -286,6 +322,8 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
 }
 
 function Writer({
+  about,
+  version,
   label,
   placeholder,
   button,
@@ -294,6 +332,9 @@ function Writer({
   onInput,
   write,
 }: {
+  /** What it writes, and for which job. */
+  about: string;
+  version: string;
   label: string;
   placeholder: string;
   button: string;
@@ -303,7 +344,7 @@ function Writer({
   write: (input: string) => Promise<AiText>;
 }) {
   const [needed, setNeeded] = useState(false);
-  const { busy, error, result, run } = useRequest<AiText>();
+  const { busy, error, result, isOlder, run, discard } = useRequest<AiText>(`ai ${about}`, version);
   return (
     <form
       className="space-y-5"
@@ -323,10 +364,14 @@ function Writer({
         error={needed ? m.cv.questionRequired : undefined}
         onChange={(event) => onInput(event.target.value)}
       />
-      <Button look={result ? "secondary" : "primary"} type="submit" busy={busy}>
-        {button}
-      </Button>
+      <div className="flex flex-wrap gap-3">
+        <Button look={result ? "secondary" : "primary"} type="submit" busy={busy}>
+          {button}
+        </Button>
+        {result && !busy && <Button onClick={discard}>{m.cv.aiDiscard}</Button>}
+      </div>
       <Progress busy={busy} error={error} />
+      {result && isOlder && <OlderCv />}
       {result && (
         <Card>
           <div className="mb-4 flex items-start justify-between gap-4">

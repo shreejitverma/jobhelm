@@ -5,9 +5,14 @@ mod dates;
 mod document;
 mod job;
 mod patterns;
+mod posting;
+mod posting_words;
+mod spelling;
 
-use crate::model::{CvFinding, CvGroup, CvGroupScore, CvPlace, CvReview, CvText};
-pub use checks::{Check, checks};
+use crate::model::{
+    CvConfidence, CvFinding, CvGroup, CvGroupScore, CvKeyword, CvPlace, CvReview, CvText,
+};
+pub use checks::{Check, Evidence, checks};
 use document::Document;
 
 const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and easy to read your CV is, not how good you are at your job. Employers use different systems and people, so no score can promise an interview.";
@@ -19,32 +24,45 @@ const NOTE: &str = "This score is JobHelm's own guide. It shows how clear and ea
 ///
 /// `this_year` is the year "present" stands for. The caller gives it, so that the same CV in
 /// the same year always gets the same review.
+///
+/// `accepted_words` are words the person has said are right. Their word is final: the `spelling`
+/// and `check_words` findings leave them out, whatever their capitals and accents. No other
+/// check looks at them.
 #[must_use]
-pub fn review(cv: &CvText, job_description: Option<&str>, this_year: i16) -> CvReview {
+pub fn review(
+    cv: &CvText,
+    job_description: Option<&str>,
+    this_year: i16,
+    accepted_words: &[String],
+) -> CvReview {
     let document = Document::new(cv, i32::from(this_year));
-    let mut found = checks::run(&document);
+    let mut found = checks::run(&document, accepted_words);
     let job = job_description
         .filter(|text| !text.trim().is_empty())
         .map(|text| {
-            let (comparison, finding) = job::compare(cv, text);
+            let (comparison, finding) = job::compare(&document, text);
             found.extend(finding);
             comparison
         });
     let (groups, findings) = score(found);
-    let terms = |in_cv: bool| -> Vec<String> {
+    let terms = |wanted: &dyn Fn(&CvKeyword) -> bool| -> Vec<String> {
         job.iter()
             .flat_map(|job| &job.keywords)
-            .filter(|keyword| keyword.in_cv == in_cv)
+            .filter(|keyword| wanted(keyword))
             .map(|keyword| keyword.term.clone())
             .collect()
     };
-    let (matched, missing) = (terms(true), terms(false));
+    let is_clear = |keyword: &CvKeyword| keyword.confidence == CvConfidence::Clear;
+    let matched = terms(&|keyword| keyword.in_cv);
+    let missing = terms(&|keyword| !keyword.in_cv && is_clear(keyword));
+    let possible = terms(&|keyword| !keyword.in_cv && !is_clear(keyword));
     CvReview {
         score: groups.iter().map(|group| group.earned).sum(),
         groups,
         findings,
         matched,
         missing,
+        possible,
         job,
         note: NOTE.to_owned(),
     }
@@ -63,7 +81,8 @@ fn score(found: Vec<checks::Found>) -> (Vec<CvGroupScore>, Vec<CvFinding>) {
             fix: found.fix,
             location: location(&found.places),
             places: found.places,
-            points: found.check.points,
+            words: found.words,
+            points: found.points,
         })
         .collect();
     findings.sort_by_key(|finding| (finding.severity, std::cmp::Reverse(finding.points)));

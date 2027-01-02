@@ -2,14 +2,17 @@
 //!
 //! The list has no descriptions; each needs its own request, which would be
 //! thousands for a large employer. They are fetched one at a time when wanted.
-//! The service answers with an empty list for a name it does not know.
+//! The service answers with an empty list for a name it does not know. An empty
+//! board is therefore checked against `/departments`, which can say for certain
+//! that there is no such employer, and is otherwise reported as a problem.
 
 use jobhelm_core::Workplace;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Draft, MAX_PAGES, Source, day, join};
-use crate::{BoardRead, SourceError, text};
+use super::position::Position;
+use super::{Draft, MAX_PAGES, Source, day, join, raw_id};
+use crate::{BoardRead, CountryCode, SourceError, text};
 
 const HOST: &str = "api.smartrecruiters.com";
 
@@ -19,6 +22,10 @@ struct Answer {
     total_found: usize,
     content: Vec<Value>,
 }
+
+/// Only that it exists matters.
+#[derive(Deserialize)]
+struct Departments {}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +50,7 @@ struct Company {
 struct Location {
     city: Option<String>,
     region: Option<String>,
+    country: Option<String>,
     full_location: Option<String>,
     remote: Option<bool>,
     hybrid: Option<bool>,
@@ -51,6 +59,8 @@ struct Location {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Details {
+    /// False once the employer has closed the job, which keeps its page.
+    active: Option<bool>,
     job_ad: JobAd,
 }
 
@@ -76,18 +86,26 @@ struct Section {
 
 pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, SourceError> {
     let mut found = source.collector();
-    let mut offset = 0;
+    let mut position = Position::default();
     for _ in 0..MAX_PAGES {
-        let query = [("limit", "100"), ("offset", &offset.to_string())];
-        let page: Answer = match source
+        let query = [("limit", "100"), ("offset", &position.offset().to_string())];
+        let mut page: Answer = match source
             .get(HOST, &["v1", "companies", slug, "postings"], &query)
             .await
         {
             Ok(page) => page,
             Err(error) => return found.stopped(error, HOST),
         };
-        let received = page.content.len();
-        offset += received;
+        if page.total_found == 0 && found.count() == 0 {
+            let path = ["v1", "companies", slug, "departments"];
+            return match source.get::<Departments>(HOST, &path, &[]).await {
+                Err(gone @ SourceError::NotFound { .. }) => Err(gone),
+                // An employer that moved away keeps its departments, so even a
+                // known name does not prove that its jobs have closed.
+                _ => Ok(found.nothing_listed(HOST)),
+            };
+        }
+        let behind = position.take(&mut page.content, raw_id);
         found.add(page.content, |job: Job| {
             let listed = job
                 .visibility
@@ -95,10 +113,8 @@ pub(super) async fn read(source: &Source<'_>, slug: &str) -> Result<BoardRead, S
                 .is_none_or(|visibility| visibility == "PUBLIC");
             listed.then(|| draft(source, job))
         });
-        if received == 0 || offset >= page.total_found {
-            // A posting that moved between pages is missed without a trace
-            // unless the totals are compared.
-            let all = found.count() >= page.total_found;
+        if behind.is_none_or(|behind| behind >= page.total_found) {
+            let all = position.held() && found.count() >= page.total_found;
             return found.finish(all, HOST);
         }
     }
@@ -111,6 +127,7 @@ fn draft(source: &Source<'_>, job: Job) -> Draft {
         .and_then(|place| place.full_location.clone())
         .filter(|full| !full.trim().is_empty());
     Draft {
+        pay: None,
         url: format!(
             "https://jobs.smartrecruiters.com/{}/{}",
             job.company.identifier, job.id
@@ -120,8 +137,10 @@ fn draft(source: &Source<'_>, job: Job) -> Draft {
         title: job.name,
         location: full.unwrap_or_else(|| {
             join(
-                place.map_or([None, None], |place| {
-                    [place.city.as_deref(), place.region.as_deref()]
+                place.map_or([None; 3], |place| {
+                    let country = place.country.as_deref().and_then(CountryCode::new);
+                    let country = country.map(CountryCode::name);
+                    [place.city.as_deref(), place.region.as_deref(), country]
                 }),
                 ", ",
             )
@@ -144,6 +163,9 @@ pub(super) async fn description(
     let details: Details = source
         .get(HOST, &["v1", "companies", slug, "postings", id], &[])
         .await?;
+    if details.active == Some(false) {
+        return Err(SourceError::JobClosed);
+    }
     let Sections {
         company_description,
         job_description,

@@ -5,7 +5,8 @@
  */
 export type Rates = { 
 /**
- * Got any answer, a rejection included.
+ * Got any answer, a rejection included. One that came from a file as
+ * withdrawn is left out, since the file did not say.
  */
 response: number | null, 
 /**
@@ -15,4 +16,13 @@ interview: number | null,
 /**
  * Reached an offer.
  */
-offer: number | null, };
+offer: number | null, 
+/**
+ * Applications left out of the interviews and offers above. They came from
+ * a file as closed, and it did not say how far they got.
+ */
+left_out: number, 
+/**
+ * Those of them that are left out of `response` too.
+ */
+response_left_out: number, };

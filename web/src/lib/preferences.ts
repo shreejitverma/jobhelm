@@ -2,13 +2,21 @@ import { useSyncExternalStore } from "react";
 import type { Level, Workplace } from "../api/types.ts";
 
 /**
- * Choices that belong to this browser, not to the job search itself.
- * Everything else lives in JobHelm's database. Nothing private is kept here.
+ * What is kept in this browser: how JobHelm looks, and what the user is looking for. So no backup
+ * has it. Everything else lives in JobHelm's database.
  */
 export type Theme = "dark" | "light" | "system";
 
 /** What the user is looking for. It picks the new jobs shown on Today. */
-export type LookingFor = { text: string; levels: Level[]; workplaces: Workplace[] };
+export type LookingFor = {
+  text: string;
+  /** Where, as the user typed it. */
+  place: string;
+  levels: Level[];
+  workplaces: Workplace[];
+};
+
+export const ANYTHING: LookingFor = { text: "", place: "", levels: [], workplaces: [] };
 
 type Values = {
   theme: Theme;
@@ -32,10 +40,16 @@ function read<K extends keyof Values>(key: K): Values[K] {
 }
 
 function readAll(): Values {
+  const lookingFor = read("lookingFor");
   return {
     theme: read("theme"),
     setupDone: read("setupDone"),
-    lookingFor: read("lookingFor"),
+    // What an older version saved has no place, and can have a level that no job states any more.
+    lookingFor: lookingFor && {
+      ...ANYTHING,
+      ...lookingFor,
+      levels: (lookingFor.levels ?? []).filter((level) => level !== "mid"),
+    },
   };
 }
 

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Application } from "../api/types.ts";
 import { m } from "../messages.ts";
 import type { MockServer } from "../mock/server.ts";
-import { changes, open, useServer } from "../test/render.tsx";
+import { changes, halfFill, open, useServer } from "../test/render.tsx";
 
 const column = (stage: string) => {
   const found = document.querySelector<HTMLElement>(`[data-stage="${stage}"]`);
@@ -231,6 +231,28 @@ it("moves a card that is dropped on another column", async () => {
   expect(changes(server)[0]).toMatchObject({ body: { stage: "offer" } });
 });
 
+it("says that the day is not known when an application was sent without one", async () => {
+  const server = useServer();
+  changeElsewhere(server, 4, { applied_on: null });
+  const { user } = open("#/pipeline");
+  await screen.findByRole("button", { name: ELECTRICIAN });
+  expect(column("applied").getByText(m.pipeline.sentUnknown)).toBeVisible();
+  await user.click(screen.getByText(m.pipeline.table));
+  const row = (await screen.findByRole("rowheader", { name: /Copperline Electric/ })).closest("tr");
+  expect(row).toHaveTextContent(m.pipeline.dayUnknown);
+  expect(row).not.toHaveTextContent(m.pipeline.notSent);
+});
+
+it("says nothing about the day of an application that was withdrawn before it was sent", async () => {
+  const server = useServer();
+  changeElsewhere(server, 4, { applied_on: null, stage: "withdrawn" });
+  open("#/pipeline?view=table&finished=true");
+  const row = (await screen.findByRole("rowheader", { name: /Copperline Electric/ })).closest("tr");
+  expect(row).toHaveTextContent(m.stages.withdrawn);
+  expect(row).not.toHaveTextContent(m.pipeline.dayUnknown);
+  expect(row).not.toHaveTextContent(m.pipeline.notSent);
+});
+
 describe("the application panel", () => {
   it("saves notes and the next step", async () => {
     const server = useServer();
@@ -276,11 +298,20 @@ describe("the application panel", () => {
       const notes = screen.getByLabelText(/^Notes/);
       await user.clear(notes);
       await user.type(notes, "My notes");
-      changeElsewhere(server, 4, { stage: "interview", notes: "Their notes" });
+      changeElsewhere(server, 4, {
+        stage: "interview",
+        notes: "Their notes",
+        found_through: "referral",
+        worked_there_before: true,
+      });
       await user.click(screen.getByRole("button", { name: m.application.save }));
       const note = await screen.findByRole("alert");
       expect(note).toHaveTextContent(m.application.conflictTitle);
-      expect(note).toHaveTextContent(m.application.conflictNow(m.application.notes, "Their notes"));
+      expect(note).toHaveTextContent(m.conflict.now(m.application.notes, "Their notes"));
+      expect(note).toHaveTextContent(
+        m.conflict.now(m.application.conflictFound, m.foundThrough.referral),
+      );
+      expect(note).toHaveTextContent(m.conflict.now(m.application.conflictWorked, m.common.yes));
       expect(screen.getByLabelText(/^Notes/)).toHaveValue("My notes");
       expect(screen.getByRole("button", { name: m.application.save })).toBeDisabled();
       expect(stored(server, 4)).toMatchObject({ stage: "interview", notes: "Their notes" });
@@ -289,7 +320,7 @@ describe("the application panel", () => {
 
     it("keeps what was typed, and what changed in other fields", async () => {
       const { server, user } = await conflict();
-      await user.click(screen.getByRole("button", { name: m.application.keepMine }));
+      await user.click(screen.getByRole("button", { name: m.conflict.keepMine }));
       await user.click(screen.getByRole("button", { name: m.application.save }));
       await screen.findByText(m.application.saved);
       expect(stored(server, 4)).toMatchObject({ stage: "interview", notes: "My notes" });
@@ -297,7 +328,7 @@ describe("the application panel", () => {
 
     it("can show the newer version instead", async () => {
       const { server, user } = await conflict();
-      await user.click(screen.getByRole("button", { name: m.application.useNewer }));
+      await user.click(screen.getByRole("button", { name: m.conflict.useNewer }));
       expect(screen.getByLabelText(/^Notes/)).toHaveValue("Their notes");
       expect(screen.getByLabelText(m.application.stage)).toHaveValue("interview");
       expect(stored(server, 4)?.notes).toBe("Their notes");
@@ -355,6 +386,61 @@ describe("the application panel", () => {
     expect(screen.getByLabelText(/^Notes/)).toHaveValue("x");
   });
 
+  it("does not save a date that is only half filled in", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Learning designer" }));
+    const save = () => user.click(screen.getByRole("button", { name: m.application.save }));
+    await user.type(screen.getByLabelText(/^What to do next/), "Call the office");
+    const day = screen.getByLabelText(m.application.nextActionOn);
+    halfFill(day);
+    await save();
+    expect(day).toHaveAccessibleDescription(m.dates.unclear);
+    expect(day).toHaveFocus();
+    expect(changes(server)).toEqual([]);
+
+    halfFill(day, false);
+    fireEvent.change(day, { target: { value: "2030-01-15" } });
+    await save();
+    await screen.findByText(m.application.saved);
+    expect(
+      server.state.applications.find((each) => each.role === "Learning designer"),
+    ).toMatchObject({ next_action: "Call the office", next_action_on: "2030-01-15" });
+  });
+
+  it("asks before it closes with a date that is only half filled in", async () => {
+    useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: "Learning designer" }));
+    halfFill(screen.getByLabelText(m.application.appliedOn));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog", { name: m.application.discardTitle })).toBeVisible();
+  });
+
+  it("does not take a year of two digits for a date", async () => {
+    const server = useServer();
+    const { user } = open("#/pipeline");
+    await user.click(await screen.findByRole("button", { name: m.pipeline.add }));
+    await user.type(screen.getByLabelText(m.application.company), "Acme");
+    await user.type(screen.getByLabelText(m.application.role), "Nurse");
+    const day = screen.getByLabelText(m.application.appliedOn);
+    fireEvent.change(day, { target: { value: "0027-01-05" } });
+    const panel = within(screen.getByRole("dialog"));
+    await user.click(panel.getByRole("button", { name: m.application.create }));
+    expect(day).toHaveAccessibleDescription(m.dates.year);
+    expect(changes(server)).toEqual([]);
+  });
+
+  it("gives the focus back to the card when it closes", async () => {
+    useServer();
+    const { user } = open("#/pipeline");
+    const card = await screen.findByRole("button", { name: "Learning designer" });
+    await user.click(card);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(card).toHaveFocus();
+  });
+
   it("deletes only after a question", async () => {
     const server = useServer();
     const { user } = open("#/pipeline");
@@ -375,10 +461,14 @@ describe("the application panel", () => {
     await user.click(screen.getByRole("button", { name: m.application.delete }));
     const question = within(screen.getByRole("alertdialog", { name: m.application.deleteTitle }));
     await user.click(question.getByRole("button", { name: m.application.deleteConfirm }));
-    expect(await question.findByRole("alert")).toHaveTextContent("changed after you opened it");
+    // What changed is shown, and nothing can be deleted before the newer version was chosen.
+    const note = await screen.findByRole("alert");
+    expect(note).toHaveTextContent(m.conflict.now(m.application.notes, "Their notes"));
     expect(stored(server, 4)?.notes).toBe("Their notes");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: m.application.delete })).toBeDisabled();
 
-    await user.click(question.getByRole("button", { name: m.common.cancel }));
+    await user.click(screen.getByRole("button", { name: m.conflict.useNewer }));
     expect(screen.getByLabelText(/^Notes/)).toHaveValue("Their notes");
     await user.click(screen.getByRole("button", { name: m.application.delete }));
     await user.click(screen.getByRole("button", { name: m.application.deleteConfirm }));
@@ -440,4 +530,19 @@ it("sorts the table and says which way", async () => {
   await user.click(within(heading).getByRole("button"));
   expect(heading).toHaveAttribute("aria-sort", "descending");
   expect(screen.getAllByRole("rowheader")[0]).toHaveTextContent("Tallgrass Insights");
+});
+
+it("explains a table with nothing in it when every application is finished", async () => {
+  const server = useServer();
+  server.state.applications = server.state.applications.map((each) => ({
+    ...each,
+    stage: "rejected",
+  }));
+  const { user } = open("#/pipeline?view=table");
+  const all = server.state.applications.length;
+  expect(await screen.findByText(m.pipeline.allClosedTitle(all))).toBeVisible();
+  expect(screen.queryByRole("table")).toBeNull();
+  // The box to show them has the same name, so this is the button.
+  await user.click(screen.getByRole("button", { name: m.pipeline.showClosed }));
+  expect(screen.getAllByRole("rowheader")).toHaveLength(all);
 });

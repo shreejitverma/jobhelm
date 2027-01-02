@@ -10,6 +10,8 @@ mod store;
 pub use matching::{CompanyName, is_from_any, names_any};
 pub use model::*;
 pub use store::{
-    BoardOutcome, Decision, JobQuery, Overview, Page, Rates, StageCount, StaleApplication, Store,
-    StoreError, WeekCount,
+    BackupSummary, BoardOutcome, CvAnswer, CvInfo, Decision, Duplicate, FollowUp, ImportDone,
+    ImportRecord, ImportUndone, Imported, JobQuery, Locations, Overview, Page, Person, PersonDraft,
+    PersonLink, Rates, Restored, SourceCount, SourceInsight, SourceVerdict, StageCount,
+    StaleApplication, Store, StoreError, WeekCount, Whereabouts,
 };

@@ -10,6 +10,10 @@ use html5ever::tokenizer::{
 /// Longest description kept. Real ones are far shorter.
 const MAX_DESCRIPTION_CHARS: usize = 60_000;
 
+/// Most HTML read for one posting, in characters. Some of it takes time that grows
+/// with the square of its length.
+const MAX_HTML_CHARS: usize = 200_000;
+
 /// Characters that hide, reorder, or control text instead of being read.
 fn is_hidden(c: char) -> bool {
     c.is_control()
@@ -57,6 +61,13 @@ pub(crate) fn plain(text: &str) -> String {
     out
 }
 
+/// The first `count` characters.
+pub(crate) fn start(text: &str, count: usize) -> &str {
+    text.char_indices()
+        .nth(count)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
 /// The readable text of an HTML fragment. Scripts, styles, and comments are
 /// dropped; paragraphs and list items keep their lines.
 pub(crate) fn from_html(html: &str) -> String {
@@ -69,8 +80,10 @@ pub(crate) fn unescape(escaped: &str) -> String {
 }
 
 fn tokenize(html: &str, format: bool) -> String {
+    let html = start(html, MAX_HTML_CHARS);
     let sink = Sink {
         out: RefCell::new(String::with_capacity(html.len())),
+        item_starts: Cell::new(false),
         skipping: Cell::new(false),
         format,
     };
@@ -85,6 +98,8 @@ fn tokenize(html: &str, format: bool) -> String {
 
 struct Sink {
     out: RefCell<String>,
+    /// Only spaces were written since the dash of a list item.
+    item_starts: Cell<bool>,
     /// Inside `<script>`, `<style>`, or another element nobody reads.
     skipping: Cell<bool>,
     /// Write line breaks for block elements.
@@ -111,11 +126,12 @@ impl Sink {
             return TokenSinkResult::Continue;
         }
         if self.format {
-            let mut out = self.out.borrow_mut();
             // `<li><p>` is one list item, not a bullet and then a paragraph.
-            if start && out.ends_with("\n- ") {
+            if start && self.item_starts.get() {
                 return TokenSinkResult::Continue;
             }
+            let mut out = self.out.borrow_mut();
+            let before = out.len();
             match name {
                 "li" if start => out.push_str("\n- "),
                 "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "table" | "hr"
@@ -123,6 +139,11 @@ impl Sink {
                 "br" | "div" | "tr" | "dt" | "dd" | "header" | "footer" => out.push('\n'),
                 "td" | "th" => out.push(' '),
                 _ => {}
+            }
+            if name == "li" && start {
+                self.item_starts.set(true);
+            } else if out[before..].contains('\n') {
+                self.item_starts.set(false);
             }
         }
         TokenSinkResult::Continue
@@ -135,6 +156,11 @@ impl TokenSink for Sink {
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
         match token {
             Token::CharacterTokens(text) if !self.skipping.get() => {
+                let words = text.trim_end_matches([' ', '\n', '\r', '\t']);
+                if !words.is_empty() {
+                    let is_dash = words == "-" && self.out.borrow().ends_with('\n');
+                    self.item_starts.set(is_dash);
+                }
                 if self.format {
                     // Line breaks in HTML source are only spaces.
                     self.out.borrow_mut().extend(text.chars().map(|c| {
@@ -162,11 +188,23 @@ mod tests {
     #[test]
     fn html_becomes_readable_lines() {
         let html = "<h2>About us</h2>\n<p>We care for\n people &amp; pets&nbsp;daily.</p>\
-            <ul><li>Warm <b>heart</b></li><li><p>Clean licence</p></li></ul>Apply<br>soon &#8211; now";
+            <ul><li>Warm <b>heart</b></li><li><p>Clean licence</p></li>\n<li>\n  <p>Own car</p>\n</li></ul>Apply<br>soon &#8211; now";
         assert_eq!(
             from_html(html),
-            "About us\n\nWe care for people & pets daily.\n\n- Warm heart\n- Clean licence\n\nApply\nsoon \u{2013} now"
+            "About us\n\nWe care for people & pets daily.\n\n- Warm heart\n- Clean licence\n\n- Own car\n\nApply\nsoon \u{2013} now"
         );
+    }
+
+    #[test]
+    fn many_spaces_and_tags_are_read_quickly() {
+        let html = format!("{}{}end", " ".repeat(80_000), "<b>".repeat(30_000));
+        let start = std::time::Instant::now();
+        assert_eq!(from_html(&html), "end");
+        // One tag with more attributes than the longest text that is read can hold.
+        let names: Vec<String> = (0..1_000_000).map(|at| format!("a{at}")).collect();
+        let attributes = names.join(" ");
+        assert_eq!(from_html(&format!("Nurse<b {attributes}>")), "Nurse");
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

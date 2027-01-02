@@ -2,6 +2,9 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { resetStore } from "../api/store.ts";
+import { resetRestored } from "../app/backup.tsx";
+import { resetStopped } from "../app/quit.tsx";
+import { forgetAll } from "../lib/kept.ts";
 import { resetPreferences } from "../lib/preferences.ts";
 
 // jsdom has no layout, so these browser features do nothing here.
@@ -38,7 +41,10 @@ HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
 beforeEach(() => {
   window.location.hash = "";
   resetStore();
+  forgetAll();
   resetPreferences();
+  resetStopped();
+  resetRestored();
 });
 
 afterEach(() => {

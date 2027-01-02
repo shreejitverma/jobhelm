@@ -48,6 +48,11 @@ pub enum Board {
         /// The employer's name in the board's address.
         slug: String,
     },
+    /// An employer's career site on Teamtailor.
+    Teamtailor {
+        /// The employer's name in the site's address.
+        slug: String,
+    },
     /// Remote jobs from Remotive.
     Remotive,
     /// Jobs in Germany and remote jobs from Arbeitnow.
@@ -93,7 +98,10 @@ impl Board {
             "remotive.com" => return Some(Self::Remotive),
             "arbeitnow.com" => return Some(Self::Arbeitnow),
             "jobicy.com" => return Some(Self::Jobicy),
-            "boards.greenhouse.io" | "job-boards.greenhouse.io" => {
+            "boards.greenhouse.io"
+            | "job-boards.greenhouse.io"
+            | "boards.eu.greenhouse.io"
+            | "job-boards.eu.greenhouse.io" => {
                 let embedded = url
                     .query_pairs()
                     .find(|(name, _)| name == "for")
@@ -119,23 +127,17 @@ impl Board {
                 ("workable", part(0)?.to_owned())
             }
             "careers.smartrecruiters.com" | "jobs.smartrecruiters.com" => {
+                ("smartrecruiters", smartrecruiters_name(&path)?)
+            }
+            // The rest of this host is SmartRecruiters' own site, but old links
+            // to postings, as in `/Acme/7440001-nurse`, still work.
+            "smartrecruiters.com" if part(1)?.starts_with(|c: char| c.is_ascii_digit()) => {
                 ("smartrecruiters", part(0)?.to_owned())
             }
             "api.smartrecruiters.com" if part(1) == Some("companies") => {
                 ("smartrecruiters", part(2)?.to_owned())
             }
-            _ => {
-                let (slug, domain) = host.split_once('.')?;
-                match domain {
-                    "workable.com" if !matches!(slug, "apply" | "jobs" | "help" | "resources") => {
-                        ("workable", slug.to_owned())
-                    }
-                    "recruitee.com" if !matches!(slug, "api" | "docs" | "support" | "careers") => {
-                        ("recruitee", slug.to_owned())
-                    }
-                    _ => return None,
-                }
-            }
+            _ => employer_subdomain(host)?,
         };
         Self::hosted(service, slug).map(Self::normalized)
     }
@@ -164,6 +166,7 @@ impl Board {
             "workable" => Self::Workable { slug },
             "smartrecruiters" => Self::SmartRecruiters { slug },
             "recruitee" => Self::Recruitee { slug },
+            "teamtailor" => Self::Teamtailor { slug },
             _ => return None,
         };
         board.validated().is_ok().then_some(board)
@@ -177,7 +180,8 @@ impl Board {
             | Self::Ashby { slug }
             | Self::Workable { slug }
             | Self::SmartRecruiters { slug }
-            | Self::Recruitee { slug } => *slug = slug.to_lowercase(),
+            | Self::Recruitee { slug }
+            | Self::Teamtailor { slug } => *slug = slug.to_lowercase(),
             Self::Lever { .. } | Self::Remotive | Self::Arbeitnow | Self::Jobicy => {}
         }
         self
@@ -193,6 +197,7 @@ impl Board {
             Self::Workable { slug } => format!("workable:{slug}"),
             Self::SmartRecruiters { slug } => format!("smartrecruiters:{slug}"),
             Self::Recruitee { slug } => format!("recruitee:{slug}"),
+            Self::Teamtailor { slug } => format!("teamtailor:{slug}"),
             Self::Remotive => "remotive".to_owned(),
             Self::Arbeitnow => "arbeitnow".to_owned(),
             Self::Jobicy => "jobicy".to_owned(),
@@ -212,6 +217,7 @@ impl Board {
             Self::Workable { .. } => "Workable",
             Self::SmartRecruiters { .. } => "SmartRecruiters",
             Self::Recruitee { .. } => "Recruitee",
+            Self::Teamtailor { .. } => "Teamtailor",
             Self::Remotive => "Remotive",
             Self::Arbeitnow => "Arbeitnow",
             Self::Jobicy => "Jobicy",
@@ -246,7 +252,8 @@ impl Board {
             | Self::Ashby { slug }
             | Self::Workable { slug }
             | Self::SmartRecruiters { slug }
-            | Self::Recruitee { slug } => Some(slug),
+            | Self::Recruitee { slug }
+            | Self::Teamtailor { slug } => Some(slug),
             Self::Remotive | Self::Arbeitnow | Self::Jobicy => None,
         }
     }
@@ -258,7 +265,9 @@ impl Board {
         };
         let allowed = |c: char| match self {
             // Part of a host name.
-            Self::Recruitee { .. } => c.is_ascii_alphanumeric() || c == '-',
+            Self::Recruitee { .. } | Self::Teamtailor { .. } => {
+                c.is_ascii_alphanumeric() || c == '-'
+            }
             Self::Ashby { .. } => c.is_alphanumeric() || " -_.&+'".contains(c),
             _ => c.is_ascii_alphanumeric() || "-_.".contains(c),
         };
@@ -297,6 +306,58 @@ impl TryFrom<String> for Board {
             slug: crate::text::one_line(&key),
         })
     }
+}
+
+/// The service and employer of a host such as `acme.recruitee.com`. Hosts that
+/// the services keep for themselves are not employers.
+fn employer_subdomain(host: &str) -> Option<(&'static str, String)> {
+    let (slug, domain) = host.split_once('.')?;
+    let (service, reserved): (_, &[&str]) = match domain {
+        "workable.com" => (
+            "workable",
+            &[
+                "apply",
+                "blog",
+                "developers",
+                "engineering",
+                "help",
+                "id",
+                "jobs",
+                "resources",
+                "status",
+            ],
+        ),
+        "recruitee.com" => (
+            "recruitee",
+            &["api", "app", "auth", "blog", "careers", "docs", "support"],
+        ),
+        "teamtailor.com" => (
+            "teamtailor",
+            &[
+                "api", "app", "au", "docs", "na", "partner", "status", "support",
+            ],
+        ),
+        _ => return None,
+    };
+    (!reserved.contains(&slug)).then(|| (service, slug.to_owned()))
+}
+
+/// The employer in the path of a SmartRecruiters link. Pages for applying and
+/// referring, and postings hidden from search, have words before the name.
+fn smartrecruiters_name(path: &[String]) -> Option<String> {
+    let mut parts = path.iter().map(String::as_str);
+    let name = match parts.next()? {
+        // `/oneclick-ui/company/Acme/publication/ID`
+        "oneclick-ui" | "external-referrals" => parts
+            .find(|part| *part == "company")
+            .and_then(|_| parts.next())?,
+        // `/ni/Acme/ID-nurse`
+        "ni" => parts.next()?,
+        // A search across all employers.
+        "sr-jobs" => return None,
+        name => name,
+    };
+    Some(name.to_owned())
 }
 
 /// Decodes `%XX`. Anything malformed stays as it is and then fails validation.
@@ -363,6 +424,14 @@ mod tests {
                 "smartrecruiters:acmegroup",
             ),
             ("https://acme.recruitee.com/o/teacher", "recruitee:acme"),
+            (
+                "https://acme-clinic.teamtailor.com/jobs/123-nurse",
+                "teamtailor:acme-clinic",
+            ),
+            (
+                "https://job-boards.eu.greenhouse.io/acme/jobs/1",
+                "greenhouse:acme",
+            ),
             ("http://www.arbeitnow.com/jobs", "arbeitnow"),
             ("https://remotive.com/remote-jobs", "remotive"),
             ("https://jobicy.com/", "jobicy"),
@@ -377,10 +446,93 @@ mod tests {
         }
     }
 
+    /// Pages for applying, embedded boards, and pages in another language have
+    /// other words in their links. These shapes were seen on live pages on
+    /// 1 January 2027.
+    #[test]
+    fn apply_embedded_and_translated_links_name_the_same_employer() {
+        for (link, key) in [
+            (
+                "https://jobs.smartrecruiters.com/oneclick-ui/company/AcmeGroup/publication/e172bbfe-7277?dcr_ci=AcmeGroup",
+                "smartrecruiters:acmegroup",
+            ),
+            (
+                "https://jobs.smartrecruiters.com/external-referrals/company/AcmeGroup/publication/e172bbfe-7277",
+                "smartrecruiters:acmegroup",
+            ),
+            (
+                "https://jobs.smartrecruiters.com/ni/AcmeGroup/e172bbfe-7277-nurse",
+                "smartrecruiters:acmegroup",
+            ),
+            (
+                "https://jobs.smartrecruiters.com/AcmeGroup/7440-nurse?oga=true",
+                "smartrecruiters:acmegroup",
+            ),
+            (
+                "https://www.smartrecruiters.com/AcmeGroup/7440-nurse",
+                "smartrecruiters:acmegroup",
+            ),
+            (
+                "https://careers.smartrecruiters.com/AcmeGroup/fr",
+                "smartrecruiters:acmegroup",
+            ),
+            (
+                "https://boards.greenhouse.io/embed/job_board/js?for=acme",
+                "greenhouse:acme",
+            ),
+            (
+                "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=8412250",
+                "greenhouse:acme",
+            ),
+            ("https://jobs.lever.co/acme/6ed76ce8/apply", "lever:acme"),
+            (
+                "https://jobs.ashbyhq.com/acme/d3bc1ced/application",
+                "ashby:acme",
+            ),
+            (
+                "https://jobs.ashbyhq.com/acme/embed?version=2",
+                "ashby:acme",
+            ),
+            (
+                "https://apply.workable.com/acme/j/ABC123/apply/?lng=de",
+                "workable:acme",
+            ),
+            // An employer really has this name, so it is no language prefix.
+            ("https://apply.workable.com/en/", "workable:en"),
+            (
+                "https://acme.recruitee.com/l/en/o/teacher/c/new",
+                "recruitee:acme",
+            ),
+            (
+                "https://acme.teamtailor.com/sv/jobs/123-nurse/applications/new",
+                "teamtailor:acme",
+            ),
+        ] {
+            assert_eq!(
+                Board::from_url(link).map(|b| b.key()).as_deref(),
+                Some(key),
+                "{link}"
+            );
+        }
+    }
+
     #[test]
     fn other_links_are_refused() {
         for link in [
             "",
+            "https://jobs.smartrecruiters.com/",
+            "https://jobs.smartrecruiters.com/?company=AcmeGroup",
+            "https://jobs.smartrecruiters.com/oneclick-ui/",
+            "https://jobs.smartrecruiters.com/oneclick-ui/company/",
+            "https://jobs.smartrecruiters.com/ni/",
+            "https://jobs.smartrecruiters.com/sr-jobs/search",
+            "https://www.smartrecruiters.com/recruiting-software/",
+            "https://www.smartrecruiters.com/product/career-website/",
+            "https://job-boards.greenhouse.io/embed/job_app?token=8412250",
+            "https://app.recruitee.com/",
+            "https://app.teamtailor.com/companies/1/dashboard",
+            "https://developers.workable.com/acme",
+            "https://jobs.workable.com/view/123/nurse-at-acme",
             "acme",
             "https://www.linkedin.com/jobs/view/1",
             "https://indeed.com/acme",
@@ -438,6 +590,9 @@ mod tests {
                 slug: slug("AcmeGroup1"),
             },
             Board::Recruitee { slug: slug("acme") },
+            Board::Teamtailor {
+                slug: slug("acme-1694"),
+            },
             Board::Remotive,
             Board::Arbeitnow,
             Board::Jobicy,

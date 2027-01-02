@@ -1,6 +1,6 @@
 //! Dates and date ranges, as people write them in a CV.
 
-use super::patterns::{BETWEEN, DATE, SINCE, TO_NOW};
+use super::patterns::{BETWEEN, DATE, DURATION, SHORT_RANGE, SINCE, TO_NOW};
 use regex::Captures;
 
 /// How a date is written.
@@ -40,9 +40,60 @@ pub(super) struct DateRange {
 
 /// Every date in a line, in order.
 pub(super) fn find(line: &str) -> Vec<Date> {
-    DATE.captures_iter(line)
+    if !line.bytes().any(|byte| byte.is_ascii_digit()) {
+        return Vec::new();
+    }
+    let found: Vec<Date> = DATE
+        .captures_iter(line)
         .filter_map(|found| date(&found))
+        .collect();
+    if !found.is_empty() {
+        return found;
+    }
+    // "Jan 21" alone is a day. With another at its side it is a month and a year.
+    SHORT_RANGE
+        .captures_iter(line)
+        .flat_map(|found| {
+            [("from", "from_year"), ("to", "to_year")].map(|(month, year)| {
+                let (month, year) = (found.name(month)?, found.name(year)?);
+                let number =
+                    full_year(year.as_str().parse().ok()?) * 12 + month_number(month.as_str())? - 1;
+                Some(Date {
+                    style: Style::ShortYear,
+                    first_month: number,
+                    last_month: number,
+                    start: month.start(),
+                    end: year.end(),
+                })
+            })
+        })
+        .flatten()
         .collect()
+}
+
+/// True when every digit between `start` and `end` is part of a date. "029 2018 0123" is a
+/// phone number with a year in it, and "01.2021 - 12.2024" is only dates.
+///
+/// `dates` are those of the line, from [`find`], which reads the whole line.
+pub(super) fn are_all(dates: &[Date], line: &str, start: usize, end: usize) -> bool {
+    line[start..end]
+        .char_indices()
+        .filter(|(_, c)| c.is_ascii_digit())
+        .all(|(at, _)| {
+            let after = dates.partition_point(|date| date.start <= start + at);
+            after
+                .checked_sub(1)
+                .is_some_and(|last| start + at < dates[last].end)
+        })
+}
+
+/// 21 is 2021, and 98 is 1998.
+const fn full_year(short: i32) -> i32 {
+    if short < 70 {
+        2000 + short
+    } else {
+        1900 + short
+    }
 }
 
 fn date(found: &Captures<'_>) -> Option<Date> {
@@ -51,13 +102,6 @@ fn date(found: &Captures<'_>) -> Option<Date> {
         found
             .name(name)
             .and_then(|value| value.as_str().parse::<i32>().ok())
-    };
-    let full_year = |short: i32| {
-        if short < 70 {
-            2000 + short
-        } else {
-            1900 + short
-        }
     };
     let (style, year, month) = if let Some(name) = found.name("name") {
         let month = month_number(name.as_str())?;
@@ -161,6 +205,34 @@ pub(super) fn ranges(line: &str, this_year: i32) -> Vec<DateRange> {
     out
 }
 
+/// How long a line says something lasted, in months: "Cook (2 years 6 months)".
+pub(super) fn duration(line: &str) -> Option<i32> {
+    const NUMBERS: [&str; 12] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    let months: i32 = DURATION
+        .captures_iter(line)
+        // "9 years old" and "Year 5" are about pupils.
+        .filter(|found| {
+            let after = found.get(0).map_or("", |whole| &line[whole.end()..]);
+            !after.trim_start().starts_with("old")
+        })
+        .filter_map(|found| {
+            let count = found["count"].to_lowercase();
+            let count = match NUMBERS.iter().position(|number| *number == count) {
+                Some(index) => i32::try_from(index + 1).ok()?,
+                None if count == "fifteen" => 15,
+                None if count == "twenty" => 20,
+                None => count.parse().ok()?,
+            };
+            let is_year = found["unit"].to_lowercase().starts_with('y');
+            Some(if is_year { count * 12 } else { count })
+        })
+        .sum();
+    (months > 0).then_some(months)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +256,8 @@ mod tests {
             ("03/04/2021", Style::Unclear, 2021 * 12 + 2),
             ("Jan '19", Style::ShortYear, 2019 * 12),
             ("01/19", Style::ShortYear, 2019 * 12),
+            ("Sep-2018", Style::Named, 2018 * 12 + 8),
+            ("Sep/2018", Style::Named, 2018 * 12 + 8),
             ("'98", Style::ShortYear, 1998 * 12),
             ("2018", Style::Year, 2018 * 12),
         ] {
@@ -231,11 +305,86 @@ mod tests {
             "since 2017",
             "2017 to date",
             "Jan 2017-now",
+            "2017 till date",
+            "2017 - till date",
+            "06/2017 \u{2013} to date",
+            "2017 up to now",
+            "2017 - until now",
+            "2017 to the present",
+            "2017 onwards",
         ] {
             assert_eq!(one(text).end, 2031 * 12 + 11, "{text}");
         }
         let started_later = ranges("2033 to present", 2031)[0];
         assert!(started_later.end >= started_later.start);
         assert_eq!(ranges("Graduated 2018, started 2019", 2031), []);
+    }
+
+    #[test]
+    fn reads_durations() {
+        for (text, months) in [
+            ("Cook, Blue Door Cafe (3 years)", Some(36)),
+            ("Nurse - 2 yrs 6 mos", Some(30)),
+            ("Driver, 18 months", Some(18)),
+            ("Teacher, five years", Some(60)),
+            ("Farmer, fifteen years", Some(180)),
+            ("Sailor, twenty years", Some(240)),
+            ("Mechanic, 10+ years", Some(120)),
+            ("Babysat two boys, 9 years old", None),
+            ("Year 5 teacher", None),
+            ("Cook, 2019 - 2021", None),
+        ] {
+            assert_eq!(duration(text), months, "{text}");
+        }
+    }
+
+    #[test]
+    fn two_digit_years_count_when_both_ends_have_them() {
+        for (text, start, end) in [
+            ("Nurse, Jan 21 - Mar 22", 2021 * 12, 2022 * 12 + 2),
+            ("Nurse, Sep-18 - Feb-21", 2018 * 12 + 8, 2021 * 12 + 1),
+            ("Nurse, Sept. 98 to June 04", 1998 * 12 + 8, 2004 * 12 + 5),
+        ] {
+            let found = ranges(text, 2026);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert_eq!((found[0].start, found[0].end), (start, end), "{text}");
+            assert_eq!(
+                found[0].styles,
+                (Style::ShortYear, Some(Style::ShortYear)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            ranges("Nurse, Jan 21 - present", 2026)[0].end,
+            2026 * 12 + 11
+        );
+        assert_eq!(
+            ranges("Nurse, Jan 21 till date", 2026)[0].end,
+            2026 * 12 + 11
+        );
+        for text in ["On call on Jan 21", "May 12 and June 14", "March 3 events"] {
+            assert_eq!(find(text), [], "{text}");
+        }
+        // A full year elsewhere makes the small numbers days.
+        assert_eq!(styles("June 10 - August 20, 2021"), [Style::Named]);
+    }
+
+    #[test]
+    fn numbers_made_only_of_dates_are_told_from_others() {
+        let all = |line: &str| are_all(&find(line), line, 0, line.len());
+        for dates in ["01.2021 - 12.2024", "2018 - 2021", "03/2019 2020"] {
+            assert!(all(dates), "{dates}");
+        }
+        for other in ["029 2018 0123", "2018 1", "020 7946 0321"] {
+            assert!(!all(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn two_digit_years_turn_at_seventy() {
+        assert_eq!(
+            (full_year(0), full_year(69), full_year(70), full_year(99)),
+            (2000, 2069, 1970, 1999)
+        );
     }
 }

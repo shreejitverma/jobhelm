@@ -1,9 +1,12 @@
 name: Release
 
 # Push a tag such as v0.1.0 to build every platform and publish a release.
+# Run it by hand to rehearse that: it builds, packages, and tries every platform,
+# keeps the files as artifacts, and never makes a release.
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,7 +14,8 @@ permissions:
 jobs:
   build:
     strategy:
-      fail-fast: true
+      # A rehearsal shows every platform that fails, not only the first.
+      fail-fast: ${{ github.event_name == 'push' }}
       matrix:
         include:
           - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
@@ -26,12 +30,12 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       NAME: ${{ matrix.name }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: The tag matches the version
+        if: github.event_name == 'push'
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, version $version"; exit 1; }
@@ -48,14 +52,16 @@ jobs:
       - name: Package
         run: |
           mkdir out
-          cp LICENSE README.md out/
+          cp LICENSE README.md docs/THIRD_PARTY.md crates/cv/data/COPYRIGHT-ESDB.txt crates/app/licenses.txt out/
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/$TARGET/release/jobhelm.exe" out/
             (cd out && 7z a -bd "../jobhelm-$NAME.zip" .)
           else
             cp "target/$TARGET/release/jobhelm" out/
-            tar -czf "jobhelm-$NAME.tar.gz" -C out jobhelm LICENSE README.md
+            tar -czf "jobhelm-$NAME.tar.gz" -C out jobhelm LICENSE README.md THIRD_PARTY.md COPYRIGHT-ESDB.txt licenses.txt
           fi
+      - name: Unpack it and try it
+        run: scripts/try-package.sh jobhelm-"$NAME".*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
@@ -63,6 +69,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
     permissions:

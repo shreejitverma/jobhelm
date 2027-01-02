@@ -16,6 +16,13 @@ const moment = new Intl.DateTimeFormat(LOCALE, {
   hour: "numeric",
   minute: "2-digit",
 });
+const fullMoment = new Intl.DateTimeFormat(LOCALE, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
 const time = new Intl.DateTimeFormat(LOCALE, { hour: "numeric", minute: "2-digit" });
 const relative = new Intl.RelativeTimeFormat(LOCALE, { numeric: "auto" });
 const list = new Intl.ListFormat(LOCALE, { type: "conjunction" });
@@ -74,6 +81,11 @@ export function formatFullDay(value: string): string {
 
 export function formatMoment(value: string): string {
   return moment.format(new Date(value));
+}
+
+/** With the year, for something that can be from long ago. */
+export function formatFullMoment(value: string): string {
+  return fullMoment.format(new Date(value));
 }
 
 export function formatTime(value: string): string {

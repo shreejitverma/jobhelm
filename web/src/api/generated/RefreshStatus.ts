@@ -18,6 +18,10 @@ done: number,
  */
 total: number, 
 /**
+ * Boards that answered with their jobs, or with some of them.
+ */
+read: number, 
+/**
  * New jobs found so far.
  */
 added: number, 

@@ -1,4 +1,8 @@
 //! <https://www.arbeitnow.com/blog/job-board-api>: pages by number, newest first.
+//!
+//! Pages cannot overlap, so a job can be missed when the list moves during a
+//! read. That closes nothing, because a feed is never complete, and the next
+//! read finds it.
 
 use jiff::Timestamp;
 use jobhelm_core::Workplace;
@@ -41,9 +45,10 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
             Ok(page) => page,
             Err(error) => return found.stopped(error, HOST),
         };
-        let last = page.data.is_empty() || page.links.next.is_none();
+        let last = page.links.next.is_none();
         found.add(page.data, |job: Job| {
             Some(Draft {
+                pay: None,
                 external_id: job.slug,
                 company: job.company_name,
                 title: job.title,
@@ -58,8 +63,8 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
             })
         });
         if last {
-            break;
+            return found.finish(true, HOST);
         }
     }
-    found.finish(true, HOST)
+    found.finish(false, HOST)
 }

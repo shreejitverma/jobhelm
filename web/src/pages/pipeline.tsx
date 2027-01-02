@@ -4,7 +4,7 @@ import { useApplications, useTracker } from "../app/data.ts";
 import { usePanels } from "../app/panels.tsx";
 import { daysFromToday, formatDate, formatNumber, formatRelativeDay } from "../lib/format.ts";
 import { href, navigate, useRoute } from "../lib/router.ts";
-import { ALL_STAGES, CLOSED_STAGES, isClosed, OPEN_STAGES } from "../lib/stages.ts";
+import { ALL_STAGES, CLOSED_STAGES, isClosed, isSent, OPEN_STAGES } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { Checkbox, RadioChips } from "../ui/form.tsx";
@@ -50,6 +50,7 @@ export function PipelinePage() {
                 <LinkButton look="primary" href={href("jobs")}>
                   {m.pipeline.findJobs}
                 </LinkButton>
+                <LinkButton href={href("import")}>{m.pipeline.importInstead}</LinkButton>
               </EmptyState>
             );
           }
@@ -85,11 +86,13 @@ export function PipelinePage() {
                   onChange={(finished) => go({ finished })}
                 />
               </div>
-              {shown.length === 0 && word && matching.length > 0 ? (
+              {shown.length === 0 && matching.length > 0 ? (
                 <EmptyState
-                  icon="search"
-                  title={m.pipeline.onlyClosedTitle(matching.length)}
-                  body={m.pipeline.onlyClosedBody}
+                  icon={word ? "search" : "pipeline"}
+                  title={(word ? m.pipeline.onlyClosedTitle : m.pipeline.allClosedTitle)(
+                    matching.length,
+                  )}
+                  body={word ? m.pipeline.onlyClosedBody : m.pipeline.allClosedBody}
                 >
                   <Button onClick={() => go({ finished: true })}>{m.pipeline.showClosed}</Button>
                 </EmptyState>
@@ -151,7 +154,9 @@ function Board({ applications, showClosed }: { applications: Application[]; show
   return (
     <div ref={board}>
       <p className="mb-4 hidden text-sm text-muted-foreground nav:block">{m.pipeline.dragHint}</p>
-      <div className="grid gap-4 nav:grid-cols-5 nav:gap-3">{OPEN_STAGES.map(column)}</div>
+      <div className="grid grid-cols-1 gap-4 nav:grid-cols-5 nav:gap-3">
+        {OPEN_STAGES.map(column)}
+      </div>
       {showClosed && (
         <div className="mt-4 grid gap-4 nav:mt-6 nav:grid-cols-3 nav:gap-3">
           {CLOSED_STAGES.map(column)}
@@ -248,6 +253,7 @@ function BoardCard({
 }) {
   const { openApplication } = usePanels();
   const { company, role, next_action, next_action_on, applied_on, created_at } = application;
+  const isUndated = applied_on === null && isSent(application.stage);
   const late =
     next_action_on !== null && !isClosed(application.stage) && daysFromToday(next_action_on) < 0;
   return (
@@ -282,10 +288,12 @@ function BoardCard({
         </p>
       )}
       <div className="mt-1.5 -mb-1 flex flex-wrap items-center justify-between gap-x-2">
-        <span className="label-mono whitespace-nowrap">
+        <span className={`label-mono ${isUndated ? "" : "whitespace-nowrap"}`}>
           {applied_on
             ? m.pipeline.sentOn(formatDate(applied_on))
-            : m.pipeline.savedOn(formatDate(created_at))}
+            : isUndated
+              ? m.pipeline.sentUnknown
+              : m.pipeline.savedOn(formatDate(created_at))}
         </span>
         <ChoiceMenu
           label={m.pipeline.moveLabel(role, company)}
@@ -388,7 +396,10 @@ function Table({ applications }: { applications: Application[] }) {
                 {application.applied_on ? (
                   formatDate(application.applied_on)
                 ) : (
-                  <span className="text-muted-foreground">{m.pipeline.notSent}</span>
+                  <span className="text-muted-foreground">
+                    {application.stage === "saved" && m.pipeline.notSent}
+                    {isSent(application.stage) && m.pipeline.dayUnknown}
+                  </span>
                 )}
               </td>
               <td className={`px-4 py-3 ${columnClass.next_action_on}`}>

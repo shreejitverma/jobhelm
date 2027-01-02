@@ -44,6 +44,7 @@ async fn main() -> ExitCode {
         secrets: Box::new(move |_| Ok(Arc::clone(&secrets))),
         assets: server::embedded,
         open_browser: |url| open::that_detached(url),
+        show_problem: |text| eprintln!("{text}"),
     };
     cli::run(cli, parts, &mut io::stdout())
         .await

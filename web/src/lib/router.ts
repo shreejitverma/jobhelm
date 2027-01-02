@@ -4,9 +4,18 @@ import { useSyncExternalStore } from "react";
  * Pages live after the `#`, so every address works without help from the server.
  * An address looks like `#/jobs?text=nurse`.
  */
-export const PAGES = ["today", "jobs", "pipeline", "inbox", "cv", "insights", "settings"] as const;
-/** Setup has an address but no place in the menus. */
-const ROUTES = [...PAGES, "setup"] as const;
+export const PAGES = [
+  "today",
+  "jobs",
+  "pipeline",
+  "inbox",
+  "cv",
+  "people",
+  "insights",
+  "settings",
+] as const;
+/** These have an address but no place in the menus. */
+const ROUTES = [...PAGES, "import", "setup"] as const;
 export type PageName = (typeof ROUTES)[number];
 export type Route = { page: PageName; params: URLSearchParams };
 

@@ -11,4 +11,19 @@ items: Array<T>,
 /**
  * How many there are on all pages.
  */
-total: number, };
+total: number, 
+/**
+ * How many of them come after the others because their location is unclear.
+ */
+unclear: number, 
+/**
+ * When levels were asked for: how many postings fit everything else, but do
+ * not state a level. They count in `total` only when they were asked for.
+ */
+unstated_level: number, 
+/**
+ * When a place was asked for: how many postings fit everything else, but look
+ * like they are somewhere else. They count in `total` only when they were
+ * asked for.
+ */
+elsewhere: number, };

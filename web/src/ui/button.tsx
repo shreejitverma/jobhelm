@@ -20,7 +20,7 @@ const sizes: Record<Size, string> = {
 };
 
 function classes(look: Look, size: Size, extra: string): string {
-  return `inline-flex items-center justify-center gap-2 rounded-card text-center transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${looks[look]} ${sizes[size]} ${extra}`;
+  return `inline-flex items-center justify-center gap-2 rounded-card text-center transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${looks[look]} ${sizes[size]} ${extra}`;
 }
 
 type Shared = { look?: Look; size?: Size; icon?: IconName; children?: ReactNode };
@@ -32,16 +32,22 @@ export function Button({
   busy = false,
   className = "",
   children,
-  disabled,
+  onClick,
   ...rest
 }: Shared & { busy?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
       className={classes(look, size, className)}
-      disabled={disabled || busy}
+      // A disabled button loses the focus, and someone who uses the keyboard loses their place. So
+      // a busy one stays, and does nothing. This stops Enter in its form, too.
+      aria-disabled={busy || undefined}
       aria-busy={busy || undefined}
       {...rest}
+      onClick={(event) => {
+        if (busy) event.preventDefault();
+        else onClick?.(event);
+      }}
     >
       {busy ? <Spinner /> : icon && <Icon name={icon} />}
       {children}

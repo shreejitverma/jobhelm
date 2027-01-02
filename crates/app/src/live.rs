@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use jobhelm_ai::{AiError, ApiKey, Assistant, CvAdvice, Provider, SuggestedModel};
 use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError};
-use jobhelm_sources::{Board, BoardRead, CatalogEntry, Client, SourceError};
+use jobhelm_sources::{Board, BoardRead, Client, SourceError};
 
 use crate::{
     secrets::Secret,
@@ -47,25 +47,26 @@ impl From<AiError> for ServiceError {
 }
 
 /// The libraries write errors to stand in the middle of a sentence. Here they
-/// stand alone.
+/// stand alone. The name of a server at the start stays as it is.
 pub(crate) fn sentence(text: &str) -> String {
     let text = text.trim();
+    let first_word = text.split_whitespace().next().unwrap_or_default();
+    let is_server = first_word.trim_end_matches('.').contains('.');
     let mut letters = text.chars();
-    let mut sentence: String = letters
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .chain(letters)
-        .collect();
+    let first = letters.next().into_iter();
+    let mut sentence: String = if is_server {
+        text.to_owned()
+    } else {
+        first.flat_map(char::to_uppercase).chain(letters).collect()
+    };
     if !sentence.ends_with(['.', '!', '?']) {
         sentence.push('.');
     }
     sentence
 }
 
-fn board(key: &str) -> ServiceResult<Board> {
-    Board::from_key(key)
-        .ok_or_else(|| ServiceError("This version of JobHelm cannot read this board.".into()))
+fn board(key: &str) -> Result<Board, SourceError> {
+    Board::from_key(key).ok_or_else(|| SourceError::NotFound { board: key.into() })
 }
 
 fn assistant(ai: &AiConnection) -> ServiceResult<Assistant> {
@@ -95,16 +96,16 @@ impl Services for Live {
         })
     }
 
-    async fn read_board(&self, key: &str, company: Option<&str>) -> ServiceResult<BoardRead> {
-        Ok(self.boards.read(&board(key)?, company).await?)
+    async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError> {
+        self.boards.read(&board(key)?, company).await
     }
 
-    async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>> {
-        Ok(self.boards.description(&board(key)?, external_id).await?)
-    }
-
-    fn catalog(&self) -> &'static [CatalogEntry] {
-        jobhelm_sources::catalog()
+    async fn description(
+        &self,
+        key: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, SourceError> {
+        self.boards.description(&board(key)?, external_id).await
     }
 
     fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String> {
@@ -122,8 +123,16 @@ impl Services for Live {
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         companies: &[String],
-    ) -> ServiceResult<Vec<FolderRead>> {
-        Ok(jobhelm_mail::sync(account, password.expose(), checkpoints, companies).await?)
+        unread_since: Option<jiff::civil::Date>,
+    ) -> Result<Vec<FolderRead>, MailError> {
+        jobhelm_mail::sync(
+            account,
+            password.expose(),
+            checkpoints,
+            companies,
+            unread_since,
+        )
+        .await
     }
 
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()> {
@@ -164,11 +173,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cut_off_ai_answer_says_what_helps() {
+        let said = ServiceError::from(AiError::MaybeIncomplete).0;
+        assert!(said.contains("may be incomplete"), "{said}");
+        assert!(said.contains("Turn off thinking"), "{said}");
+    }
+
+    #[test]
     fn errors_become_sentences() {
         for (text, expected) in [
             ("could not reach x.example", "Could not reach x.example."),
             ("\"a b\" is not valid", "\"a b\" is not valid."),
             ("Add a key.", "Add a key."),
+            ("www.x.example is busy", "www.x.example is busy."),
             ("\u{e9}t\u{e9}", "\u{c9}t\u{e9}."),
         ] {
             assert_eq!(sentence(text), expected);
@@ -178,7 +195,7 @@ mod tests {
     #[test]
     fn every_board_on_the_starter_list_can_be_followed() {
         let live = Live::new().unwrap();
-        for entry in live.catalog() {
+        for entry in jobhelm_sources::catalog() {
             let key = entry.board.key();
             assert_eq!(live.board_key(&key).as_ref(), Some(&key));
             assert!(live.board_rules(&key).is_some(), "{key}");

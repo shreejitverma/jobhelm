@@ -15,7 +15,7 @@ describe("requests", () => {
     await api.setHidden(1, true);
     await api.decide(1, { action: "dismiss" });
     await api.saveAi({ provider: null });
-    await api.uploadCv(new File(["text"], "cv.txt"));
+    await api.addCv(new File(["text"], "cv.txt"));
     await api.startRefresh();
     await api.removeBoard("greenhouse:tallgrass");
 
@@ -27,7 +27,7 @@ describe("requests", () => {
 
   it("sends a CV as a form, so the browser can set its boundary", async () => {
     const server = useServer();
-    await api.uploadCv(new File(["hello"], "my cv.txt"));
+    await api.addCv(new File(["hello"], "my cv.txt"));
     const request = server.requests[0];
     if (!request) throw new Error("no request");
     expect(request.headers.get("Content-Type")).toBeNull();

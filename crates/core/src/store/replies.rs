@@ -1,6 +1,8 @@
 //! Employer messages waiting for the user's decision.
 
-use jiff::Timestamp;
+use std::collections::HashMap;
+
+use jiff::{Timestamp, civil::Date};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -8,6 +10,7 @@ use ts_rs::TS;
 use super::{
     Result, Store, StoreError, applications,
     sql::{At, Code, local_day},
+    write::Write,
 };
 use crate::{
     Application, ApplicationDraft, Reply, Stage, Suggestion,
@@ -70,13 +73,34 @@ impl Store {
         let applications = applications::all(&self.connection)?;
         Ok(self
             .connection
-            .prepare(
-                "SELECT id, message_id, account, from_name, from_address, subject, snippet,
-                     received_at, signal
-                 FROM replies WHERE decided_at IS NULL ORDER BY received_at DESC, id DESC",
-            )?
+            .prepare(&format!(
+                "{MESSAGES} WHERE decided_at IS NULL ORDER BY received_at DESC, id DESC"
+            ))?
             .query_map([], |row| suggestion_from_row(row, &applications))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The day of the newest message about each application, whether the user has
+    /// dealt with it or not.
+    pub(super) fn last_heard(&self) -> Result<HashMap<i64, Date>> {
+        let mut heard: HashMap<i64, Date> = self
+            .connection
+            .prepare(
+                "SELECT application_id, max(received_at) FROM replies
+                 WHERE application_id IS NOT NULL GROUP BY application_id",
+            )?
+            .query_map([], |row| {
+                Ok((row.get(0)?, local_day(row.get::<_, At>(1)?.0)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for waiting in self.suggestions()? {
+            if let Some(id) = waiting.application_id {
+                let day = local_day(waiting.reply.received_at);
+                let last = heard.entry(id).or_insert(day);
+                *last = day.max(*last);
+            }
+        }
+        Ok(heard)
     }
 
     /// Carries out the user's decision, all or nothing.
@@ -95,7 +119,13 @@ impl Store {
                 "You already dealt with this message.".into(),
             ));
         }
-        let mut about = None;
+        // A message that matched and had nothing to propose was read and agreed
+        // with, so it stays with its application. With a proposal, the match may
+        // be what was wrong.
+        let suggested = suggestion(&transaction, suggestion_id)?;
+        let mut about = suggested
+            .application_id
+            .filter(|_| suggested.proposed_stage.is_none());
         if let Decision::Approve {
             application_id,
             stage,
@@ -113,7 +143,9 @@ impl Store {
                 }
                 let from = before.stage;
                 let mut draft = ApplicationDraft { stage, ..before };
-                if stage == Stage::Applied && draft.applied_on.is_none() {
+                // An employer who writes has the application, so it was sent by then.
+                let was_sent = from == Stage::Saved && stage != Stage::Withdrawn;
+                if was_sent && draft.applied_on.is_none() {
                     draft.applied_on = Some(local_day(received_at.0));
                 }
                 applications::save(&transaction, application_id, &draft, now)?;
@@ -135,6 +167,20 @@ impl Store {
         Ok(())
     }
 }
+
+/// One message, with what it seems to be about.
+fn suggestion(transaction: &Write<'_>, id: i64) -> Result<Suggestion> {
+    let applications = applications::all(transaction)?;
+    Ok(
+        transaction.query_row(&format!("{MESSAGES} WHERE id = ?1"), [id], |row| {
+            suggestion_from_row(row, &applications)
+        })?,
+    )
+}
+
+const MESSAGES: &str = "SELECT id, message_id, account, from_name, from_address, subject, snippet,
+         received_at, signal
+     FROM replies";
 
 fn suggestion_from_row(
     row: &Row<'_>,

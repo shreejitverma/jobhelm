@@ -81,12 +81,16 @@ pub struct FolderRead {
 /// So for a company its checkpoint does not know, a folder is searched again
 /// from the first day that was read, for mail that names that company or comes
 /// from its own domain only.
+///
+/// `unread_since` is a day after which nobody has read this mail, such as the
+/// day of a backup that was restored. The first read goes back at least to it.
 #[expect(clippy::implicit_hasher, reason = "callers keep a plain HashMap")]
 pub async fn sync(
     account: &Account,
     password: &str,
     checkpoints: &HashMap<String, Checkpoint>,
     companies: &[String],
+    unread_since: Option<Date>,
 ) -> Result<Vec<FolderRead>, MailError> {
     let dial = Tls::trusting_system(account)?;
     sync_over(
@@ -95,6 +99,7 @@ pub async fn sync(
         password,
         checkpoints,
         companies,
+        unread_since,
         Timestamp::now(),
     )
     .await
@@ -203,6 +208,7 @@ pub(crate) async fn sync_over<D: Dial>(
     password: &str,
     checkpoints: &HashMap<String, Checkpoint>,
     companies: &[String],
+    unread_since: Option<Date>,
     now: Timestamp,
 ) -> Result<Vec<FolderRead>, MailError> {
     let mut session = open(dial, account, password).await?;
@@ -214,7 +220,7 @@ pub(crate) async fn sync_over<D: Dial>(
         account,
         names: companies,
         companies: Companies::new(companies),
-        since: first_day(now),
+        since: unread_since.map_or(first_day(now), |day| day.min(first_day(now))),
         now,
     };
     // After a lost connection, one new one is tried for each folder left. If

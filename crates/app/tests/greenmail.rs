@@ -64,6 +64,7 @@ async fn a_reply_becomes_an_approved_change() {
     let mut desk = Desk::new();
     desk.app = App::new(
         Store::in_memory().unwrap(),
+        desk.folder.path().to_owned(),
         Arc::new(Rehearsal(Live::new().unwrap())),
         desk.secrets.clone(),
     );

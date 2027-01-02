@@ -10,7 +10,7 @@ type Panels = {
   ) => void;
 };
 type Open =
-  | { kind: "view"; id: number }
+  | { kind: "view"; id: number; turn: number }
   | {
       kind: "add";
       start: Partial<ApplicationDraft>;
@@ -18,6 +18,7 @@ type Open =
     };
 
 const Context = createContext<Panels | null>(null);
+let turns = 0;
 
 /** Lets any page open an application, or the form to add one, without leaving the page. */
 export function PanelProvider({ children }: { children: ReactNode }) {
@@ -25,7 +26,10 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const close = () => setOpen(null);
   const panels = useMemo<Panels>(
     () => ({
-      openApplication: (id) => setOpen({ kind: "view", id }),
+      openApplication: (id) => {
+        turns += 1;
+        setOpen({ kind: "view", id, turn: turns });
+      },
       addApplication: (start = {}, onAdded) => setOpen({ kind: "add", start, onAdded }),
     }),
     [],
@@ -33,7 +37,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   return (
     <Context value={panels}>
       {children}
-      {open?.kind === "view" && <ApplicationPanel key={open.id} id={open.id} onClose={close} />}
+      {open?.kind === "view" && <ApplicationPanel key={open.turn} id={open.id} onClose={close} />}
       {open?.kind === "add" && (
         <AddApplication start={open.start} onAdded={open.onAdded} onClose={close} />
       )}

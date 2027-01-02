@@ -15,6 +15,11 @@ text: string,
  */
 levels: Array<Level>, 
 /**
+ * Also postings that do not state a level, which come after the others.
+ * Without `levels`, only those.
+ */
+unstated_level: boolean, 
+/**
  * Only these workplaces; empty means any.
  */
 workplaces: Array<Workplace>, 
@@ -23,6 +28,15 @@ workplaces: Array<Workplace>,
  * counts from the day JobHelm first saw it.
  */
 posted_within_days: number | null, 
+/**
+ * Only postings whose employer published the pay in a field of its own.
+ */
+states_pay: boolean, 
+/**
+ * Also postings that look like they are in other places, after all the others.
+ * Only with `locations`.
+ */
+elsewhere: boolean, 
 /**
  * Also postings that are no longer listed.
  */

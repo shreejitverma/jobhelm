@@ -4,6 +4,8 @@ mod assets;
 mod guard;
 mod routes;
 
+pub use routes::addresses;
+
 use std::io;
 
 use axum::{
@@ -26,9 +28,11 @@ pub fn router(app: App, assets: AssetSource) -> Router {
         .layer(middleware::from_fn(guard::check))
 }
 
-/// Serves until the process ends.
-pub async fn serve(listener: TcpListener, router: Router) -> io::Result<()> {
-    axum::serve(listener, router).await
+/// Serves until the user quits. Requests that are running are finished.
+pub async fn serve(listener: TcpListener, router: Router, app: App) -> io::Result<()> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move { app.until_quit().await })
+        .await
 }
 
 impl IntoResponse for Problem {
@@ -38,6 +42,7 @@ impl IntoResponse for Problem {
             Kind::NotFound => StatusCode::NOT_FOUND,
             Kind::Conflict => StatusCode::CONFLICT,
             Kind::Forbidden => StatusCode::FORBIDDEN,
+            Kind::NeedsText => StatusCode::UNPROCESSABLE_ENTITY,
             Kind::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Kind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Kind::Outside => StatusCode::BAD_GATEWAY,

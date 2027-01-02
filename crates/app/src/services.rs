@@ -7,8 +7,8 @@ use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
 use jobhelm_ai::{CvAdvice, SuggestedModel};
-use jobhelm_mail::{Account, Checkpoint, FolderRead};
-use jobhelm_sources::{BoardRead, CatalogEntry};
+use jobhelm_mail::{Account, Checkpoint, FolderRead, MailError};
+use jobhelm_sources::{BoardRead, SourceError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -66,25 +66,29 @@ pub trait Services: Send + Sync {
     /// What to know about a board. `None` when this version cannot read it.
     fn board_rules(&self, key: &str) -> Option<BoardRules>;
     /// Reads a board.
-    async fn read_board(&self, key: &str, company: Option<&str>) -> ServiceResult<BoardRead>;
+    async fn read_board(&self, key: &str, company: Option<&str>) -> Result<BoardRead, SourceError>;
     /// Fetches one job's description, for boards whose list leaves it out.
-    async fn description(&self, key: &str, external_id: &str) -> ServiceResult<Option<String>>;
-    /// The starter list of boards.
-    fn catalog(&self) -> &'static [CatalogEntry];
+    async fn description(
+        &self,
+        key: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, SourceError>;
 
     /// The mail server for an address: the one given, or a well-known one when
     /// that is empty. Refuses a server that is not the address's own provider's.
     fn mail_host(&self, address: &str, given: &str) -> ServiceResult<String>;
     /// Checks that the mailbox can be opened.
     async fn test_login(&self, account: &Account, password: &Secret) -> ServiceResult<()>;
-    /// Reads what is new since the checkpoints, which are kept by folder.
+    /// Reads what is new since the checkpoints, which are kept by folder. The
+    /// first read goes back to `unread_since`, or further.
     async fn read_mail(
         &self,
         account: &Account,
         password: &Secret,
         checkpoints: &HashMap<String, Checkpoint>,
         companies: &[String],
-    ) -> ServiceResult<Vec<FolderRead>>;
+        unread_since: Option<jiff::civil::Date>,
+    ) -> Result<Vec<FolderRead>, MailError>;
 
     /// Checks that a connection makes sense. Nothing is sent.
     fn check_ai(&self, ai: &AiConnection) -> ServiceResult<()>;

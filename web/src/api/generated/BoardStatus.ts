@@ -36,4 +36,8 @@ open_jobs: number,
 /**
  * What went wrong the last time, if anything did.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Something to check, such as whether the link is right. Not a failure.
+ */
+question: string | null, };

@@ -12,12 +12,16 @@ pub enum SourceError {
         /// The name as given.
         slug: String,
     },
-    /// The service has no such board.
-    #[error("no job board was found for \"{board}\"; check the link")]
+    /// The service has no such board: it has closed or moved, or never was.
+    #[error("the job board \"{board}\" is not there; it has closed or moved, or the link is wrong")]
     NotFound {
         /// The board's key.
         board: String,
     },
+    /// The employer took one job down since its board was last read. The board
+    /// itself may be fine.
+    #[error("this job is no longer listed; the employer has closed it or taken it down")]
+    JobClosed,
     /// The service wants credentials, or has blocked the request.
     #[error("{host} refused to share this board; it may no longer be public")]
     Refused {
@@ -29,7 +33,7 @@ pub enum SourceError {
     RateLimited {
         /// The service's host name.
         host: String,
-        /// How long it asked to wait, when it said.
+        /// How long it asked to wait; see [`SourceError::retry_after`].
         retry_after: Option<Duration>,
     },
     /// The service answered with another error status.
@@ -39,6 +43,8 @@ pub enum SourceError {
         host: String,
         /// The HTTP status code.
         status: u16,
+        /// How long it asked to wait; see [`SourceError::retry_after`].
+        retry_after: Option<Duration>,
     },
     /// The service could not be reached, or stopped answering.
     #[error("could not reach {host}: {reason}")]
@@ -66,10 +72,49 @@ pub enum SourceError {
         /// The service's host name.
         host: String,
     },
+    /// Some postings were not in the documented format. The others were read.
+    #[error("{count} of the jobs from {host} could not be read")]
+    SomeUnreadable {
+        /// The service's host name.
+        host: String,
+        /// How many.
+        count: usize,
+    },
+    /// The list ended before all the jobs it announced, which can happen when
+    /// it changes while it is read.
+    #[error("{host} gave only part of its list; the next refresh may complete it")]
+    Shortened {
+        /// The service's host name.
+        host: String,
+    },
+    /// The service lists no jobs under this name, and does not say whether it
+    /// knows the name at all.
+    #[error(
+        "{host} lists no jobs under this name; there may be no openings now, or the link may be wrong"
+    )]
+    NoJobsListed {
+        /// The service's host name.
+        host: String,
+    },
     /// The HTTPS client could not start.
     #[error("could not start the web client: {reason}")]
     Setup {
         /// What happened.
         reason: String,
     },
+}
+
+impl SourceError {
+    /// How long the service asked us to wait before the next request, counted
+    /// from when the error arrived. At most 24 hours, and `None` when it did not
+    /// ask. This also works for [`BoardRead::problem`](crate::BoardRead::problem).
+    #[must_use]
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } | Self::Status { retry_after, .. } => {
+                *retry_after
+            }
+            _ => None,
+        }
+    }
 }

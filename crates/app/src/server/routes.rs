@@ -3,34 +3,38 @@
 
 use axum::{
     Json, Router,
+    body::Body as Backup,
     extract::{
         DefaultBodyLimit, FromRequest, FromRequestParts, Multipart, Path, Query, Request, State,
         rejection::{JsonRejection, QueryRejection},
     },
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{MethodRouter, delete, get, post, put},
 };
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use jobhelm_ai::{CvAdvice, SuggestedModel};
 use jobhelm_core::{
-    Application, ApplicationDraft, ApplicationUpdate, Decision, JobQuery, Overview, Page,
-    StageChange, Suggestion,
+    Application, ApplicationDraft, ApplicationUpdate, BackupSummary, CvAnswer, CvInfo, Decision,
+    ImportDone, ImportRecord, ImportUndone, JobQuery, Overview, Person, PersonDraft, StageChange,
+    Suggestion,
 };
-use jobhelm_cv::CvReview;
-use jobhelm_sources::CatalogEntry;
+use jobhelm_cv::{CvQuestionSet, CvReview};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use ts_rs::TS;
 
 use crate::{
     App, Kind, Problem,
     assistant::{self, AiRequest, AiStatus, AiText, AiUpdate},
-    boards::{self, BoardStatus, NewBoard, RefreshStatus},
-    cv::{self, JobChoice, PastedCv, SavedCv},
+    boards::{self, BoardStatus, NewBoard, RefreshStatus, StarterBoard},
+    cv::{self, Arrived, CvAnswerChange, CvName, CvWord, JobChoice, PastedCv, SavedCv},
+    data::{self, RestoreDone},
     export,
-    jobs::{self, ListedJob},
+    import::{self, ImportPreview, ImportRequest},
+    jobs::{self, AddedJob, JobList, ListedJob, NewJob},
     mail::{self, MailStatus, NewMailAccount},
-    state::to_the_end,
+    state::{folder_code, to_the_end},
 };
 
 /// The most a request can hold: long notes and a pasted description fit easily.
@@ -38,45 +42,110 @@ const BODY_LIMIT: usize = 1024 * 1024;
 /// The largest CV file, and a little for its wrapping.
 const CV_LIMIT: usize = 10 * 1024 * 1024 + 4096;
 
+/// The largest spreadsheet.
+const IMPORT_LIMIT: usize = 8 * 1024 * 1024;
+
 type Answer<T> = Result<Json<T>, Problem>;
 type Done = Result<StatusCode, Problem>;
 
-pub(super) fn api(app: App) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        .route("/jobs", get(list_jobs))
-        .route("/jobs/{id}", get(open_job))
-        .route("/jobs/{id}/hidden", post(hide_job))
-        .route("/boards", get(list_boards).post(add_board))
-        .route("/boards/{key}", delete(remove_board))
-        .route("/catalog", get(catalog))
-        .route("/refresh", get(refresh_status).post(start_refresh))
-        .route("/applications", get(applications).post(add_application))
-        .route(
+/// Every address under `/api`, and what answers there.
+fn routes() -> Vec<(&'static str, MethodRouter<App>)> {
+    vec![
+        ("/health", get(health)),
+        ("/jobs", get(list_jobs).post(add_job)),
+        ("/jobs/{id}", get(open_job).delete(remove_job)),
+        ("/jobs/{id}/hidden", post(hide_job)),
+        ("/boards", get(list_boards).post(add_board)),
+        ("/boards/{key}", delete(remove_board)),
+        ("/catalog", get(catalog)),
+        ("/employers", get(search_employers)),
+        ("/refresh", get(refresh_status).post(start_refresh)),
+        ("/applications", get(applications).post(add_application)),
+        (
             "/applications/{id}",
             put(update_application).delete(delete_application),
-        )
-        .route("/applications/{id}/history", get(history))
-        .route("/overview", get(overview))
-        .route("/mail", get(mail_status))
-        .route("/mail/accounts", post(add_mail_account))
-        .route("/mail/accounts/{address}", delete(remove_mail_account))
-        .route("/mail/sync", post(sync_mail))
-        .route("/suggestions", get(suggestions))
-        .route("/suggestions/{id}", post(decide))
-        .route(
-            "/cv",
-            get(saved_cv)
-                .put(save_cv)
+        ),
+        ("/applications/{id}/history", get(history)),
+        (
+            "/applications/{id}/people/{person}",
+            put(link_person).delete(unlink_person),
+        ),
+        ("/applications/{id}/people/{person}/asked", put(set_asked)),
+        (
+            "/applications/{id}/people/{person}/followed-up",
+            post(finish_follow_up),
+        ),
+        ("/people", get(list_people).post(add_person)),
+        ("/people/{id}", put(update_person).delete(delete_person)),
+        ("/overview", get(overview)),
+        ("/mail", get(mail_status)),
+        ("/mail/accounts", post(add_mail_account)),
+        ("/mail/accounts/{address}", delete(remove_mail_account)),
+        ("/mail/sync", post(sync_mail)),
+        ("/suggestions", get(suggestions)),
+        ("/suggestions/{id}", post(decide)),
+        (
+            "/cvs",
+            get(list_cvs)
+                .post(add_cv)
                 .layer(DefaultBodyLimit::max(CV_LIMIT)),
-        )
-        .route("/cv/review", post(review_cv))
-        .route("/ai", get(ai_status).put(update_ai))
-        .route("/ai/models", get(suggested_models))
-        .route("/ai/improve-cv", post(improve_cv))
-        .route("/ai/cover-letter", post(cover_letter))
-        .route("/ai/answer", post(answer))
-        .route("/export", get(export_applications))
+        ),
+        (
+            "/cvs/{id}",
+            get(get_cv)
+                .put(replace_cv)
+                .delete(delete_cv)
+                .layer(DefaultBodyLimit::max(CV_LIMIT)),
+        ),
+        ("/cvs/{id}/name", put(rename_cv)),
+        ("/cvs/{id}/main", post(set_main_cv)),
+        ("/cvs/{id}/answers", get(cv_answers).put(set_cv_answer)),
+        ("/cv/questions", get(cv_questions)),
+        ("/cv/words", get(accepted_words).post(accept_word)),
+        ("/cv/words/{word}", delete(forget_word)),
+        ("/cv/review", post(review_cv)),
+        ("/ai", get(ai_status).put(update_ai)),
+        ("/ai/models", get(suggested_models)),
+        ("/ai/improve-cv", post(improve_cv)),
+        ("/ai/cover-letter", post(cover_letter)),
+        ("/ai/answer", post(answer)),
+        ("/export", get(export_applications)),
+        (
+            "/import/preview",
+            post(preview_import).layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
+        ),
+        (
+            "/import",
+            get(last_import)
+                .post(run_import)
+                .layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
+        ),
+        ("/import/{id}", delete(undo_import)),
+        ("/backup", get(backup)),
+        // These count the size themselves while they write to disk.
+        (
+            "/restore/check",
+            post(inspect_backup).layer(DefaultBodyLimit::disable()),
+        ),
+        ("/restore", post(restore).layer(DefaultBodyLimit::disable())),
+        ("/licenses", get(licenses)),
+        ("/quit", post(quit)),
+    ]
+}
+
+/// Every address, as the router writes it. For checks that must leave none out.
+#[must_use]
+pub fn addresses() -> Vec<String> {
+    let routes = routes().into_iter();
+    routes.map(|(path, _)| format!("/api{path}")).collect()
+}
+
+pub(super) fn api(app: App) -> Router {
+    routes()
+        .into_iter()
+        .fold(Router::new(), |router, (path, answer)| {
+            router.route(path, answer)
+        })
         .fallback(async || Problem::new(Kind::NotFound, "There is nothing at this address."))
         .method_not_allowed_fallback(async || {
             Problem::new(Kind::WrongMethod, "This address does not do that.")
@@ -104,8 +173,31 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
                     "That is too long for JobHelm. Shorten it and try again.",
                 ))
             }
-            Err(_) => Err(Problem::invalid(UNCLEAR)),
+            Err(_) => Err(not_understood()),
         }
+    }
+}
+
+fn not_understood() -> Problem {
+    Problem::invalid(UNCLEAR)
+}
+
+/// The version the user was looking at, as `?based_on=` in the address of a
+/// change that would otherwise replace or remove something newer.
+struct Based(Timestamp);
+
+impl<S: Send + Sync> FromRequestParts<S> for Based {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Problem> {
+        #[derive(Deserialize)]
+        struct Given {
+            based_on: Timestamp,
+        }
+        let given = Query::<Given>::from_request_parts(parts, state).await;
+        given
+            .map(|Query(Given { based_on })| Self(based_on))
+            .map_err(|_| not_understood())
     }
 }
 
@@ -124,8 +216,14 @@ impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Part<T>
 }
 
 /// Tells a second copy of the program that this one is JobHelm.
-async fn health() -> Json<Value> {
-    Json(json!({ "app": "jobhelm", "version": env!("CARGO_PKG_VERSION") }))
+/// The data folder is there as a short code, so that a second start can tell
+/// whether this is the copy it would be.
+async fn health(State(app): State<App>) -> Json<Value> {
+    Json(json!({
+        "app": "jobhelm",
+        "version": env!("CARGO_PKG_VERSION"),
+        "data": folder_code(app.folder()),
+    }))
 }
 
 // Jobs
@@ -133,18 +231,29 @@ async fn health() -> Json<Value> {
 async fn list_jobs(
     State(app): State<App>,
     Query(pairs): Query<Vec<(String, String)>>,
-) -> Answer<Page<ListedJob>> {
-    Ok(Json(jobs::list(&app, job_query(pairs)?).await?))
+) -> Answer<JobList> {
+    let (query, place) = job_query(pairs)?;
+    Ok(Json(jobs::list(&app, query, &place).await?))
+}
+
+async fn add_job(State(app): State<App>, Body(new): Body<NewJob>) -> Answer<AddedJob> {
+    let added = to_the_end(async move { jobs::add(&app, new).await });
+    Ok(Json(added.await?))
+}
+
+async fn remove_job(State(app): State<App>, Part(id): Part<i64>, Based(based_on): Based) -> Done {
+    jobs::remove(&app, id, Some(based_on)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn open_job(State(app): State<App>, Part(id): Part<i64>) -> Answer<ListedJob> {
-    Ok(Json(jobs::open(&app, id).await?))
+    let opened = to_the_end(async move { jobs::open(&app, id).await });
+    Ok(Json(opened.await?))
 }
 
-/// Reads the filters. Lists can be repeated (`levels=mid&levels=senior`) or
-/// joined with commas. A filter JobHelm does not know is an error: ignoring it
+/// Reads the filters. Lists are joined with commas. A filter JobHelm does not know is an error: ignoring it
 /// would show the wrong jobs.
-fn job_query(pairs: Vec<(String, String)>) -> Result<JobQuery, Problem> {
+fn job_query(pairs: Vec<(String, String)>) -> Result<(JobQuery, String), Problem> {
     fn read<T: DeserializeOwned>(name: &str, value: Value) -> Result<T, Problem> {
         serde_json::from_value(value)
             .map_err(|_| Problem::invalid(format!("The filter \"{name}\" has an unknown value.")))
@@ -162,23 +271,36 @@ fn job_query(pairs: Vec<(String, String)>) -> Result<JobQuery, Problem> {
     }
     fn flag(name: &str, value: &str) -> Result<bool, Problem> {
         match value {
-            "true" | "1" => Ok(true),
-            "false" | "0" => Ok(false),
+            "true" => Ok(true),
+            "false" => Ok(false),
             _ => Err(Problem::invalid(format!(
                 "The filter \"{name}\" must be true or false."
             ))),
         }
     }
-    let mut query = JobQuery::default();
+    let (mut query, mut place) = (JobQuery::default(), String::new());
     for (name, value) in pairs {
         if value.is_empty() {
             continue;
         }
         match name.as_str() {
             "text" => query.text = value,
-            "levels" => query.levels.append(&mut list(&name, &value)?),
-            "workplaces" => query.workplaces.append(&mut list(&name, &value)?),
+            "place" => place = value,
+            "states_pay" => query.states_pay = flag(&name, &value)?,
+            // Most titles state no level. `unstated` asks for those, too.
+            "levels" => {
+                let (unstated, stated): (Vec<&str>, Vec<&str>) = value
+                    .split(',')
+                    .map(str::trim)
+                    .partition(|level| *level == "unstated");
+                query.unstated_level = !unstated.is_empty();
+                if !stated.is_empty() {
+                    query.levels = list(&name, &stated.join(","))?;
+                }
+            }
+            "workplaces" => query.workplaces = list(&name, &value)?,
             "posted_within_days" => query.posted_within_days = Some(number(&name, &value)?),
+            "elsewhere" => query.elsewhere = flag(&name, &value)?,
             "include_closed" => query.include_closed = flag(&name, &value)?,
             "include_hidden" => query.include_hidden = flag(&name, &value)?,
             "limit" => query.limit = number(&name, &value)?,
@@ -190,7 +312,7 @@ fn job_query(pairs: Vec<(String, String)>) -> Result<JobQuery, Problem> {
             }
         }
     }
-    Ok(query)
+    Ok((query, place))
 }
 
 #[derive(Deserialize)]
@@ -224,8 +346,17 @@ async fn remove_board(State(app): State<App>, Part(key): Part<String>) -> Done {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn catalog(State(app): State<App>) -> Json<&'static [CatalogEntry]> {
-    Json(app.services().catalog())
+async fn catalog(State(app): State<App>) -> Json<Vec<StarterBoard>> {
+    Json(boards::starter_list(&app))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    query: String,
+}
+
+async fn search_employers(Query(Search { query }): Query<Search>) -> Answer<Vec<StarterBoard>> {
+    Ok(Json(boards::search(query).await?))
 }
 
 async fn start_refresh(
@@ -312,6 +443,177 @@ async fn export_applications(State(app): State<App>) -> Result<Response, Problem
     Ok((headers, content).into_response())
 }
 
+// People
+
+#[derive(Deserialize)]
+struct AtCompany {
+    company: Option<String>,
+}
+
+async fn list_people(
+    State(app): State<App>,
+    Query(AtCompany { company }): Query<AtCompany>,
+) -> Answer<Vec<Person>> {
+    let people = app.with_store(move |store| match company {
+        Some(company) => store.people_at(&company),
+        None => store.people(),
+    });
+    Ok(Json(people.await?))
+}
+
+async fn add_person(
+    State(app): State<App>,
+    Body(draft): Body<PersonDraft>,
+) -> Result<(StatusCode, Json<Person>), Problem> {
+    let added = app.with_store(move |store| store.add_person(&draft, Timestamp::now()));
+    Ok((StatusCode::CREATED, Json(added.await?)))
+}
+
+/// A person as they are to be, and the version this is based on.
+#[derive(Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+struct PersonChange {
+    #[serde(flatten)]
+    draft: PersonDraft,
+    /// The `updated_at` of the person that was shown.
+    #[ts(type = "string")]
+    based_on: Timestamp,
+}
+
+async fn update_person(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Body(change): Body<PersonChange>,
+) -> Answer<Person> {
+    let updated = app.with_store(move |store| {
+        store.update_person(id, &change.draft, change.based_on, Timestamp::now())
+    });
+    Ok(Json(updated.await?))
+}
+
+async fn delete_person(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Based(based_on): Based,
+) -> Done {
+    app.with_store(move |store| store.delete_person(id, based_on))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An application and a person, as in `/applications/3/people/7`.
+type Pair = (i64, i64);
+
+async fn link_person(
+    State(app): State<App>,
+    Part((application, person)): Part<Pair>,
+) -> Answer<Person> {
+    let linked =
+        app.with_store(move |store| store.link_person(person, application, Timestamp::now()));
+    Ok(Json(linked.await?))
+}
+
+async fn unlink_person(
+    State(app): State<App>,
+    Part((application, person)): Part<Pair>,
+    Based(based_on): Based,
+) -> Done {
+    app.with_store(move |store| {
+        store.unlink_person(person, application, based_on, Timestamp::now())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// When the user asked for a referral, or `null` when they did not after all.
+#[derive(Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+struct Asked {
+    // Leaving it out is an error: it must not erase a date.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[ts(type = "string | null")]
+    asked_on: Option<Date>,
+}
+
+async fn set_asked(
+    State(app): State<App>,
+    Part((application, person)): Part<Pair>,
+    Body(Asked { asked_on }): Body<Asked>,
+) -> Answer<Person> {
+    let asked = app
+        .with_store(move |store| store.set_asked(person, application, asked_on, Timestamp::now()));
+    Ok(Json(asked.await?))
+}
+
+async fn finish_follow_up(State(app): State<App>, Part((application, person)): Part<Pair>) -> Done {
+    app.with_store(move |store| store.finish_follow_up(person, application))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Importing, backups, and credits
+
+async fn preview_import(
+    State(app): State<App>,
+    Body(request): Body<ImportRequest>,
+) -> Answer<ImportPreview> {
+    Ok(Json(import::preview(&app, request).await?))
+}
+
+async fn run_import(
+    State(app): State<App>,
+    Body(request): Body<ImportRequest>,
+) -> Answer<ImportDone> {
+    Ok(Json(import::run(&app, request).await?))
+}
+
+async fn last_import(State(app): State<App>) -> Answer<Option<ImportRecord>> {
+    Ok(Json(app.with_store(|store| store.last_import()).await?))
+}
+
+async fn undo_import(State(app): State<App>, Part(id): Part<i64>) -> Answer<ImportUndone> {
+    Ok(Json(
+        app.with_store(move |store| store.undo_import(id)).await?,
+    ))
+}
+
+async fn backup(State(app): State<App>) -> Result<Response, Problem> {
+    let download = data::download(&app).await?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/vnd.sqlite3".to_owned()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", download.name),
+        ),
+    ];
+    Ok((headers, download.body).into_response())
+}
+
+async fn inspect_backup(State(app): State<App>, body: Backup) -> Answer<BackupSummary> {
+    Ok(Json(data::inspect(&app, body.into_data_stream()).await?))
+}
+
+async fn restore(State(app): State<App>, body: Backup) -> Answer<RestoreDone> {
+    let done = to_the_end(async move { data::restore(&app, body.into_data_stream()).await });
+    Ok(Json(done.await?))
+}
+
+async fn licenses() -> String {
+    crate::licenses()
+}
+
+/// Whether to stop even in the middle of something.
+#[derive(Deserialize)]
+struct Quit {
+    #[serde(default)]
+    anyway: bool,
+}
+
+async fn quit(State(app): State<App>, Body(Quit { anyway }): Body<Quit>) -> Done {
+    app.quit(anyway)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // Mail
 
 async fn mail_status(State(app): State<App>) -> Answer<MailStatus> {
@@ -356,16 +658,100 @@ async fn decide(
 
 // CV and AI
 
-async fn saved_cv(State(app): State<App>) -> Answer<Option<SavedCv>> {
-    Ok(Json(cv::saved(&app).await?))
+async fn list_cvs(State(app): State<App>) -> Answer<Vec<CvInfo>> {
+    Ok(Json(cv::list(&app).await?))
 }
 
-/// Takes a file from a form, or pasted text as JSON.
-async fn save_cv(State(app): State<App>, request: Request) -> Answer<SavedCv> {
+async fn get_cv(State(app): State<App>, Part(id): Part<i64>) -> Answer<SavedCv> {
+    Ok(Json(cv::get(&app, id).await?))
+}
+
+async fn add_cv(
+    State(app): State<App>,
+    request: Request,
+) -> Result<(StatusCode, Json<SavedCv>), Problem> {
+    let saved = cv::add(&app, arrived_cv(request).await?).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn replace_cv(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Based(based_on): Based,
+    request: Request,
+) -> Answer<SavedCv> {
+    let arrived = arrived_cv(request).await?;
+    Ok(Json(cv::replace(&app, id, arrived, based_on).await?))
+}
+
+async fn rename_cv(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Body(CvName { name }): Body<CvName>,
+) -> Answer<CvInfo> {
+    let info = app.with_store(move |store| store.rename_cv(id, &name));
+    Ok(Json(info.await?))
+}
+
+async fn set_main_cv(State(app): State<App>, Part(id): Part<i64>) -> Answer<CvInfo> {
+    Ok(Json(
+        app.with_store(move |store| store.set_main_cv(id)).await?,
+    ))
+}
+
+async fn delete_cv(State(app): State<App>, Part(id): Part<i64>, Based(based_on): Based) -> Done {
+    app.with_store(move |store| store.delete_cv(id, based_on))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cv_answers(State(app): State<App>, Part(id): Part<i64>) -> Answer<Vec<CvAnswer>> {
+    Ok(Json(
+        app.with_store(move |store| store.cv_answers(id)).await?,
+    ))
+}
+
+async fn set_cv_answer(
+    State(app): State<App>,
+    Part(id): Part<i64>,
+    Body(change): Body<CvAnswerChange>,
+) -> Answer<Option<CvAnswer>> {
+    let CvAnswerChange {
+        question,
+        answer,
+        based_on,
+    } = change;
+    let kept = app.with_store(move |store| {
+        store.set_cv_answer(id, &question, &answer, based_on, Timestamp::now())
+    });
+    Ok(Json(kept.await?))
+}
+
+/// Questions that help people remember what they achieved.
+async fn cv_questions() -> Json<&'static [CvQuestionSet]> {
+    Json(jobhelm_cv::questions())
+}
+
+async fn accepted_words(State(app): State<App>) -> Answer<Vec<String>> {
+    Ok(Json(cv::accepted_words(&app).await?))
+}
+
+async fn accept_word(State(app): State<App>, Body(CvWord { word }): Body<CvWord>) -> Done {
+    cv::accept_word(&app, &word, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn forget_word(State(app): State<App>, Part(word): Part<String>) -> Done {
+    cv::accept_word(&app, &word, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A file from a form, or pasted text as JSON.
+async fn arrived_cv(request: Request) -> Result<Arrived, Problem> {
     let kind = request.headers().get(header::CONTENT_TYPE);
     if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/json")) {
-        let Body(pasted) = Body::<PastedCv>::from_request(request, &()).await?;
-        return Ok(Json(cv::save_text(&app, pasted.text).await?));
+        let Body(PastedCv { text }) = Body::from_request(request, &()).await?;
+        return Ok(Arrived::Text(text));
     }
     let unreadable = |status: StatusCode| {
         if status == StatusCode::PAYLOAD_TOO_LARGE {
@@ -393,7 +779,7 @@ async fn save_cv(State(app): State<App>, request: Request) -> Answer<SavedCv> {
             .bytes()
             .await
             .map_err(|error| unreadable(error.status()))?;
-        return Ok(Json(cv::save(&app, &name, bytes.to_vec()).await?));
+        return Ok(Arrived::File(name, bytes.to_vec()));
     }
     Err(Problem::invalid("Choose a file to add."))
 }

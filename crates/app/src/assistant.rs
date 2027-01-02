@@ -8,13 +8,13 @@ use ts_rs::TS;
 use crate::{
     App, Kind, Problem,
     cv::{self, ChosenJob, JobChoice},
-    secrets::Secret,
+    secrets::{Secret, forget},
     services::{AiConnection, AiProvider},
     state::lock,
 };
 
-/// The setting, and the name of the key in the password store.
-const AI: &str = "ai";
+/// The setting.
+pub(crate) const AI: &str = "ai";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Settings {
@@ -29,9 +29,7 @@ struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct AiStatus {
-    /// True when AI help can be used.
-    pub connected: bool,
-    /// The kind of provider.
+    /// The kind of provider, or `null` when none is connected.
     pub provider: Option<AiProvider>,
     /// The model's name.
     pub model: Option<String>,
@@ -39,6 +37,10 @@ pub struct AiStatus {
     pub base_url: Option<String>,
     /// True when a key is saved. The key itself is never shown.
     pub has_key: bool,
+    /// What to know about the change that was just made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub warning: Option<String>,
 }
 
 /// A change to the AI connection.
@@ -96,11 +98,11 @@ pub async fn status(app: &App) -> Result<AiStatus, Problem> {
     let settings = app.with_store(|store| store.get::<Settings>(AI)).await?;
     Ok(
         settings.map_or_else(AiStatus::default, |settings| AiStatus {
-            connected: true,
             provider: Some(settings.provider),
             model: Some(settings.model),
             base_url: settings.base_url,
             has_key: settings.has_key,
+            warning: None,
         }),
     )
 }
@@ -110,8 +112,11 @@ pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
     let _turn = app.ai_turn().lock().await;
     let before = app.with_store(|store| store.get::<Settings>(AI)).await?;
     let Some(provider) = update.provider else {
-        replace(app, before, None, KeyChange::Forget).await?;
-        return status(app).await;
+        let warning = replace(app, before, None, KeyChange::Forget).await?;
+        return Ok(AiStatus {
+            warning,
+            ..status(app).await?
+        });
     };
     let model = update.model.unwrap_or_default().trim().to_owned();
     if model.is_empty() {
@@ -159,8 +164,11 @@ pub async fn update(app: &App, update: AiUpdate) -> Result<AiStatus, Problem> {
         base_url,
         has_key,
     };
-    replace(app, before, Some(settings), key).await?;
-    status(app).await
+    let warning = replace(app, before, Some(settings), key).await?;
+    Ok(AiStatus {
+        warning,
+        ..status(app).await?
+    })
 }
 
 enum KeyChange {
@@ -172,27 +180,46 @@ enum KeyChange {
 /// Until a new key is saved or the old one is gone, the old settings stay
 /// without a key. If it stops halfway, no key is used with an address it does
 /// not belong to. When the password store refuses, the key is still the old
-/// one, and so the old settings return.
+/// one, and so the old settings return. Returns what to tell the user when an
+/// old key stays behind.
 async fn replace(
     app: &App,
     before: Option<Settings>,
     after: Option<Settings>,
     key: KeyChange,
-) -> Result<(), Problem> {
+) -> Result<Option<String>, Problem> {
     app.with_secrets_and_store(move |secrets, store| {
+        let old = before
+            .as_ref()
+            .filter(|before| before.has_key)
+            .map(key_name);
+        let new = after.as_ref().filter(|after| after.has_key).map(key_name);
         let without_key = before.clone().map(|before| Settings {
             has_key: false,
             ..before
         });
-        let changed = match key {
-            KeyChange::Keep => Ok(()),
-            KeyChange::Save(key) => {
+        let changed = match (key, old) {
+            (KeyChange::Save(key), old) => {
                 save(&mut lock(store), without_key.as_ref())?;
-                secrets.set(AI, &key)
+                let new = new.unwrap_or_default();
+                let saved = secrets.set(&new, &key);
+                // The old key is of no use any more. One that stays behind can
+                // only ever go to its own provider.
+                saved.map(|()| forget(secrets, old.filter(|old| *old != new)))
             }
-            KeyChange::Forget => {
+            (KeyChange::Forget, Some(old)) => {
                 save(&mut lock(store), without_key.as_ref())?;
-                secrets.delete(AI)
+                secrets.delete(&old).map(|()| None)
+            }
+            // No key changes, so the password store is not needed. A model on this
+            // computer works where there is none.
+            (KeyChange::Keep, _) => Ok(None),
+            (KeyChange::Forget, None) => {
+                // A change that stopped halfway can have left its key behind.
+                let left = before.as_ref().map(key_name);
+                let warning = forget(secrets, left.clone());
+                let is_there = left.is_some_and(|left| matches!(secrets.get(&left), Ok(Some(_))));
+                Ok(warning.filter(|_| is_there))
             }
         };
         let settings = if changed.is_ok() { after } else { before };
@@ -200,6 +227,23 @@ async fn replace(
         changed.map_err(Problem::from)
     })
     .await
+}
+
+/// The name of the key that is saved now, if there is one.
+/// The name of a key that no settings belong to is not known.
+pub(crate) fn saved_key_name(store: &Store) -> Result<Option<String>, StoreError> {
+    let settings: Option<serde_json::Value> = store.get(AI)?;
+    let settings = settings.and_then(|settings| serde_json::from_value::<Settings>(settings).ok());
+    Ok(settings
+        .filter(|settings| settings.has_key)
+        .map(|settings| key_name(&settings)))
+}
+
+/// The name of a key in the password store. It holds the whole destination, so
+/// a changed address never finds the key of another.
+fn key_name(settings: &Settings) -> String {
+    let address = settings.base_url.as_deref().unwrap_or("its own address");
+    format!("ai:{:?} at {address}", settings.provider)
 }
 
 fn save(store: &mut Store, settings: Option<&Settings>) -> Result<(), StoreError> {
@@ -259,7 +303,7 @@ struct Task {
 impl Task {
     async fn prepare(app: &App, choice: JobChoice) -> Result<Self, Problem> {
         let ai = connection(app).await?;
-        let cv = cv::text(app).await?;
+        let cv = cv::text(app, choice.cv_id).await?;
         let job = cv::chosen_job(app, choice)
             .await?
             .ok_or_else(|| Problem::invalid("Choose a job, or paste its description."))?;
@@ -284,7 +328,8 @@ async fn connection(app: &App) -> Result<AiConnection, Problem> {
         .await?
         .ok_or_else(|| Problem::new(Kind::Conflict, "Connect an AI provider in Settings first."))?;
     let key = if settings.has_key {
-        let key = app.with_secrets(|secrets| secrets.get(AI)).await?;
+        let name = key_name(&settings);
+        let key = app.with_secrets(move |secrets| secrets.get(&name)).await?;
         Some(key.ok_or_else(|| {
             Problem::new(
                 Kind::Conflict,

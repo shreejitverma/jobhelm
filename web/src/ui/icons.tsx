@@ -27,6 +27,13 @@ const paths = {
       <path d="M13.5 3v5.5H19M9 13h6M9 16.5h4" />
     </>
   ),
+  people: (
+    <>
+      <circle cx="9" cy="8.5" r="3.5" />
+      <path d="M3 20a6 6 0 0 1 12 0M15.5 5.3a3.5 3.5 0 0 1 0 6.4M17.5 14.6A6 6 0 0 1 21 20" />
+    </>
+  ),
+  edit: <path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19zM14 6.5l3.5 3.5" />,
   insights: <path d="M4 4v16h16M8.5 16v-4M13 16V8M17.5 16v-6" />,
   settings: (
     <>
@@ -78,12 +85,6 @@ const paths = {
     <>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 11v5M12 8v.01" />
-    </>
-  ),
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5V12l3 2" />
     </>
   ),
   mail: (

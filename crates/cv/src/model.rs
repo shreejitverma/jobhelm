@@ -96,23 +96,20 @@ pub enum CvGroup {
     Sections,
     /// Dates are there, clear, and consistent.
     Dates,
-    /// The writing says what the person did and what came of it.
+    /// The writing has no slips, and says what the person did and what came of it.
     Writing,
-    /// The length suits the experience.
-    Length,
     /// Personal details that many employers should not see are left out.
     Privacy,
 }
 
 impl CvGroup {
     /// Every group, in the order a review shows them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
+        Self::Writing,
         Self::Contact,
         Self::Readable,
         Self::Sections,
         Self::Dates,
-        Self::Writing,
-        Self::Length,
         Self::Privacy,
     ];
 
@@ -120,9 +117,10 @@ impl CvGroup {
     #[must_use]
     pub const fn points(self) -> u32 {
         match self {
-            Self::Readable | Self::Sections => 20,
-            Self::Contact | Self::Dates | Self::Writing => 15,
-            Self::Length => 10,
+            Self::Writing => 35,
+            Self::Readable => 20,
+            Self::Contact | Self::Sections => 15,
+            Self::Dates => 10,
             Self::Privacy => 5,
         }
     }
@@ -135,8 +133,7 @@ impl CvGroup {
             Self::Readable => "Software can read the file",
             Self::Sections => "Sections are easy to find",
             Self::Dates => "Dates are clear",
-            Self::Writing => "Your points show what you did",
-            Self::Length => "The length suits your experience",
+            Self::Writing => "Your writing is clear and correct",
             Self::Privacy => "Private details are left out",
         }
     }
@@ -181,6 +178,9 @@ pub struct CvFinding {
     pub location: String,
     /// Where it is, line by line, when known; at most five places.
     pub places: Vec<CvPlace>,
+    /// The words a `spelling` or `check_words` finding is about, as the CV writes them, so that
+    /// the person can say one is right; empty for others.
+    pub words: Vec<String>,
     /// Points it took off the score.
     pub points: u32,
 }
@@ -222,6 +222,18 @@ pub enum CvImportance {
     Mentioned,
 }
 
+/// How sure it is that a job text asks for something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../web/src/api/generated/")]
+pub enum CvConfidence {
+    /// A known skill, tool, or qualification, in a part of the text about the work.
+    Clear,
+    /// A broad word, an abbreviation, or a phrase that could also be something else. Or the CV
+    /// may have it, and does not say so clearly.
+    Possible,
+}
+
 /// A skill, tool, or qualification a job text names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
@@ -230,19 +242,31 @@ pub struct CvKeyword {
     pub term: String,
     /// How strongly the job text asks for it.
     pub importance: CvImportance,
-    /// The CV has it.
+    /// How sure it is that the job text asks for it.
+    pub confidence: CvConfidence,
+    /// JobHelm found it in the CV.
     pub in_cv: bool,
+    /// The line of the CV in which it was found.
+    pub line: Option<String>,
+    /// How many times the job text names it.
+    pub mentions: u32,
     /// Other terms the job text accepts in its place.
     pub alternatives: Vec<String>,
+    /// What the CV says instead, when that may be the same: "driving licence" for a full one. The
+    /// person may have the exact thing and not say so.
+    pub general: Option<String>,
 }
 
 /// A CV next to a job text. It does not change the score.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/api/generated/")]
 pub struct CvJobMatch {
-    /// What the job text asks for, strongest first. A term is left out when the CV has one of
+    /// What the job text asks for: clear terms first, and then what it stresses most. A term is left out when the CV has one of
     /// its alternatives instead.
     pub keywords: Vec<CvKeyword>,
+    /// How many of the clear terms JobHelm found in the CV, in percent; empty when none is clear. A third to
+    /// a half is common; see `advice`.
+    pub coverage: Option<u32>,
     /// What to do with the list, in plain words.
     pub advice: String,
 }
@@ -257,10 +281,14 @@ pub struct CvReview {
     pub groups: Vec<CvGroupScore>,
     /// What to fix, most important first.
     pub findings: Vec<CvFinding>,
-    /// Terms of the job text that the CV has, strongest first; empty without a job text.
+    /// Terms of the job text that JobHelm found in the CV, most stressed first; empty without a job text.
     pub matched: Vec<String>,
-    /// Terms of the job text that the CV does not have, strongest first.
+    /// Clear terms of the job text that JobHelm did not find in the CV, most stressed first. That
+    /// is about words, and says nothing about what the person has.
     pub missing: Vec<String>,
+    /// Terms the job text may ask for, or the CV may have. JobHelm is not sure of these, so show
+    /// them as a question, and not as something that was not found.
+    pub possible: Vec<String>,
     /// More about those terms, when a job text was given.
     pub job: Option<CvJobMatch>,
     /// What the score is, and is not.

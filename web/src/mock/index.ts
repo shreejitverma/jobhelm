@@ -14,7 +14,6 @@ export function installMock(): void {
   const server = createMockServer(mode === "empty" ? "empty" : "full");
   if (mode === "ai") {
     server.ai = {
-      connected: true,
       provider: "anthropic",
       model: "claude-opus-5-6",
       base_url: null,

@@ -1,10 +1,18 @@
 import { useState } from "react";
-import { api, jobQueryString } from "../api/client.ts";
-import { useResource } from "../api/store.ts";
-import type { Application, Job, Overview, StaleApplication, Suggestion } from "../api/types.ts";
-import { FailingBoards, failing } from "../app/boards.tsx";
+import { api, jobQueryString, messageOf } from "../api/client.ts";
+import { invalidate, useResource } from "../api/store.ts";
+import type {
+  Application,
+  FollowUp,
+  Job,
+  Overview,
+  StaleApplication,
+  Suggestion,
+} from "../api/types.ts";
+import { BoardsAge, FailingBoards, failing, OldBoards } from "../app/boards.tsx";
 import {
-  isMailRead,
+  boardsCheck,
+  mailCheck,
   useApplicationId,
   useApplications,
   useBoards,
@@ -35,11 +43,15 @@ import {
   EmptyState,
   Facts,
   Loaded,
+  Note,
   PageHeader,
   RowList,
   Section,
   StageTag,
 } from "../ui/layout.tsx";
+import { useNotify } from "../ui/toast.tsx";
+import { MailCheckNote, MailFailures } from "./inbox.tsx";
+import { pageAfter } from "./jobs.tsx";
 
 const SHOWN = 4;
 const NEW_JOBS_SHOWN = 6;
@@ -49,11 +61,18 @@ export function TodayPage() {
   const overview = useOverview();
   const suggestions = useSuggestions();
   const mail = useMail();
+  const boards = useBoards();
   const waiting = suggestions.data ?? [];
-  const mailUnread = mail.data !== undefined && !isMailRead(mail.data);
+  const isKnown = (state: string | undefined) => state === "none" || state === "read";
+  const mailState = mail.data && mailCheck(mail.data).state;
+  const mailUnread = mailState !== undefined && !isKnown(mailState);
+  const boardsKnown = isKnown(boards.data && boardsCheck(boards.data).state);
   const needs =
     overview.data && suggestions.data && (mail.data || mail.error !== undefined)
-      ? waiting.length + overview.data.due.length + overview.data.stale.length
+      ? waiting.length +
+        overview.data.due.length +
+        overview.data.follow_ups.length +
+        overview.data.stale.length
       : undefined;
 
   return (
@@ -68,8 +87,7 @@ export function TodayPage() {
                 {needs === 0 && mailUnread ? m.today.mailUnread : m.today.summary(needs)}
               </strong>{" "}
               {needs > 0 && m.today.summaryHint}
-              {needs === 0 && mailUnread && m.today.mailUnreadHint}
-              {needs === 0 && mail.data && !mailUnread && m.today.allClear}
+              {needs === 0 && isKnown(mailState) && boardsKnown && m.today.allClear}
             </>
           )
         }
@@ -77,6 +95,8 @@ export function TodayPage() {
       />
       <div className="grid grid-cols-1 gap-x-10 gap-y-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
         <div className="space-y-10">
+          {mail.data && mail.data.failures.length > 0 && <MailFailures mail={mail.data} />}
+          {mail.data && mailUnread && <MailCheckNote mail={mail.data} />}
           <Loaded resource={suggestions} rows={2}>
             {(all) => (all.length > 0 ? <Emails suggestions={all} /> : null)}
           </Loaded>
@@ -84,6 +104,7 @@ export function TodayPage() {
             {(data) => (
               <>
                 {data.due.length > 0 && <Due applications={data.due} />}
+                {data.follow_ups.length > 0 && <FollowUps asked={data.follow_ups} />}
                 {data.stale.length > 0 && <Stale quiet={data.stale} />}
                 <Counts overview={data} />
               </>
@@ -242,6 +263,51 @@ function Due({ applications }: { applications: Application[] }) {
   );
 }
 
+/** One gentle reminder about a referral. It is the user who decides and writes. */
+function FollowUps({ asked }: { asked: FollowUp[] }) {
+  const notify = useNotify();
+  const { openApplication } = usePanels();
+  const finish = async (each: FollowUp) => {
+    try {
+      await api.finishFollowUp(each.application_id, each.person_id);
+      await invalidate("overview");
+    } catch (error) {
+      notify.problem(messageOf(error));
+    }
+  };
+  return (
+    <Section title={m.today.referralTitle} hint={m.today.referralHint}>
+      <RowList label={m.today.referralTitle}>
+        {asked.map((each) => (
+          <li
+            key={`${each.application_id}-${each.person_id}`}
+            className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4 sm:px-5"
+          >
+            <div className="min-w-0 flex-1 basis-52">
+              <button
+                type="button"
+                onClick={() => openApplication(each.application_id)}
+                className="text-left font-semibold underline-offset-4 hover:text-accent hover:underline"
+              >
+                {m.today.referralAsked(each.name, each.company)}
+              </button>
+              <p className="label-mono mt-2">{formatRelativeDay(each.asked_on)}</p>
+            </div>
+            <Button
+              size="small"
+              icon="check"
+              aria-label={m.today.referralDoneLabel(each.name)}
+              onClick={() => void finish(each)}
+            >
+              {m.today.referralDone}
+            </Button>
+          </li>
+        ))}
+      </RowList>
+    </Section>
+  );
+}
+
 function Stale({ quiet }: { quiet: StaleApplication[] }) {
   const tracker = useTracker();
   return (
@@ -286,16 +352,18 @@ function NewJobs() {
   const query = { ...queryFor(lookingFor), posted_within_days: 7, limit: NEW_JOBS_ASKED };
   const jobs = useResource(`jobs${jobQueryString(query)}`, () => api.jobs(query));
   const applicationId = useApplicationId();
-  const failed = failing(boards.data);
   const fresh = jobs.data?.items.filter((job) => applicationId(job) === null) ?? [];
   const everySeen = jobs.data !== undefined && jobs.data.total <= NEW_JOBS_ASKED;
   const what = describeLookingFor(lookingFor);
-  const allJobs = href("jobs", {
+  const jobsAddress = {
     text: lookingFor?.text,
+    place: lookingFor?.place,
     levels: lookingFor?.levels.join(","),
+    unstated: (lookingFor?.levels.length ?? 0) > 0,
     workplaces: lookingFor?.workplaces.join(","),
     posted: 7,
-  });
+  };
+  const allJobs = href("jobs", jobsAddress);
 
   return (
     <Section
@@ -315,38 +383,82 @@ function NewJobs() {
     >
       <Loaded resource={jobs} rows={4}>
         {(page) => {
+          const elsewhere = page.elsewhere > 0 && (
+            <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+              {m.jobs.elsewhere(page.elsewhere)}
+              <LinkButton
+                size="small"
+                href={href("jobs", {
+                  ...jobsAddress,
+                  elsewhere: true,
+                  page: pageAfter(page.total),
+                })}
+              >
+                {m.jobs.showMore}
+              </LinkButton>
+            </p>
+          );
           if (fresh.length > 0) {
             return (
               <>
+                {page.place_unknown && (
+                  <div className="mb-4">
+                    <Note tone="info">{m.jobs.placeUnknown(lookingFor?.place ?? "")}</Note>
+                  </div>
+                )}
+                <BoardsAge boards={boards.data} />
                 <RowList label={m.today.newJobsTitle}>
                   {fresh.slice(0, NEW_JOBS_SHOWN).map((job) => (
-                    <NewJob key={job.id} job={job} />
+                    <NewJob
+                      key={job.id}
+                      job={job}
+                      levelAsked={(lookingFor?.levels.length ?? 0) > 0}
+                    />
                   ))}
                 </RowList>
                 <LinkButton look="quiet" size="small" className="mt-3" href={allJobs}>
                   {m.today.seeAllJobs}
                 </LinkButton>
+                {elsewhere}
               </>
             );
           }
-          if (page.items.length > 0) {
-            return <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>;
-          }
-          if (failed.length > 0) return <FailingBoards boards={failed} />;
-          const none = boards.data?.length === 0;
+          // Only boards that were read lately can say that there is nothing new.
           return (
-            <EmptyState
-              icon="jobs"
-              title={none ? m.today.noBoardsTitle : m.today.noNewJobs}
-              body={none ? m.today.noBoardsBody : m.today.noNewJobsBody}
-            >
-              <LinkButton
-                look={none ? "primary" : "secondary"}
-                href={href("settings", { section: "boards" })}
-              >
-                {m.today.addBoards}
-              </LinkButton>
-            </EmptyState>
+            <Loaded resource={boards} rows={2}>
+              {(all) => {
+                const check = boardsCheck(all);
+                if (check.state === "failed") return <FailingBoards boards={failing(all)} />;
+                if (check.state === "old" || check.state === "unchecked") {
+                  return <OldBoards boards={all} />;
+                }
+                if (page.items.length > 0) {
+                  return (
+                    <>
+                      <p className="text-sm text-muted-foreground">{m.today.allTracked}</p>
+                      {elsewhere}
+                    </>
+                  );
+                }
+                const none = check.state === "none";
+                const [title, body] = none
+                  ? [m.today.noBoardsTitle, m.today.noBoardsBody]
+                  : [m.today.noNewJobs, m.today.noNewJobsBody];
+                return (
+                  <>
+                    <EmptyState icon="jobs" title={title} body={body}>
+                      <LinkButton
+                        look={none ? "primary" : "secondary"}
+                        href={href("settings", { section: "boards" })}
+                      >
+                        {m.today.addBoards}
+                      </LinkButton>
+                    </EmptyState>
+                    {elsewhere}
+                  </>
+                );
+              }}
+            </Loaded>
           );
         }}
       </Loaded>
@@ -354,7 +466,7 @@ function NewJobs() {
   );
 }
 
-function NewJob({ job }: { job: Job }) {
+function NewJob({ job, levelAsked }: { job: Job; levelAsked: boolean }) {
   const tracker = useTracker();
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -372,13 +484,13 @@ function NewJob({ job }: { job: Job }) {
           {job.title}
         </a>
         <p className="text-sm">{job.company}</p>
-        <JobFacts job={job} />
+        <JobFacts job={job} levelAsked={levelAsked} />
         <JobDate job={job} />
       </div>
       <Button
         size="small"
         icon="bookmark"
-        disabled={busy}
+        busy={busy}
         aria-label={m.jobs.saveLabel(job.title)}
         onClick={() => void save()}
       >

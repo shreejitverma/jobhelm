@@ -1,5 +1,6 @@
 //! The shape of a CV: lines, headings, sections, and points.
 
+use crate::dictionary::{is_common, is_listed};
 use crate::model::{CvPlace, CvText};
 use crate::review::dates::{self, DateRange};
 use crate::words::{count_words, excerpt, fold, tokens};
@@ -209,6 +210,9 @@ const HEADINGS: &[(Section, &[&str])] = &[
             "soft skill",
             "hard skill",
             "core competency",
+            "competence",
+            "core competence",
+            "key competence",
             "competency",
             "key competency",
             "area of expertise",
@@ -328,24 +332,136 @@ fn known_heading(text: &str, looks_like_heading: bool) -> Option<Section> {
             return Some(first);
         }
     }
-    // "Clinical Experience", "Laboratory Skills", "Registration and Training".
-    if !looks_like_heading || words.len() > 5 {
+    // "Clinical Experience" and "Laboratory Skills" are headings. "Department of Education",
+    // "Head of Training", and "Pearson Education" are employers and jobs, so every word before
+    // the last has to be one that describes a section.
+    let (last, before) = words.split_last()?;
+    if !looks_like_heading || words.len() > 5 || text.contains(',') {
         return None;
     }
-    match words.last().map(String::as_str) {
-        Some("experience" | "employment") => Some(Section::Experience),
-        Some("skill" | "competency" | "proficiency") => Some(Section::Skills),
-        Some("project") => Some(Section::Projects),
-        Some("education" | "qualification") => Some(Section::Education),
-        Some(
-            "certification" | "certificate" | "licence" | "license" | "training" | "registration"
-            | "membership",
-        ) => Some(Section::Certifications),
-        Some("publication") => Some(Section::Publications),
-        Some("volunteering") => Some(Section::Volunteering),
+    let describes = |list: &[&str]| before.iter().all(|word| list.contains(&word.as_str()));
+    match last.as_str() {
+        "experience" | "employment" if describes(WORK_KINDS) => Some(Section::Experience),
+        "skill" | "competency" | "competence" | "proficiency" if describes(WORK_KINDS) => {
+            Some(Section::Skills)
+        }
+        "project" if describes(WORK_KINDS) => Some(Section::Projects),
+        "publication" if describes(WORK_KINDS) => Some(Section::Publications),
+        "volunteering" if describes(WORK_KINDS) => Some(Section::Volunteering),
+        "education" | "qualification" if describes(STUDY_KINDS) => Some(Section::Education),
+        "certification" | "certificate" | "licence" | "license" | "training" | "registration"
+        | "membership"
+            if describes(STUDY_KINDS) =>
+        {
+            Some(Section::Certifications)
+        }
         _ => None,
     }
 }
+
+/// Words before "experience", "skills", or "projects" in a heading.
+const WORK_KINDS: &[&str] = &[
+    "academic",
+    "additional",
+    "administrative",
+    "and",
+    "business",
+    "childcare",
+    "clinical",
+    "commercial",
+    "computer",
+    "construction",
+    "core",
+    "creative",
+    "culinary",
+    "customer",
+    "design",
+    "digital",
+    "driving",
+    "early",
+    "editorial",
+    "engineering",
+    "farming",
+    "finance",
+    "financial",
+    "freelance",
+    "hospitality",
+    "industry",
+    "interpersonal",
+    "key",
+    "laboratory",
+    "language",
+    "leadership",
+    "legal",
+    "management",
+    "manufacturing",
+    "marketing",
+    "media",
+    "medical",
+    "military",
+    "nursing",
+    "office",
+    "organisational",
+    "organizational",
+    "other",
+    "paid",
+    "people",
+    "personal",
+    "practical",
+    "previous",
+    "professional",
+    "programming",
+    "recent",
+    "related",
+    "relevant",
+    "research",
+    "retail",
+    "sale",
+    "scientific",
+    "selected",
+    "service",
+    "software",
+    "special",
+    "specialist",
+    "student",
+    "supervisory",
+    "teaching",
+    "technical",
+    "trade",
+    "unpaid",
+    "volunteer",
+    "voluntary",
+    "warehouse",
+    "work",
+    "writing",
+];
+
+/// Words before "education", "training", or "certificates" in a heading.
+const STUDY_KINDS: &[&str] = &[
+    "academic",
+    "additional",
+    "and",
+    "clinical",
+    "continuing",
+    "current",
+    "formal",
+    "further",
+    "higher",
+    "industry",
+    "key",
+    "medical",
+    "other",
+    "professional",
+    "recent",
+    "relevant",
+    "safety",
+    "specialist",
+    "teaching",
+    "technical",
+    "trade",
+    "vocational",
+    "work",
+];
 
 /// The first section, when every part is known.
 fn all_known(mut sections: impl Iterator<Item = Option<Section>>) -> Option<Section> {
@@ -401,9 +517,13 @@ pub(super) struct Document<'a> {
     pub items: Vec<Item>,
     /// Date ranges, with the index of the line each is on.
     pub ranges: Vec<(usize, DateRange)>,
+    /// Jobs that say how long they lasted and not when, in months, with their line.
+    pub durations: Vec<(usize, i32)>,
     pub words: usize,
     /// False when the text is mostly in another language than English.
     pub english: bool,
+    /// The last month of this year, counted like those of [`DateRange`].
+    this_december: i32,
 }
 
 impl<'a> Document<'a> {
@@ -419,8 +539,10 @@ impl<'a> Document<'a> {
             odd_headings: Vec::new(),
             items: Vec::new(),
             ranges: Vec::new(),
+            durations: Vec::new(),
             words: count_words(&cv.text),
             english,
+            this_december: this_year * 12 + 11,
         };
         document.read_lines();
         document.read_items();
@@ -431,11 +553,26 @@ impl<'a> Document<'a> {
                     .map(|range| (index, range)),
             );
         }
+        document.durations = document
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(index, line)| {
+                let is_title = !line.heading
+                    && !line.text.starts_with("- ")
+                    && !line.text.trim_end().ends_with('.')
+                    && count_words(line.text) <= 16;
+                is_title && document.section_of(*index).shows_work()
+            })
+            .filter(|(index, _)| !document.ranges.iter().any(|(line, _)| line == index))
+            .filter_map(|(index, line)| Some((index, dates::duration(line.text)?)))
+            .collect();
         document
     }
 
     fn read_lines(&mut self) {
         let mut after_blank = true;
+        let mut current = 0;
         for (index, text) in self.cv.text.lines().enumerate() {
             let heading = if index == 0 {
                 None
@@ -443,8 +580,26 @@ impl<'a> Document<'a> {
                 heading(text, after_blank)
             };
             let is_heading = heading.is_some();
+            let in_work = self.sections[current].kind.shows_work();
+            let mut section = current;
             match heading {
-                Some(Heading::Known(kind)) => self.start_section(kind, text),
+                Some(Heading::Known(kind)) => {
+                    section = self.start_section(kind, text);
+                    current = section;
+                }
+                Some(Heading::Inline(kind)) => {
+                    section = self.start_section(kind, text);
+                    // "Tools: saw, lathe" inside a job is about that job, and more jobs follow.
+                    // Study after an empty line is a part of its own.
+                    let own_part = after_blank
+                        && matches!(
+                            kind,
+                            Section::Education | Section::Certifications | Section::Experience
+                        );
+                    if !in_work || own_part {
+                        current = section;
+                    }
+                }
                 Some(Heading::Odd {
                     kind,
                     meant,
@@ -455,7 +610,8 @@ impl<'a> Document<'a> {
                         meant,
                         spaced,
                     });
-                    self.start_section(kind, text);
+                    section = self.start_section(kind, text);
+                    current = section;
                 }
                 None => {}
             }
@@ -463,18 +619,20 @@ impl<'a> Document<'a> {
             self.lines.push(Line {
                 number: u32::try_from(index + 1).unwrap_or(u32::MAX),
                 text,
-                section: self.sections.len() - 1,
+                section,
                 heading: is_heading,
             });
         }
     }
 
-    fn start_section(&mut self, kind: Section, text: &str) {
+    /// Adds a section, and returns its index.
+    fn start_section(&mut self, kind: Section, text: &str) -> usize {
         let title = text.split_once(':').map_or(text, |(title, _)| title);
         self.sections.push(SectionInfo {
             kind,
-            title: excerpt(title, 60),
+            title: excerpt(title.trim_start_matches("- "), 60),
         });
+        self.sections.len() - 1
     }
 
     fn read_items(&mut self) {
@@ -511,6 +669,28 @@ impl<'a> Document<'a> {
         self.items.extend(open);
     }
 
+    /// True when a line has a date that is still to come, or goes on until now.
+    pub(super) fn is_unfinished(&self, line: usize) -> bool {
+        let first = self.ranges.partition_point(|(ranged, _)| *ranged < line);
+        let mut ranges = self.ranges[first..]
+            .iter()
+            .take_while(|(ranged, _)| *ranged == line);
+        let goes_on = |range: &DateRange| {
+            range.end > self.this_december
+                || range.end == self.this_december && range.styles.1.is_none()
+        };
+        ranges.any(|(_, range)| goes_on(range))
+            || dates::find(self.lines[line].text)
+                .iter()
+                .any(|date| date.first_month > self.this_december)
+    }
+
+    /// True when a paragraph or a job starts on a line, and no bullet point.
+    pub(super) fn starts_text(&self, line: usize) -> bool {
+        let item = self.items.binary_search_by_key(&line, |item| item.line);
+        item.is_ok_and(|item| !self.items[item].bullet)
+    }
+
     pub(super) fn section_of(&self, line: usize) -> Section {
         self.sections[self.lines[line].section].kind
     }
@@ -530,6 +710,39 @@ impl<'a> Document<'a> {
         }
     }
 
+    /// The line of a job that starts a year or more after an earlier job, and everything else
+    /// before it, had ended.
+    /// Study, volunteering, and a break that is written down all fill the time between.
+    pub(super) fn gap(&self) -> Option<usize> {
+        let mut spans: Vec<(i32, i32, Option<usize>)> = self
+            .ranges
+            .iter()
+            .filter(|(_, range)| range.start <= range.end)
+            .map(|(line, range)| (range.start, range.end, Some(*line)))
+            .collect();
+        // "Temp chef, 2013" says that the person did something that year, and "Served 2000
+        // guests" is no job, so a single number only fills time.
+        let has_range = |line: usize| self.ranges.iter().any(|(ranged, _)| *ranged == line);
+        for (index, line) in self.lines.iter().enumerate() {
+            if !has_range(index) {
+                let dates = dates::find(line.text).into_iter();
+                spans.extend(dates.map(|date| (date.first_month, date.last_month, None)));
+            }
+        }
+        spans.sort_unstable();
+        let mut until: Option<i32> = None;
+        let mut had_job = false;
+        for (start, end, line) in spans {
+            let job = line.filter(|line| self.section_of(*line) == Section::Experience);
+            if job.is_some() && had_job && until.is_some_and(|until| start - until > 12) {
+                return job;
+            }
+            had_job |= job.is_some();
+            until = Some(until.map_or(end, |until| until.max(end)));
+        }
+        None
+    }
+
     /// Months of work, counting overlapping jobs once.
     pub(super) fn months_of_work(&self) -> i32 {
         let mut spans: Vec<(i32, i32)> = self
@@ -538,7 +751,8 @@ impl<'a> Document<'a> {
             .filter(|(line, range)| {
                 self.section_of(*line) == Section::Experience && range.start <= range.end
             })
-            .map(|(_, range)| (range.start, range.end))
+            // The last month counts too: January to December is a year.
+            .map(|(_, range)| (range.start, range.end + 1))
             .collect();
         spans.sort_unstable();
         let mut total = 0;
@@ -547,12 +761,20 @@ impl<'a> Document<'a> {
             total += (end - start.max(until)).max(0);
             until = until.max(end);
         }
-        total
+        let stated: i32 = self
+            .durations
+            .iter()
+            .filter(|(line, _)| self.section_of(*line) == Section::Experience)
+            .map(|(_, months)| months)
+            .sum();
+        total + stated
     }
 }
 
 enum Heading {
     Known(Section),
+    /// With its content on the same line.
+    Inline(Section),
     Odd {
         kind: Section,
         meant: &'static str,
@@ -562,8 +784,17 @@ enum Heading {
 
 fn heading(line: &str, after_blank: bool) -> Option<Heading> {
     let text = line.trim();
-    if text.is_empty() || text.starts_with("- ") || text.ends_with(['.', ',', ';']) {
+    if text.is_empty() || text.ends_with(['.', ',', ';']) {
         return None;
+    }
+    // An icon before a heading reads as a bullet: "- EXPERIENCE".
+    if let Some(text) = text.strip_prefix("- ") {
+        let shouts = text.contains(char::is_uppercase) && !text.contains(char::is_lowercase);
+        let starts_big = text.starts_with(char::is_uppercase);
+        return known_heading(text, false)
+            .filter(|_| shouts || (after_blank && starts_big))
+            .filter(|_| !text.contains(':'))
+            .map(Heading::Known);
     }
     // "Skills: Python, SQL" is a heading with its content on the same line.
     if let Some((label, rest)) = text.split_once(':')
@@ -571,7 +802,7 @@ fn heading(line: &str, after_blank: bool) -> Option<Heading> {
     {
         return known_heading(label, false)
             .filter(|_| label.chars().count() <= 40)
-            .map(Heading::Known);
+            .map(Heading::Inline);
     }
     let text = text.trim_end_matches(':').trim_end();
     if text.chars().count() > 60 || text.chars().any(|c| c.is_ascii_digit()) {
@@ -643,6 +874,13 @@ fn misspelled_heading(text: &str) -> Option<Heading> {
         (Section::Other, "achievements"),
         (Section::Languages, "languages"),
     ];
+    // "Educational" is a word of its own.
+    if tokens(text)
+        .iter()
+        .all(|token| is_common(&fold(&text[token.start..token.end])))
+    {
+        return None;
+    }
     let written = fold(text);
     WORTH_CHECKING.into_iter().find_map(|(kind, meant)| {
         let allowed = if meant.len() >= 9 { 2 } else { 1 };
@@ -681,8 +919,8 @@ fn distance(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
-/// Compares how often small words of English and of other languages appear.
-fn is_english(text: &str) -> bool {
+/// Counts small words of English, and small words of other languages.
+pub(super) fn small_words(text: &str) -> (usize, usize) {
     const ENGLISH: &[&str] = &[
         "the", "and", "of", "to", "in", "for", "with", "on", "at", "from", "by", "as", "my", "i",
     ];
@@ -691,6 +929,18 @@ fn is_english(text: &str) -> bool {
         "le", "un", "une", "pour", "avec", "und", "der", "die", "das", "mit", "fur", "von", "im",
         "e", "em", "com", "da", "do", "di", "il", "per", "het", "een", "van", "w", "na",
     ];
+    let (mut english, mut other) = (0, 0);
+    for token in tokens(text) {
+        let word = fold(&text[token.start..token.end]);
+        english += usize::from(ENGLISH.contains(&word.as_str()));
+        other += usize::from(OTHER.contains(&word.as_str()));
+    }
+    (english, other)
+}
+
+/// Most of the longer words of an English CV are English words. In a CV in Swedish, Turkish, or
+/// Indonesian, few are, and small words alone do not show it.
+fn is_english(text: &str) -> bool {
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
     let latin = text
         .chars()
@@ -699,14 +949,25 @@ fn is_english(text: &str) -> bool {
     if latin * 2 < letters {
         return false;
     }
-    let (mut english, mut other) = (0, 0);
+    // Names have capitals, so they do not count against the text.
+    let (mut long, mut known) = (0, 0);
     for token in tokens(text) {
-        let word = fold(&text[token.start..token.end]);
-        english += usize::from(ENGLISH.contains(&word.as_str()));
-        other += usize::from(OTHER.contains(&word.as_str()));
+        let word = &text[token.start..token.end];
+        if word.chars().count() >= 5 && word.chars().all(char::is_lowercase) {
+            long += 1;
+            known += usize::from(is_listed(&fold(word)));
+        }
     }
+    if long >= 10 && known * 100 < long * ENGLISH_SHARE {
+        return false;
+    }
+    let (english, other) = small_words(text);
     other < 8 || other <= english * 2
 }
+
+/// Of the longer words, in percent. The English samples have 93 or more, one full of slips has
+/// 75, and samples in 15 other languages have under 10.
+const ENGLISH_SHARE: usize = 50;
 
 #[cfg(test)]
 mod tests {
@@ -714,7 +975,9 @@ mod tests {
 
     fn kind_of(line: &str) -> Option<Section> {
         match heading(line, true) {
-            Some(Heading::Known(kind) | Heading::Odd { kind, .. }) => Some(kind),
+            Some(Heading::Known(kind) | Heading::Inline(kind) | Heading::Odd { kind, .. }) => {
+                Some(kind)
+            }
             None => None,
         }
     }
@@ -737,7 +1000,21 @@ mod tests {
             ("Voluntary Work", Section::Volunteering),
             ("E X P E R I E N C E", Section::Experience),
             ("Work Experiance", Section::Experience),
+            ("Educaton", Section::Education),
             ("Eduction", Section::Education),
+            ("Competences", Section::Skills),
+            ("Core Competences", Section::Skills),
+            ("- EXPERIENCE", Section::Experience),
+            ("- Education", Section::Education),
+            ("Relevant Work Experience", Section::Experience),
+            ("Laboratory Skills", Section::Skills),
+            ("Professional Training", Section::Certifications),
+            ("Further Education", Section::Education),
+            ("Software Projects", Section::Projects),
+            ("Selected Research Publications", Section::Publications),
+            ("Student Volunteering", Section::Volunteering),
+            ("Other Relevant Work Experience", Section::Experience),
+            ("Other Recent Relevant Work Experience", Section::Experience),
         ] {
             assert_eq!(kind_of(line), Some(kind), "{line}");
         }
@@ -747,7 +1024,30 @@ mod tests {
     fn running_text_is_not_a_heading() {
         for line in [
             "I have experience.",
-            "- Skills",
+            "- Skills: cooking",
+            "- skills",
+            "Department of Education",
+            "Ministry of Education",
+            "Head of Training",
+            "Director of Education",
+            "Pearson Education",
+            "Apex Training",
+            "Babcock Training",
+            "Prison Education",
+            "City Employment",
+            "Training, Ward 4",
+            "Certificate of Registration",
+            "Board of Education",
+            "Educational",
+            "Experienced",
+            "Center for Research Publications",
+            "Acme Experience",
+            "Acme Skills",
+            "Acme Projects",
+            "Acme Publications",
+            "Acme Volunteering",
+            "Technical skills in my work",
+            "Recent and Other Relevant Work Experience",
             "Five years of work in hotels and restaurants",
             "Experience 2019",
             "Head Chef",
@@ -778,5 +1078,237 @@ mod tests {
             "Responsable de la cocina y de los pedidos en el hotel, con un equipo de cinco para el servicio del restaurante"
         ));
         assert!(!is_english("看護師として六年間勤務"));
+    }
+
+    #[test]
+    fn counts_work_by_dates_and_by_duration_once() {
+        let months = |jobs: &str| {
+            let cv = crate::from_text(&format!("Ana Ruiz\n\nExperience\n{jobs}\n\nEducation\nSchool, 1990 - 2000\n\nVolunteering\nFair helper (9 years)")).unwrap();
+            Document::new(&cv, 2026).months_of_work()
+        };
+        assert_eq!(months("Cook, January 2015 - December 2019"), 60);
+        assert_eq!(months("Cook, January 2019 - January 2020"), 13);
+        assert_eq!(
+            months("Cook, January 2019 - June 2019\nBaker, July 2019 - December 2019"),
+            12
+        );
+        assert_eq!(
+            months("Cook, January 2019 - January 2020\nBaker, July 2019 - July 2020"),
+            19
+        );
+        assert_eq!(
+            months("Cook, January 2019 - January 2020\nBaker (2 years)"),
+            37
+        );
+        assert_eq!(months("- Cooked for 3 years"), 0);
+    }
+
+    #[test]
+    fn a_gap_is_a_full_year() {
+        let gap = |end: &str| {
+            let cv = crate::from_text(&format!(
+                "Ana Ruiz\n\nExperience\nCook, March 2021 - May 2022\nBaker, January 2018 - {end}"
+            ))
+            .unwrap();
+            Document::new(&cv, 2026).gap()
+        };
+        assert_eq!(gap("March 2020"), None);
+        assert_eq!(gap("February 2020"), Some(3));
+    }
+
+    #[test]
+    fn a_gap_is_between_two_jobs() {
+        let gap = |text: &str| {
+            let cv = crate::from_text(&format!("Ana Ruiz\n\n{text}")).unwrap();
+            Document::new(&cv, 2026).gap()
+        };
+        let study = "Education\nBSc Biology, 2010 - 2014";
+        let job = "Experience\nBaker, 2018 - 2020";
+        assert_eq!(gap(&format!("{job}\n\n{study}")), None);
+        assert_eq!(
+            gap(&format!("{job}\nCook, 2008 - 2010\n\n{study}")),
+            Some(3)
+        );
+        let chef = "Experience\nCook, 2010 - 2012\nTemp chef, 2013\nBaker, 2014 - 2020";
+        assert_eq!(gap(chef), None);
+        assert!(gap(&chef.replace("Temp chef, 2013\n", "")).is_some());
+        for point in [
+            "Served 2000 guests a week",
+            "Ran 40 servers on Windows Server 2008",
+        ] {
+            let one = format!("Experience\nCook, Blue Door, 2019 - 2021\n- {point}");
+            assert_eq!(gap(&one), None, "{point}");
+        }
+    }
+
+    #[test]
+    fn a_label_inside_a_job_does_not_end_the_jobs() {
+        let read = |text: &str| -> Vec<Section> {
+            let cv = crate::from_text(text).unwrap();
+            let document = Document::new(&cv, 2026);
+            (0..document.lines.len())
+                .map(|line| document.section_of(line))
+                .collect()
+        };
+        let jobs =
+            "Ana Ruiz\nExperience\nDeveloper, Acme\nTechnologies: Go, Kafka\nTester, Beta\n- Led\n";
+        assert_eq!(
+            read(jobs),
+            [
+                Section::Top,
+                Section::Experience,
+                Section::Experience,
+                Section::Skills,
+                Section::Experience,
+                Section::Experience
+            ]
+        );
+        // Outside a job, and for study after an empty line, the label starts a part.
+        assert_eq!(
+            read("Ana Ruiz\nSkills: Go\nKafka"),
+            [Section::Top, Section::Skills, Section::Skills]
+        );
+        assert_eq!(
+            read("Ana Ruiz\nExperience\nCook\n\nEducation: BSc\nLeeds")[4..],
+            [Section::Education, Section::Education]
+        );
+    }
+
+    /// The share of longer words that are English, in percent.
+    fn english_share(text: &str) -> usize {
+        let words: Vec<String> = tokens(text)
+            .iter()
+            .map(|token| text[token.start..token.end].to_owned())
+            .filter(|word| word.chars().count() >= 5 && word.chars().all(char::is_lowercase))
+            .collect();
+        words.iter().filter(|word| is_listed(&fold(word))).count() * 100 / words.len()
+    }
+
+    #[test]
+    fn many_languages_are_not_taken_for_english() {
+        for (language, text) in [
+            (
+                "Swedish",
+                "Ansvarade för patienter i akuta situationer och samarbetade med läkare i teamet. Ledde introduktion av nya kollegor och utvecklade rutiner som minskade väntetider i mottagningen. Arbetade med dokumentation, planering och uppföljning.",
+            ),
+            (
+                "Finnish",
+                "Vastasin potilaiden hoidosta osastolla ja ohjasin uusia työntekijöitä. Kehitin toimintatapoja, jotka lyhensivät odotusaikoja. Työskentelin yhteistyössä lääkäreiden kanssa ja kirjasin hoitotiedot järjestelmään.",
+            ),
+            (
+                "Czech",
+                "Pečoval jsem o pacienty na oddělení a školil nové kolegy. Vytvořil jsem postupy, které zkrátily čekací dobu. Spolupracoval jsem s lékaři a vedl dokumentaci v nemocničním systému každý den.",
+            ),
+            (
+                "Turkish",
+                "Hastaların bakımından sorumlu oldum ve yeni çalışanları eğittim. Bekleme süresini azaltan yöntemler geliştirdim. Doktorlarla birlikte çalıştım ve kayıtları hastane sisteminde düzenli olarak tuttum.",
+            ),
+            (
+                "Indonesian",
+                "Bertanggung jawab atas perawatan pasien di bangsal dan melatih karyawan baru. Mengembangkan prosedur yang mengurangi waktu tunggu. Bekerja sama dengan dokter dan mencatat data pasien setiap hari.",
+            ),
+            (
+                "Danish",
+                "Havde ansvar for patienter i akutte situationer og samarbejdede med læger i teamet. Oplærte nye kolleger og udviklede rutiner, som forkortede ventetiden. Arbejdede med dokumentation og planlægning.",
+            ),
+            (
+                "Norwegian",
+                "Hadde ansvar for pasienter i akutte situasjoner og samarbeidet med leger i teamet. Lærte opp nye kolleger og utviklet rutiner som kortet ned ventetiden. Arbeidet med dokumentasjon og planlegging.",
+            ),
+            (
+                "Polish",
+                "Opiekowałem się pacjentami na oddziale i szkoliłem nowych pracowników. Opracowałem procedury, które skróciły czas oczekiwania. Współpracowałem z lekarzami i prowadziłem dokumentację medyczną.",
+            ),
+            (
+                "Hungarian",
+                "Betegek ellátásáért feleltem az osztályon, és új munkatársakat tanítottam be. Olyan eljárásokat dolgoztam ki, amelyek csökkentették a várakozási időt. Orvosokkal dolgoztam együtt minden nap.",
+            ),
+            (
+                "Romanian",
+                "Am răspuns de îngrijirea pacienților din secție și am instruit colegii noi. Am creat proceduri care au redus timpul de așteptare. Am lucrat împreună cu medicii și am ținut evidența zilnică.",
+            ),
+            (
+                "Malay",
+                "Bertanggungjawab terhadap penjagaan pesakit di wad dan melatih pekerja baharu. Membangunkan prosedur yang mengurangkan masa menunggu. Bekerjasama dengan doktor dan merekodkan data setiap hari.",
+            ),
+            (
+                "Swahili",
+                "Niliwajibika kwa huduma ya wagonjwa wodini na kuwafundisha wafanyakazi wapya. Nilianzisha taratibu zilizopunguza muda wa kusubiri. Nilifanya kazi pamoja na madaktari na kuandika kumbukumbu kila siku.",
+            ),
+            (
+                "Croatian",
+                "Brinuo sam o pacijentima na odjelu i obučavao nove kolege. Razvio sam postupke koji su skratili vrijeme čekanja. Surađivao sam s liječnicima i vodio dokumentaciju u bolničkom sustavu.",
+            ),
+            (
+                "Dutch",
+                "Verantwoordelijk voor patiënten op de afdeling en het inwerken van nieuwe collega's. Ontwikkelde werkwijzen die de wachttijd verkortten. Werkte samen met artsen en hield dossiers bij.",
+            ),
+            (
+                "German",
+                "Verantwortlich für Patienten auf der Station und die Einarbeitung neuer Kollegen. Entwickelte Abläufe, welche die Wartezeit verkürzten. Arbeitete täglich gemeinsam mit Ärzten und führte sorgfältig die Dokumentation.",
+            ),
+        ] {
+            assert!(!is_english(text), "{language}: {}", english_share(text));
+            assert!(
+                english_share(text) < 50,
+                "{language}: {}",
+                english_share(text)
+            );
+        }
+    }
+
+    #[test]
+    fn english_with_many_slips_or_terms_is_still_english() {
+        for text in [
+            "Responsable for patiants in the ward and trainned new colleages every month. Developped rutines that reduced waiting times for all patients. Worked closely with doctors and wrote the daily records for each person.",
+            "Built services with kubernetes, kafka, postgres, terraform and grafana. Moved pipelines from jenkins to github actions and wrote helm charts for every team that needed them, which made releases faster.",
+        ] {
+            assert!(is_english(text), "{}", english_share(text));
+        }
+    }
+
+    #[test]
+    fn a_bullet_is_a_heading_only_when_it_stands_out() {
+        for (line, after_blank, is_heading) in [
+            ("- EXPERIENCE", false, true),
+            ("- EXPERIENCE", true, true),
+            ("- Experience", true, true),
+            ("- Experience", false, false),
+            ("- experience", true, false),
+            ("- SKILLS: PYTHON", true, false),
+            ("- 123", true, false),
+        ] {
+            assert_eq!(
+                heading(line, after_blank).is_some(),
+                is_heading,
+                "{line} {after_blank}"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_skills_after_an_empty_line_still_leave_the_jobs_open() {
+        let cv = crate::from_text("Ana Ruiz\nExperience\nCook\n\nTools: knives\nBaker").unwrap();
+        let document = Document::new(&cv, 2026);
+        assert_eq!(document.section_of(5), Section::Experience);
+    }
+
+    #[test]
+    fn a_few_words_are_not_enough_to_judge_a_language() {
+        // Nine unknown longer words could be anything, and ten could not.
+        assert!(is_english(&"zzzzz ".repeat(9)));
+        // Names and short words do not count.
+        assert!(is_english(&"Zzzzz zz ".repeat(20)));
+        assert!(!is_english(&"zzzzz ".repeat(10)));
+        assert!(is_english(&format!(
+            "{}{}",
+            "zzzzz ".repeat(10),
+            "kitchen ".repeat(10)
+        )));
+        assert!(!is_english(&format!(
+            "{}{}",
+            "zzzzz ".repeat(11),
+            "kitchen ".repeat(10)
+        )));
     }
 }

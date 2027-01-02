@@ -45,4 +45,10 @@ posted_on: string | null,
 /**
  * Plain-text description; empty when the source omits it.
  */
-description: string, };
+description: string, 
+/**
+ * Pay as the source publishes it in its own field, such as
+ * `USD 80,000 to 100,000 a year`. Never converted or estimated. `None` when it
+ * publishes none there, though the description may name it.
+ */
+pay: string | null, };

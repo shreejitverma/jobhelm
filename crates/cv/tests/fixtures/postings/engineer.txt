@@ -1,0 +1,14 @@
+We're Brightmoor, and we build Tideline, the calm way to plan.
+
+What you'll do
+Own services from design to on-call. Work with Product Management and Design.
+
+What you bring
+- Python, Go or Rust
+- PostgreSQL and Kafka
+- Experience running Kubernetes in production
+- Overlap with EST until noon
+
+Bonus points
+- Terraform
+- Experience with Tideline or similar tools

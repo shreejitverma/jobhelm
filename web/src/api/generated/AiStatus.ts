@@ -6,11 +6,7 @@ import type { AiProvider } from "./AiProvider";
  */
 export type AiStatus = { 
 /**
- * True when AI help can be used.
- */
-connected: boolean, 
-/**
- * The kind of provider.
+ * The kind of provider, or `null` when none is connected.
  */
 provider: AiProvider | null, 
 /**
@@ -24,4 +20,8 @@ base_url: string | null,
 /**
  * True when a key is saved. The key itself is never shown.
  */
-has_key: boolean, };
+has_key: boolean, 
+/**
+ * What to know about the change that was just made.
+ */
+warning?: string, };

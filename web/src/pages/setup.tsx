@@ -1,10 +1,11 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { CatalogPicker } from "../app/boards.tsx";
-import { useBoards, useCv, useMail } from "../app/data.ts";
-import { ANYTHING, LookingForFields } from "../app/looking-for.tsx";
+import { FindEmployers } from "../app/boards.tsx";
+import { useBoards, useCvs, useMail } from "../app/data.ts";
+import { LOOKING, LookingForFields } from "../app/looking-for.tsx";
 import { ConnectMail } from "../app/mail.tsx";
 import { UploadArea } from "../app/upload.tsx";
-import { setPreference, usePreferences } from "../lib/preferences.ts";
+import { forget, useKept } from "../lib/kept.ts";
+import { ANYTHING, setPreference, usePreferences } from "../lib/preferences.ts";
 import { navigate } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button } from "../ui/button.tsx";
@@ -17,10 +18,10 @@ const STEPS = ["looking", "boards", "cv", "mail"] as const;
 export function SetupPage() {
   const notify = useNotify();
   const boards = useBoards();
-  const cv = useCv();
+  const cvs = useCvs();
   const mail = useMail();
   const { lookingFor } = usePreferences();
-  const [looking, setLooking] = useState(lookingFor ?? ANYTHING);
+  const [looking, setLooking] = useKept(LOOKING, lookingFor ?? ANYTHING);
   const [index, setIndex] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const firstStep = useRef(true);
@@ -39,7 +40,9 @@ export function SetupPage() {
   }, [index]);
 
   const keepLooking = () => {
-    if (filled.looking) setPreference("lookingFor", looking);
+    // Words that were cleared are gone too, or Today would still filter by them.
+    setPreference("lookingFor", filled.looking ? looking : null);
+    forget(LOOKING);
   };
   const finish = () => {
     keepLooking();
@@ -51,9 +54,12 @@ export function SetupPage() {
   const forward = () => (last ? finish() : setIndex(index + 1));
 
   const filled: Record<(typeof STEPS)[number], boolean> = {
-    looking: looking.text.trim() !== "" || looking.levels.length + looking.workplaces.length > 0,
+    looking:
+      looking.text.trim() !== "" ||
+      looking.place.trim() !== "" ||
+      looking.levels.length + looking.workplaces.length > 0,
     boards: watching > 0,
-    cv: cv.data != null,
+    cv: (cvs.data?.length ?? 0) > 0,
     mail: (mail.data?.accounts.length ?? 0) > 0,
   };
 
@@ -66,8 +72,8 @@ export function SetupPage() {
 
   const content: Record<(typeof STEPS)[number], ReactNode> = {
     looking: <LookingForFields value={looking} onChange={setLooking} />,
-    boards: <CatalogPicker />,
-    cv: cv.data ? <Done text={m.cv.uploaded(cv.data.file_name)} /> : <UploadArea />,
+    boards: <FindEmployers />,
+    cv: cvs.data?.[0] ? <Done text={m.cv.uploaded(cvs.data[0].name)} /> : <UploadArea />,
     mail: mail.data?.accounts[0] ? (
       <Done text={m.mail.connected(mail.data.accounts[0].address)} />
     ) : (
@@ -90,6 +96,7 @@ export function SetupPage() {
             {m.setup.skipAll}
           </Button>
         </div>
+        {index > 0 && <h1 className="sr-only">{m.setup.title}</h1>}
         {index === 0 && (
           <div className="mb-8">
             <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{m.setup.title}</h1>

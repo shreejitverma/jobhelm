@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { ApiError } from "./client.ts";
+import { ApiError, api } from "./client.ts";
 
 /**
  * A small cache of API answers, shared by every component that asks for the same key.
@@ -125,8 +125,26 @@ export async function invalidate(...prefixes: string[]): Promise<void> {
   await Promise.all(running);
 }
 
-/** Tries every failed request on screen again. */
-export function retryFailed(): void {
+/** Loads again what is on screen and is not fresh, for a page that stayed open. */
+export function reloadOld(): void {
+  for (const entry of entries.values()) {
+    const old = Date.now() - entry.loadedAt > FRESH_FOR_MS;
+    if (old && !entry.state.loading && entry.listeners.size > 0) void run(entry);
+  }
+}
+
+/**
+ * Asks JobHelm whether it is back, and then tries every failed request on screen again. The
+ * question comes first, because there may be no such request on this page.
+ */
+export async function retryFailed(): Promise<void> {
+  try {
+    await api.health();
+    setReachable(true);
+  } catch (error) {
+    setReachable(!(error instanceof ApiError && error.unreachable));
+    return;
+  }
   for (const entry of entries.values()) {
     if (entry.state.error !== undefined && entry.listeners.size > 0) void run(entry);
   }

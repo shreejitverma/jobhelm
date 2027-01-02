@@ -21,7 +21,8 @@ The `log` features in `Cargo.toml` remove `trace` logging from the whole program
 
 It reads English phrasing, one sentence at a time.
 Mail in other languages is `Other`, which changes nothing until the user decides.
-On 40 fresh messages it had not been tuned on, it was right for 31 and answered `Other` for the rest.
+The first version was right for 31 of 40 fresh messages it had not been tuned on, and answered `Other` for the rest.
+The rules have become more careful since then, and that figure was not measured again.
 
 ## End-to-end check
 

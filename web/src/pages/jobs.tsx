@@ -1,28 +1,45 @@
 import { useEffect, useRef, useState } from "react";
-import { api, jobQueryString, messageOf } from "../api/client.ts";
+import { api, type JobSearch, jobQueryString, messageOf } from "../api/client.ts";
 import { useResource } from "../api/store.ts";
-import type { BoardStatus, Job, JobQuery, Level, Page, Workplace } from "../api/types.ts";
-import { FailingBoards, failing } from "../app/boards.tsx";
-import { useApplicationId, useBoards, useJob, useTracker } from "../app/data.ts";
-import { JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
+import type { BoardStatus, Job, JobList, Level, Workplace } from "../api/types.ts";
+import { AddJob } from "../app/add-job.tsx";
+import { BoardsAge, FailingBoards, failing, OldBoards } from "../app/boards.tsx";
+import {
+  boardsCheck,
+  useApplicationId,
+  useApplications,
+  useBoards,
+  useJob,
+  useTracker,
+} from "../app/data.ts";
+import { daysUp, JobDate, JobFacts, JobState, jobDate } from "../app/jobs.tsx";
+import { LEVELS } from "../app/looking-for.tsx";
 import { usePanels } from "../app/panels.tsx";
+import { PeopleHere } from "../app/people.tsx";
 import { RefreshButton } from "../app/refresh.tsx";
 import { href, navigate, useRoute } from "../lib/router.ts";
 import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
 import { Checkbox, ChipGroup, SelectField } from "../ui/form.tsx";
-import { Icon } from "../ui/icons.tsx";
+import { Icon, type IconName } from "../ui/icons.tsx";
 import { EmptyState, Loaded, Note, PageHeader, PlainText, Skeleton } from "../ui/layout.tsx";
 
 const PAGE_SIZE = 25;
 const TYPING_PAUSE_MS = 250;
-const LEVELS = Object.keys(m.levels) as Level[];
+/** After a month, many postings are filled and still up. */
+const OLD_AFTER_DAYS = 30;
 const WORKPLACES = Object.keys(m.workplaces) as Workplace[];
 const POSTED = ["any", "1", "7", "14", "30"] as const;
 
 export type JobFilters = {
   text: string;
+  place: string;
+  pay: boolean;
   levels: Level[];
+  /** Also jobs that state no level. It says nothing while no level is chosen. */
+  unstated: boolean;
+  /** Also jobs that look like they are in other places. It says nothing without a place. */
+  elsewhere: boolean;
   workplaces: Workplace[];
   posted: (typeof POSTED)[number];
   closed: boolean;
@@ -39,7 +56,14 @@ export function readFilters(params: URLSearchParams): JobFilters {
   const posted = POSTED.find((value) => value === params.get("posted")) ?? "any";
   return {
     text: params.get("text") ?? "",
-    levels: among("levels", LEVELS),
+    place: params.get("place") ?? "",
+    pay: params.get("pay") === "true",
+    levels: among(
+      "levels",
+      LEVELS.map(({ value }) => value),
+    ),
+    unstated: params.get("unstated") === "true",
+    elsewhere: params.get("elsewhere") === "true",
     workplaces: among("workplaces", WORKPLACES),
     posted,
     closed: params.get("closed") === "true",
@@ -48,10 +72,17 @@ export function readFilters(params: URLSearchParams): JobFilters {
   };
 }
 
-export function queryOf(filters: JobFilters): Partial<JobQuery> {
+/** The page on which a part of the list starts that comes after this many jobs. */
+export const pageAfter = (jobs: number) => Math.floor(jobs / PAGE_SIZE) + 1;
+
+export function queryOf(filters: JobFilters): Partial<JobSearch> {
   return {
     text: filters.text,
+    place: filters.place,
+    states_pay: filters.pay,
     levels: filters.levels,
+    unstated_level: filters.unstated && filters.levels.length > 0,
+    elsewhere: filters.elsewhere && filters.place !== "",
     workplaces: filters.workplaces,
     posted_within_days: filters.posted === "any" ? null : Number(filters.posted),
     include_closed: filters.closed,
@@ -64,7 +95,11 @@ export function queryOf(filters: JobFilters): Partial<JobQuery> {
 function addressOf(filters: JobFilters, job?: number | null) {
   return {
     text: filters.text,
+    place: filters.place,
+    pay: filters.pay,
     levels: filters.levels.join(","),
+    unstated: filters.unstated && filters.levels.length > 0,
+    elsewhere: filters.elsewhere && filters.place !== "",
     workplaces: filters.workplaces.join(","),
     posted: filters.posted === "any" ? null : filters.posted,
     closed: filters.closed,
@@ -81,11 +116,14 @@ export function JobsPage() {
   const query = queryOf(filters);
   const jobs = useResource(`jobs${jobQueryString(query)}`, () => api.jobs(query));
   const boards = useBoards();
+  const [adding, setAdding] = useState(params.get("add") === "true");
 
   // Keep the last list on screen while the next one loads, so typing does not make the page jump.
-  const last = useRef<Page<Job>>(undefined);
-  if (jobs.data) last.current = jobs.data;
-  const shown = { ...jobs, data: jobs.data ?? (jobs.error ? undefined : last.current) };
+  // Its numbers mean something only together with the filters it was asked for with.
+  const last = useRef<{ page: JobList; asked: JobFilters }>(undefined);
+  if (jobs.data) last.current = { page: jobs.data, asked: filters };
+  const shown = { ...jobs, data: jobs.data ?? (jobs.error ? undefined : last.current?.page) };
+  const asked = last.current?.asked ?? filters;
 
   // Hiding the last job of a page leaves it empty. The page before it has the rest.
   const total = jobs.data?.total ?? 0;
@@ -102,6 +140,7 @@ export function JobsPage() {
     filters.levels.length +
     filters.workplaces.length +
     (filters.posted === "any" ? 0 : 1) +
+    (filters.pay ? 1 : 0) +
     (filters.closed ? 1 : 0) +
     (filters.hidden ? 1 : 0);
 
@@ -119,7 +158,18 @@ export function JobsPage() {
     <>
       {selectedId !== null && <h1 className="sr-only lg:hidden">{m.pages.jobs}</h1>}
       <div className={beside}>
-        <PageHeader title={m.pages.jobs} intro={m.jobs.intro} actions={<RefreshButton />} />
+        <PageHeader
+          title={m.pages.jobs}
+          intro={m.jobs.intro}
+          actions={
+            <>
+              <Button icon="plus" onClick={() => setAdding(true)}>
+                {m.addJob.open}
+              </Button>
+              <RefreshButton />
+            </>
+          }
+        />
         <Filters filters={filters} active={active} onChange={change} onClear={clear} />
       </div>
       <Loaded resource={shown} rows={5}>
@@ -127,36 +177,88 @@ export function JobsPage() {
           const empty = page.items.length === 0;
           if (empty && page.total > 0) return <Skeleton rows={5} />;
           const list = empty ? (
-            <NoJobs
-              boards={boards.data}
-              filtered={active > 0 || filters.text !== ""}
-              onClear={clear}
-            />
+            <Loaded resource={boards} rows={2}>
+              {(all) => (
+                <NoJobs
+                  boards={all}
+                  filtered={active > 0 || filters.text !== "" || filters.place !== ""}
+                  onClear={clear}
+                />
+              )}
+            </Loaded>
           ) : (
             <>
+              <BoardsAge boards={boards.data} />
               <ul aria-label={m.jobs.listLabel} className="divide-y rounded-card border bg-card">
                 {page.items.map((job) => (
                   <JobRow
                     key={job.id}
                     job={job}
+                    levelAsked={asked.levels.length > 0}
                     current={job.id === selectedId}
                     address={href("jobs", addressOf(filters, job.id))}
                   />
                 ))}
               </ul>
-              <Pager filters={filters} total={page.total} />
+              <Pager filters={filters} page={asked.page} total={page.total} />
             </>
           );
-          if (empty && selectedId === null) return list;
+          const levelAsked = asked.levels.length > 0;
+          const shownElsewhere = asked.elsewhere ? page.elsewhere : 0;
+          const unstated = levelAsked && page.unstated_level > 0 && (
+            <MoreJobs
+              text={(asked.unstated ? m.jobs.unstatedShown : m.jobs.unstated)(page.unstated_level)}
+              shown={asked.unstated}
+              onChange={(next) => {
+                // They come after the jobs that state a level, which can be some pages on.
+                const sure = page.total - page.unclear - shownElsewhere;
+                change({ unstated: next, page: next ? pageAfter(sure) : 1 });
+                window.scrollTo(0, 0);
+              }}
+            />
+          );
+          const elsewhere = page.elsewhere > 0 && (
+            <MoreJobs
+              text={(asked.elsewhere ? m.jobs.elsewhereShown : m.jobs.elsewhere)(page.elsewhere)}
+              shown={asked.elsewhere}
+              onChange={(next) => {
+                // They come last, which can be some pages on.
+                change({
+                  elsewhere: next,
+                  page: next ? pageAfter(page.total) : 1,
+                });
+                window.scrollTo(0, 0);
+              }}
+            />
+          );
+          if (empty && selectedId === null && !page.place_unknown) {
+            return (
+              <>
+                {list}
+                {unstated}
+                {elsewhere}
+              </>
+            );
+          }
           return (
             <>
+              {page.place_unknown && (
+                <div className={`mb-4 ${beside}`}>
+                  <Note tone="info">{m.jobs.placeUnknown(asked.place)}</Note>
+                </div>
+              )}
               {!empty && (
                 <p role="status" className={`label-mono mb-3 ${beside}`}>
-                  {m.jobs.found(page.total)}
+                  {m.jobs.found(page.total - page.unclear - shownElsewhere)}
+                  {page.unclear > 0 && m.jobs.alsoUnclear(page.unclear)}
                 </p>
               )}
               <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-                <div className={beside}>{list}</div>
+                <div className={beside}>
+                  {list}
+                  {unstated}
+                  {elsewhere}
+                </div>
                 {selectedId === null && (
                   <p className="sticky top-24 hidden rounded-card border border-dashed border-control/60 px-6 py-24 text-center text-sm text-muted-foreground lg:block">
                     {m.jobs.choose}
@@ -182,6 +284,7 @@ export function JobsPage() {
           );
         }}
       </Loaded>
+      {adding && <AddJob onClose={() => setAdding(false)} />}
     </>
   );
 }
@@ -191,21 +294,21 @@ function NoJobs({
   filtered,
   onClear,
 }: {
-  boards: BoardStatus[] | undefined;
+  boards: BoardStatus[];
   filtered: boolean;
   onClear: () => void;
 }) {
-  const failed = failing(boards);
-  if (failed.length > 0) {
-    return (
-      <FailingBoards boards={failed}>
-        {filtered && <Button onClick={onClear}>{m.jobs.clear}</Button>}
-      </FailingBoards>
-    );
+  const { state } = boardsCheck(boards);
+  const clear = filtered && <Button onClick={onClear}>{m.jobs.clear}</Button>;
+  if (state === "failed") {
+    return <FailingBoards boards={failing(boards)}>{clear}</FailingBoards>;
   }
-  return boards?.length !== 0 ? (
+  if (state === "old" || state === "unchecked") {
+    return <OldBoards boards={boards}>{clear}</OldBoards>;
+  }
+  return filtered ? (
     <EmptyState icon="search" title={m.jobs.noneTitle} body={m.jobs.noneBody}>
-      <Button onClick={onClear}>{m.jobs.clear}</Button>
+      {clear}
     </EmptyState>
   ) : (
     <EmptyState icon="jobs" title={m.jobs.emptyTitle} body={m.jobs.emptyBody}>
@@ -230,8 +333,23 @@ function Filters({
   const [open, setOpen] = useState(false);
   return (
     <search className="mb-6 block">
-      <div className="flex gap-3">
-        <SearchBox text={filters.text} onSearch={(text) => onChange({ text })} />
+      <div className="flex flex-wrap gap-3">
+        <SearchBox
+          name="search"
+          icon="search"
+          label={m.jobs.search}
+          placeholder={m.jobs.searchPlaceholder}
+          text={filters.text}
+          onSearch={(text) => onChange({ text })}
+        />
+        <SearchBox
+          name="place"
+          icon="place"
+          label={m.jobs.place}
+          placeholder={m.jobs.placePlaceholder}
+          text={filters.place}
+          onSearch={(place) => onChange({ place })}
+        />
         <Button
           icon="filter"
           aria-expanded={open}
@@ -242,11 +360,14 @@ function Filters({
           {active > 0 ? m.jobs.filtersActive(active) : m.jobs.filters}
         </Button>
       </div>
+      {filters.place !== "" && (
+        <p className="mt-2 text-sm text-muted-foreground">{m.jobs.placeHint}</p>
+      )}
       <div id="job-filters" hidden={!open} className="mt-3 rounded-card border bg-card p-5">
         <div className="flex flex-wrap gap-x-10 gap-y-5">
           <ChipGroup
             label={m.jobs.level}
-            options={LEVELS.map((value) => ({ value, label: m.levels[value] }))}
+            options={LEVELS}
             selected={filters.levels}
             onChange={(levels) => onChange({ levels })}
           />
@@ -271,6 +392,11 @@ function Filters({
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1 border-t pt-3">
           <Checkbox
+            label={m.jobs.statesPay}
+            checked={filters.pay}
+            onChange={(pay) => onChange({ pay })}
+          />
+          <Checkbox
             label={m.jobs.includeHidden}
             checked={filters.hidden}
             onChange={(hidden) => onChange({ hidden })}
@@ -292,7 +418,21 @@ function Filters({
 }
 
 /** Searches after a short pause in typing, or at once on Enter. */
-function SearchBox({ text, onSearch }: { text: string; onSearch: (text: string) => void }) {
+function SearchBox({
+  name,
+  icon,
+  label,
+  placeholder,
+  text,
+  onSearch,
+}: {
+  name: string;
+  icon: IconName;
+  label: string;
+  placeholder: string;
+  text: string;
+  onSearch: (text: string) => void;
+}) {
   const [typed, setTyped] = useState(text);
   const sent = useRef(text);
   const search = useRef(onSearch);
@@ -317,7 +457,7 @@ function SearchBox({ text, onSearch }: { text: string; onSearch: (text: string) 
 
   return (
     <form
-      className="relative min-w-0 flex-1"
+      className="relative min-w-0 flex-1 basis-56"
       onSubmit={(event) => {
         event.preventDefault();
         sent.current = typed;
@@ -325,14 +465,14 @@ function SearchBox({ text, onSearch }: { text: string; onSearch: (text: string) 
       }}
     >
       <Icon
-        name="search"
+        name={icon}
         className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
       />
       <input
         type="search"
-        name="search"
-        aria-label={m.jobs.search}
-        placeholder={m.jobs.searchPlaceholder}
+        name={name}
+        aria-label={label}
+        placeholder={placeholder}
         value={typed}
         onChange={(event) => setTyped(event.target.value)}
         className="field pl-9!"
@@ -341,7 +481,38 @@ function SearchBox({ text, onSearch }: { text: string; onSearch: (text: string) 
   );
 }
 
-function JobRow({ job, current, address }: { job: Job; current: boolean; address: string }) {
+/** Many titles state no level, and choosing one must not hide them in silence. */
+/** Jobs that the filters leave out although they may fit, with a way to see them. */
+function MoreJobs({
+  text,
+  shown,
+  onChange,
+}: {
+  text: string;
+  shown: boolean;
+  onChange: (shown: boolean) => void;
+}) {
+  return (
+    <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+      {text}
+      <Button size="small" onClick={() => onChange(!shown)}>
+        {shown ? m.jobs.hideMore : m.jobs.showMore}
+      </Button>
+    </p>
+  );
+}
+
+function JobRow({
+  job,
+  levelAsked,
+  current,
+  address,
+}: {
+  job: Job;
+  levelAsked: boolean;
+  current: boolean;
+  address: string;
+}) {
   return (
     <li
       className={`relative flex items-start gap-3 px-4 py-4 transition-colors first:rounded-t-card last:rounded-b-card hover:bg-muted sm:px-5 ${current ? "bg-muted shadow-[inset_2px_0_0_var(--accent)]" : ""}`}
@@ -356,7 +527,7 @@ function JobRow({ job, current, address }: { job: Job; current: boolean; address
           {job.title}
         </a>
         <p className="text-sm">{job.company}</p>
-        <JobFacts job={job} />
+        <JobFacts job={job} levelAsked={levelAsked} />
         <JobDate job={job} />
       </div>
       <JobState job={job} />
@@ -364,20 +535,20 @@ function JobRow({ job, current, address }: { job: Job; current: boolean; address
   );
 }
 
-function Pager({ filters, total }: { filters: JobFilters; total: number }) {
+function Pager({ filters, page, total }: { filters: JobFilters; page: number; total: number }) {
   const pages = Math.ceil(total / PAGE_SIZE);
   if (pages < 2) return null;
-  const go = (page: number) => {
-    navigate("jobs", addressOf({ ...filters, page }));
+  const go = (next: number) => {
+    navigate("jobs", addressOf({ ...filters, page: next }));
     window.scrollTo(0, 0);
   };
   return (
     <nav aria-label={m.jobs.pagination} className="mt-4 flex items-center justify-between gap-4">
-      <Button size="small" disabled={filters.page <= 1} onClick={() => go(filters.page - 1)}>
+      <Button size="small" disabled={page <= 1} onClick={() => go(page - 1)}>
         {m.jobs.previous}
       </Button>
-      <span className="label-mono">{m.jobs.pageOf(filters.page, pages)}</span>
-      <Button size="small" disabled={filters.page >= pages} onClick={() => go(filters.page + 1)}>
+      <span className="label-mono">{m.jobs.pageOf(page, pages)}</span>
+      <Button size="small" disabled={page >= pages} onClick={() => go(page + 1)}>
         {m.jobs.next}
       </Button>
     </nav>
@@ -397,7 +568,18 @@ function Description({
   onRetry: () => void;
 }) {
   if (job.description) {
-    return <PlainText text={job.description} className="max-w-prose text-[0.9375rem]" />;
+    return (
+      <>
+        {job.description_error && (
+          <div className="mb-4">
+            <Note tone="warn" title={m.jobs.descriptionOld}>
+              {job.description_error}
+            </Note>
+          </div>
+        )}
+        <PlainText text={job.description} className="max-w-prose text-[0.9375rem]" />
+      </>
+    );
   }
   if (loading) {
     return (
@@ -413,9 +595,11 @@ function Description({
         tone="warn"
         title={m.jobs.descriptionFailed}
         action={
-          <Button size="small" icon="refresh" onClick={onRetry}>
-            {m.common.retry}
-          </Button>
+          job.closed_at === null && (
+            <Button size="small" icon="refresh" onClick={onRetry}>
+              {m.common.retry}
+            </Button>
+          )
         }
       >
         {reason}
@@ -444,8 +628,9 @@ function JobDetail({
   const { openApplication } = usePanels();
   const heading = useRef<HTMLHeadingElement>(null);
   const applicationId = useApplicationId()(job);
+  const application = useApplications().data?.find((each) => each.id === applicationId) ?? null;
   const [busy, setBusy] = useState(false);
-  const run = async (change: Promise<void>) => {
+  const run = async (change: Promise<unknown>) => {
     setBusy(true);
     await change;
     setBusy(false);
@@ -479,12 +664,22 @@ function JobDetail({
         <JobFacts job={job} />
       </div>
       <p className="label-mono mt-3">
-        {jobDate(job)}.{!job.from_feed && ` ${m.jobs.from(job.service)}.`}
+        {jobDate(job)}.
+        {job.added_by_user
+          ? ` ${m.jobs.addedByYou}.`
+          : !job.from_feed && ` ${m.jobs.from(job.service)}.`}
       </p>
       {job.from_feed && (
         <p className="mt-2 text-sm">
           <ExternalLink href={job.url}>{m.jobs.credit(job.service)}</ExternalLink>
         </p>
+      )}
+      {!job.closed_at && daysUp(job) > OLD_AFTER_DAYS && (
+        <div className="mt-5">
+          <Note tone="info" title={m.jobs.upFor(daysUp(job))}>
+            {m.jobs.oldHint}
+          </Note>
+        </div>
       )}
       {job.closed_at && (
         <div className="mt-5">
@@ -531,6 +726,11 @@ function JobDetail({
             {job.hidden ? m.jobs.unhide : m.jobs.hide}
           </Button>
         )}
+        {applicationId === null && job.added_by_user && (
+          <Button look="quiet" icon="trash" onClick={() => void tracker.removeJob(job)}>
+            {m.common.remove}
+          </Button>
+        )}
       </div>
       <p className="mt-5">
         <a
@@ -541,6 +741,9 @@ function JobDetail({
           {m.jobs.checkCv}
         </a>
       </p>
+      <div className="mt-7 border-t pt-6">
+        <PeopleHere company={job.company} application={application} job={job} />
+      </div>
       <div className="mt-7 border-t pt-6">
         <h3 className="mb-3 font-bold">{m.jobs.descriptionTitle}</h3>
         <Description job={job} loading={loading} error={error} onRetry={onRetry} />

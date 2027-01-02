@@ -2,11 +2,14 @@ import type {
   Application,
   BoardStatus,
   CvAdvice,
+  CvAnswer,
   FactKind,
   FactWarning,
+  ImportRecord,
   Job,
   MailAccountStatus,
   MailFailure,
+  Person,
   SavedCv,
   Signal,
   Stage,
@@ -15,6 +18,9 @@ import type {
 } from "../api/types.ts";
 import { addDays, today } from "../lib/format.ts";
 import { EMPLOYERS, makeJobs, rulesOf } from "./jobs.ts";
+
+/** When it changed is worked out from its notes too, so it is not kept. */
+export type StoredCv = Omit<SavedCv, "changed_at">;
 
 export type State = {
   jobs: Job[];
@@ -26,7 +32,15 @@ export type State = {
   lastSync: string | null;
   /** What the last check of the email could not read. */
   mailFailures: MailFailure[];
-  cv: SavedCv | null;
+  cvs: StoredCv[];
+  people: Person[];
+  /** Reminders the user has dealt with, as `application-person`. */
+  reminded: Set<string>;
+  answers: Map<number, CvAnswer[]>;
+  /** Words the user said are right. */
+  words: string[];
+  lastImport: ImportRecord | null;
+  imported: number[];
 };
 
 /** A moment in the viewer's own time zone. */
@@ -197,7 +211,7 @@ const MESSAGES: {
   {
     signal: "rejection",
     company: "Quillstone Software",
-    name: "Quillstone hiring team",
+    name: "Quillstone Software hiring team",
     address: "jobs@quillstone.example",
     subject: "An update on your application",
     snippet:
@@ -233,7 +247,7 @@ const MESSAGES: {
 ];
 
 export const SAMPLE_CV = `ROBIN ASHDOWN
-robin.ashdown@mail.example | 555 0142 | Leeds
+robin.ashdown@mail.example | 0113 496 0142 | Leeds
 
 PROFILE
 Care team leader moving into data work. I like finding out why something happens and showing it clearly.
@@ -245,8 +259,8 @@ Team leader, Larkspur Home Care, 2022 to now
 - Responsible for weekly reports to managers
 
 Care assistant, Larkspur Home Care, 2019 to 2022
-- Helped people with daily life at home
-- Trained 6 new colleagues
+- Helped people with daily life at home and clinet visits
+- Trained 6 new collegues
 
 Shop assistant, Brindlebee Foods, 2016 to 2019
 - Worked on tills and stock
@@ -254,6 +268,7 @@ Shop assistant, Brindlebee Foods, 2016 to 2019
 EDUCATION
 Certificate in data analysis, Oakmere College, 2026
 - SQL, spreadsheets, and dashboards
+- Recieved a merit
 - Final project: bus delays in Leeds, using open data
 
 SKILLS
@@ -338,6 +353,10 @@ function build(row: Row, id: number, jobs: Job[]): [Application, StageChange[]] 
       next_action: row.next?.[0] ?? "",
       next_action_on: row.next ? addDays(today(), row.next[1]) : null,
       notes: row.notes ?? "",
+      found_through: job ? (job.from_feed ? "job_board" : "employer_site") : "referral",
+      worked_there_before: false,
+      cv_id: null,
+      cv_name: null,
     },
     history,
   ];
@@ -386,6 +405,7 @@ export function fullState(): State {
         each.key === "recruitee:larkspur"
           ? "The site took too long to answer. JobHelm will try again next time."
           : null,
+      question: null,
     })),
     accounts: [
       {
@@ -397,7 +417,35 @@ export function fullState(): State {
     ],
     lastSync,
     mailFailures: [],
-    cv: { file_name: "robin-ashdown-cv.pdf", text: SAMPLE_CV },
+    cvs: [
+      {
+        id: 1,
+        name: "Robin Ashdown",
+        file_name: "robin-ashdown-cv.pdf",
+        text: SAMPLE_CV,
+        is_main: true,
+        updated_at: ago(6),
+        applications: 0,
+      },
+    ],
+    people: [
+      {
+        id: 1,
+        name: "Imani Clarke",
+        company: "Copperline Electric",
+        role: "Site manager",
+        known_from: "Worked together at Larkspur",
+        contact: "imani.clarke@mail.example",
+        notes: "",
+        links: [],
+        updated_at: ago(12),
+      },
+    ],
+    reminded: new Set(),
+    answers: new Map(),
+    words: [],
+    lastImport: null,
+    imported: [],
   };
 }
 
@@ -412,6 +460,12 @@ export function emptyState(): State {
     accounts: [],
     lastSync: null,
     mailFailures: [],
-    cv: null,
+    cvs: [],
+    people: [],
+    reminded: new Set(),
+    answers: new Map(),
+    words: [],
+    lastImport: null,
+    imported: [],
   };
 }

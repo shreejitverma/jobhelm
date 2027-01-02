@@ -1,11 +1,15 @@
 //! <https://jobicy.com/jobs-rss-feed>: pages by cursor through the last seven days.
+//!
+//! The documentation says that those days are fixed when a read starts, but not
+//! what the cursor does when a job goes. A job missed that way closes nothing,
+//! because a feed is never complete, and the next read finds it.
 
 use jobhelm_core::Workplace;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Draft, MAX_PAGES, Source, day, id};
-use crate::{BoardRead, SourceError, text};
+use crate::{BoardRead, SourceError, pay, text};
 
 const HOST: &str = "jobicy.com";
 
@@ -28,6 +32,14 @@ struct Job {
     job_geo: Option<String>,
     pub_date: Option<String>,
     job_description: Option<String>,
+    #[serde(default, deserialize_with = "pay::amount")]
+    salary_min: Option<f64>,
+    #[serde(default, deserialize_with = "pay::amount")]
+    salary_max: Option<f64>,
+    #[serde(default, deserialize_with = "pay::lenient")]
+    salary_currency: Option<String>,
+    #[serde(default, deserialize_with = "pay::lenient")]
+    salary_period: Option<String>,
 }
 
 pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> {
@@ -40,11 +52,14 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
             Ok(page) => page,
             Err(error) => return found.stopped(error, HOST),
         };
-        let next = page
-            .next_cursor
-            .filter(|next| !page.jobs.is_empty() && cursor.as_ref() != Some(next));
         found.add(page.jobs, |job: Job| {
             Some(Draft {
+                pay: pay::range(
+                    job.salary_currency.as_deref(),
+                    job.salary_min,
+                    job.salary_max,
+                    job.salary_period.as_deref(),
+                ),
                 external_id: job.id,
                 company: job.company_name,
                 title: job.job_title,
@@ -55,10 +70,12 @@ pub(super) async fn read(source: &Source<'_>) -> Result<BoardRead, SourceError> 
                 description: text::from_html(&job.job_description.unwrap_or_default()),
             })
         });
-        if next.is_none() {
-            break;
+        match page.next_cursor {
+            None => return found.finish(true, HOST),
+            // The same cursor again would give the same page for ever.
+            next if next == cursor => return found.finish(false, HOST),
+            next => cursor = next,
         }
-        cursor = next;
     }
-    found.finish(true, HOST)
+    found.finish(false, HOST)
 }

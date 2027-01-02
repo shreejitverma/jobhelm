@@ -36,6 +36,8 @@ Measured on a mid-range laptop with 10,000 stored jobs and 500 applications:
 - uses under 150 MB of memory when idle;
 - downloads as a file under 30 MB.
 
+`scripts/measure.py` checks all of this.
+
 ## 6. It is built to last
 
 - Every check in `AGENTS.md` passes on macOS, Windows, and Linux.

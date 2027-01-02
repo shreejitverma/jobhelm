@@ -1,27 +1,34 @@
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import { api, isConflict, messageOf } from "../api/client.ts";
 import { invalidate } from "../api/store.ts";
-import type { Application, ApplicationDraft, Stage } from "../api/types.ts";
+import type { Application, ApplicationDraft, CvInfo, FoundThrough, Stage } from "../api/types.ts";
 import { formatDate, formatMoment } from "../lib/format.ts";
+import { useShown } from "../lib/shown.ts";
 import { ALL_STAGES, draftOf, emptyDraft, isSent, withStage } from "../lib/stages.ts";
 import { m } from "../messages.ts";
 import { Button, ExternalLink, LinkButton } from "../ui/button.tsx";
 import { ConfirmDialog, Dialog, useUnsaved } from "../ui/dialog.tsx";
-import { SelectField, TextArea, TextField } from "../ui/form.tsx";
+import { Checkbox, DateField, dateProblem, SelectField, TextArea, TextField } from "../ui/form.tsx";
+import { Icon } from "../ui/icons.tsx";
 import { Loaded, Note, StageDot } from "../ui/layout.tsx";
 import { useNotify } from "../ui/toast.tsx";
+import { Conflict, differences, type Newer } from "./conflict.tsx";
 import {
   applicationsChanged,
-  differences,
   filledDay,
   forgetApplication,
   rememberFilledDay,
   showApplication,
   useApplications,
+  useCvs,
   useHistory,
 } from "./data.ts";
+import { PeopleHere } from "./people.tsx";
 
-type Errors = { company?: string; role?: string; url?: string; next_action?: string };
+const DATES = ["applied_on", "next_action_on"] as const;
+type DateName = (typeof DATES)[number];
+const CHECKED = ["company", "role", "applied_on", "url", "next_action", "next_action_on"] as const;
+type Errors = Partial<Record<(typeof CHECKED)[number], string>>;
 
 function check(draft: ApplicationDraft): Errors {
   const errors: Errors = {};
@@ -47,6 +54,19 @@ function tidy(draft: ApplicationDraft): ApplicationDraft {
   };
 }
 
+/** What is wrong with the dates. One that was stored before is left alone. */
+function checkDates(form: HTMLFormElement, draft: ApplicationDraft, start: ApplicationDraft) {
+  const errors: Errors = {};
+  for (const name of DATES) {
+    const field = form.elements.namedItem(name);
+    if (!(field instanceof HTMLInputElement)) continue;
+    const isStored = draft[name] !== null && draft[name] === start[name];
+    const problem = isStored ? undefined : dateProblem(field);
+    if (problem) errors[name] = problem;
+  }
+  return errors;
+}
+
 /** The form's state: the draft, its problems, and how to send it. */
 function useDraft(
   start: ApplicationDraft,
@@ -59,12 +79,21 @@ function useDraft(
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [unclear, setUnclear] = useState<readonly DateName[]>([]);
+  const notify = useNotify();
+  const isShown = useShown();
+  /** A date that is half filled in is not in the draft, and counts as a change all the same. */
+  const markUnclear = (name: DateName, isUnclear: boolean) => {
+    if (unclear.includes(name) === isUnclear) return;
+    setUnclear(isUnclear ? [...unclear, name] : unclear.filter((each) => each !== name));
+  };
+  const changed = unclear.length > 0 || Object.keys(differences(draft, start)).length > 0;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const found = check(draft);
+    const found = { ...check(draft), ...checkDates(event.currentTarget, draft, start) };
     setErrors(found);
-    const first = (["company", "role", "url", "next_action"] as const).find((name) => found[name]);
+    const first = CHECKED.find((name) => found[name]);
     if (first) {
       event.currentTarget.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
       return;
@@ -74,17 +103,29 @@ function useDraft(
     try {
       await send(tidy(draft), filled);
     } catch (error) {
-      setFailure(messageOf(error));
+      if (isShown.current) setFailure(messageOf(error));
+      else notify.problem(messageOf(error));
     } finally {
       setBusy(false);
     }
   };
 
-  return { draft, setDraft, filled, setFilled, errors, failure, busy, submit };
+  return {
+    draft,
+    setDraft,
+    filled,
+    setFilled,
+    errors,
+    failure,
+    busy,
+    submit,
+    changed,
+    markUnclear,
+  };
 }
 
 function Fields({
-  form: { draft, setDraft, filled, setFilled, errors, busy },
+  form: { draft, setDraft, filled, setFilled, errors, busy, markUnclear },
   wasSent,
 }: {
   form: ReturnType<typeof useDraft>;
@@ -100,7 +141,7 @@ function Fields({
   return (
     // Nothing can be typed while it is being saved, since the form closes after that.
     <fieldset disabled={busy} className="min-w-0 space-y-5">
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <TextField
           label={m.application.company}
           name="company"
@@ -130,13 +171,15 @@ function Fields({
             </option>
           ))}
         </SelectField>
-        <TextField
+        <DateField
           label={m.application.appliedOn}
-          type="date"
+          name="applied_on"
           value={draft.applied_on ?? ""}
-          onChange={(event) => {
+          error={errors.applied_on}
+          onUnclear={(isUnclear) => markUnclear("applied_on", isUnclear)}
+          onChange={(applied_on) => {
             setFilled(null);
-            set({ applied_on: event.target.value || null });
+            set({ applied_on });
           }}
         />
       </div>
@@ -151,7 +194,7 @@ function Fields({
         hint={m.application.urlHint}
         onChange={(event) => set({ url: event.target.value })}
       />
-      <div className="grid gap-5 sm:grid-cols-[1fr_auto]">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-[1fr_auto]">
         <TextField
           label={m.application.nextAction}
           name="next_action"
@@ -161,11 +204,13 @@ function Fields({
           placeholder={m.application.nextActionPlaceholder}
           onChange={(event) => set({ next_action: event.target.value })}
         />
-        <TextField
+        <DateField
           label={m.application.nextActionOn}
-          type="date"
+          name="next_action_on"
           value={draft.next_action_on ?? ""}
-          onChange={(event) => set({ next_action_on: event.target.value || null })}
+          error={errors.next_action_on}
+          onUnclear={(isUnclear) => markUnclear("next_action_on", isUnclear)}
+          onChange={(next_action_on) => set({ next_action_on })}
         />
       </div>
       <TextArea
@@ -175,7 +220,73 @@ function Fields({
         placeholder={m.application.notesPlaceholder}
         onChange={(event) => set({ notes: event.target.value })}
       />
+      <More draft={draft} set={set} />
     </fieldset>
+  );
+}
+
+const WAYS = Object.keys(m.foundThrough) as FoundThrough[];
+
+/** Details that pay off later. Closed until one of them says something the user should see. */
+function More({
+  draft,
+  set,
+}: {
+  draft: ApplicationDraft;
+  set: (change: Partial<ApplicationDraft>) => void;
+}) {
+  const cvs = useCvs();
+  const [open] = useState(
+    () => draft.found_through !== null || draft.worked_there_before || draft.cv_id !== null,
+  );
+  return (
+    <details open={open} className="group border-t pt-4">
+      <summary className="inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-accent underline-offset-4 hover:underline">
+        <Icon name="down" className="size-4 transition-transform group-open:rotate-180" />
+        {m.application.more}
+      </summary>
+      <div className="mt-4 space-y-5">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+          <SelectField
+            label={m.application.foundThrough}
+            value={draft.found_through ?? ""}
+            onChange={(event) =>
+              set({ found_through: (event.target.value || null) as FoundThrough | null })
+            }
+          >
+            <option value="">{m.application.notRecorded}</option>
+            {WAYS.map((way) => (
+              <option key={way} value={way}>
+                {m.foundThrough[way]}
+              </option>
+            ))}
+          </SelectField>
+          <Loaded resource={cvs} rows={1}>
+            {(all) =>
+              all.length > 0 && (
+                <SelectField
+                  label={m.application.cvUsed}
+                  value={draft.cv_id ?? ""}
+                  onChange={(event) => set({ cv_id: Number(event.target.value) || null })}
+                >
+                  <option value="">{m.application.notRecorded}</option>
+                  {all.map((cv) => (
+                    <option key={cv.id} value={cv.id}>
+                      {cv.name}
+                    </option>
+                  ))}
+                </SelectField>
+              )
+            }
+          </Loaded>
+        </div>
+        <Checkbox
+          label={m.application.workedThere}
+          checked={draft.worked_there_before}
+          onChange={(worked_there_before) => set({ worked_there_before })}
+        />
+      </div>
+    </details>
   );
 }
 
@@ -189,6 +300,7 @@ export function AddApplication({
   onClose: () => void;
 }) {
   const notify = useNotify();
+  const isShown = useShown();
   const formId = useId();
   const [first] = useState<ApplicationDraft>(() => ({ ...emptyDraft(), ...start }));
   const filledAtFirst = start.applied_on === undefined ? first.applied_on : null;
@@ -198,10 +310,10 @@ export function AddApplication({
     showApplication(added);
     notify.say(m.application.created(added.company));
     onAdded?.(added);
-    onClose();
+    if (isShown.current) onClose();
     void applicationsChanged();
   });
-  const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
+  const { changed } = form;
   const unsaved = useUnsaved(changed, onClose);
 
   return (
@@ -238,7 +350,19 @@ export function AddApplication({
 export function ApplicationPanel({ id, onClose }: { id: number; onClose: () => void }) {
   const applications = useApplications();
   const application = applications.data?.find((each) => each.id === id);
-  if (application) return <EditApplication application={application} onClose={onClose} />;
+  // What was typed about an application stays when another window deletes it.
+  const [typedAbout, setTypedAbout] = useState<Application>();
+  const shown = application ?? typedAbout;
+  if (shown) {
+    return (
+      <EditApplication
+        application={shown}
+        isGone={!application}
+        onTyped={setTypedAbout}
+        onClose={onClose}
+      />
+    );
+  }
   return (
     <Dialog side title={m.application.title} onClose={onClose}>
       <Loaded resource={applications}>
@@ -250,12 +374,18 @@ export function ApplicationPanel({ id, onClose }: { id: number; onClose: () => v
 
 function EditApplication({
   application,
+  isGone,
+  onTyped,
   onClose,
 }: {
   application: Application;
+  isGone: boolean;
+  /** Gets the application while the form has changes, and nothing when it has none. */
+  onTyped: (about: Application | undefined) => void;
   onClose: () => void;
 }) {
   const notify = useNotify();
+  const isShown = useShown();
   const formId = useId();
   const [asking, setAsking] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -271,7 +401,7 @@ function EditApplication({
     try {
       showApplication(await api.updateApplication(base.id, { ...draft, updated_at }));
     } catch (error) {
-      if (!isConflict(error)) throw error;
+      if (!isConflict(error) || !isShown.current) throw error;
       const now = (await api.applications()).find((each) => each.id === base.id);
       if (!now) throw error;
       setNewer(now);
@@ -280,16 +410,18 @@ function EditApplication({
     }
     rememberFilledDay(base.id, filled);
     notify.say(m.application.saved);
-    onClose();
+    if (isShown.current) onClose();
     void applicationsChanged();
   });
   const mine = differences(tidy(form.draft), first);
+  const cvs = useCvs().data ?? [];
   const continueFrom = (now: Application, kept: Partial<ApplicationDraft>) => {
     setBase(now);
     form.setDraft({ ...draftOf(now), ...kept });
     setNewer(undefined);
   };
-  const changed = JSON.stringify(form.draft) !== JSON.stringify(first);
+  const { changed } = form;
+  useEffect(() => onTyped(changed ? application : undefined), [changed, application, onTyped]);
   const unsaved = useUnsaved(changed, onClose);
 
   const remove = async () => {
@@ -298,17 +430,23 @@ function EditApplication({
     try {
       await api.deleteApplication(base.id, updated_at);
       notify.say(m.application.deleted(application.company));
-      onClose();
+      if (isShown.current) onClose();
       forgetApplication(base.id);
       // Its history is gone too, so that is not asked for again.
       void invalidate("applications", "overview", "suggestions", "jobs");
     } catch (error) {
+      if (!isShown.current) notify.problem(messageOf(error));
       if (isConflict(error)) {
         const all = await api.applications().catch(() => []);
         const now = all.find((each) => each.id === base.id);
-        if (now && changed) setNewer(now);
-        else if (now) continueFrom(now, {});
         void applicationsChanged();
+        if (now) {
+          // It can only be deleted once the newer version was seen and chosen.
+          setNewer(now);
+          setAsking(false);
+          setDeleting(false);
+          return;
+        }
       }
       setDeleteError(messageOf(error));
       setDeleting(false);
@@ -323,7 +461,13 @@ function EditApplication({
       onClose={unsaved.close}
       footer={
         <>
-          <Button look="quiet" icon="trash" className="mr-auto" onClick={() => setAsking(true)}>
+          <Button
+            look="quiet"
+            icon="trash"
+            className="mr-auto"
+            disabled={isGone || newer !== undefined}
+            onClick={() => setAsking(true)}
+          >
             {m.application.delete}
           </Button>
           <Button
@@ -331,7 +475,7 @@ function EditApplication({
             type="submit"
             form={formId}
             busy={form.busy}
-            disabled={!changed || newer !== undefined}
+            disabled={isGone || !changed || newer !== undefined}
           >
             {m.application.save}
           </Button>
@@ -365,6 +509,13 @@ function EditApplication({
         )}
       </div>
       <form id={formId} noValidate onSubmit={form.submit}>
+        {isGone && (
+          <div className="mb-5">
+            <Note tone="bad" alert>
+              {m.application.goneWhileTyping}
+            </Note>
+          </div>
+        )}
         {form.failure && (
           <div className="mb-5">
             <Note tone="bad" alert>
@@ -373,15 +524,26 @@ function EditApplication({
           </div>
         )}
         {newer && (
-          <Conflict
-            theirs={differences(draftOf(newer), first)}
-            mine={mine}
-            onKeep={() => continueFrom(newer, mine)}
-            onUseNewer={() => continueFrom(newer, {})}
-          />
+          <div className="mb-5">
+            <Conflict
+              title={m.application.conflictTitle}
+              body={m.application.conflictBody}
+              newer={changesIn(differences(draftOf(newer), first), mine, cvs)}
+              onKeep={changed ? () => continueFrom(newer, mine) : null}
+              onUseNewer={() => continueFrom(newer, {})}
+            />
+          </div>
         )}
         <Fields form={form} wasSent={isSent(base.stage)} />
       </form>
+      {application.cv_id === null && application.cv_name && (
+        <p className="mt-4 text-sm text-muted-foreground">
+          {m.application.cvGone(application.cv_name)}
+        </p>
+      )}
+      <div className="mt-8 border-t pt-6">
+        <PeopleHere company={application.company} application={application} />
+      </div>
       <History id={application.id} />
       {unsaved.question}
       {asking && (
@@ -399,7 +561,23 @@ function EditApplication({
   );
 }
 
-const FIELD_LABELS: Partial<Record<keyof ApplicationDraft, string>> = {
+/** What changed elsewhere, in words. */
+function changesIn(
+  theirs: Partial<ApplicationDraft>,
+  mine: Partial<ApplicationDraft>,
+  cvs: CvInfo[],
+): Newer[] {
+  return (Object.keys(FIELD_LABELS) as (keyof typeof FIELD_LABELS)[])
+    .filter((field) => field in theirs)
+    .map((field) => ({
+      label: FIELD_LABELS[field],
+      value: shown(theirs, field, cvs),
+      changedHere: field in mine,
+    }));
+}
+
+/** Every field but the link to the job, so a new one cannot be left out of the question. */
+const FIELD_LABELS: Record<Exclude<keyof ApplicationDraft, "job_id">, string> = {
   company: m.application.company,
   role: m.application.role,
   url: m.application.url,
@@ -408,63 +586,24 @@ const FIELD_LABELS: Partial<Record<keyof ApplicationDraft, string>> = {
   next_action: m.application.nextAction,
   next_action_on: m.application.nextActionOn,
   notes: m.application.notes,
+  found_through: m.application.conflictFound,
+  worked_there_before: m.application.conflictWorked,
+  cv_id: m.application.conflictCv,
 };
 
-function shown(draft: Partial<ApplicationDraft>, field: keyof ApplicationDraft): string {
+function shown(
+  draft: Partial<ApplicationDraft>,
+  field: keyof typeof FIELD_LABELS,
+  cvs: CvInfo[],
+): string {
   const value = draft[field];
-  if (!value) return m.application.conflictEmpty;
+  if (field === "worked_there_before") return value ? m.common.yes : m.common.no;
+  if (!value) return "";
+  if (field === "found_through" && draft.found_through) return m.foundThrough[draft.found_through];
+  if (field === "cv_id") return cvs.find((cv) => cv.id === value)?.name ?? "";
   if (field === "stage" && draft.stage) return m.stages[draft.stage];
   if (field === "applied_on" || field === "next_action_on") return formatDate(String(value));
   return String(value);
-}
-
-/** Shows what changed elsewhere, and asks what to do with what was typed here. */
-function Conflict({
-  theirs,
-  mine,
-  onKeep,
-  onUseNewer,
-}: {
-  theirs: Partial<ApplicationDraft>;
-  mine: Partial<ApplicationDraft>;
-  onKeep: () => void;
-  onUseNewer: () => void;
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  // The Save button is at the bottom, and this can be out of sight.
-  useEffect(() => box.current?.focus(), []);
-  const fields = Object.keys(theirs) as (keyof ApplicationDraft)[];
-  return (
-    <div ref={box} tabIndex={-1} className="mb-5 outline-none">
-      <Note tone="warn" title={m.application.conflictTitle} alert>
-        <p>{m.application.conflictBody}</p>
-        <ul className="my-2 list-disc space-y-1 pl-5 text-foreground">
-          {fields.map((field) => {
-            const label = FIELD_LABELS[field];
-            return (
-              label && (
-                <li key={field} className="break-words whitespace-pre-line">
-                  {m.application.conflictNow(label, shown(theirs, field))}
-                  {field in mine && (
-                    <span className="block text-warn">{m.application.conflictBoth}</span>
-                  )}
-                </li>
-              )
-            );
-          })}
-        </ul>
-        <p>{m.application.conflictChoose}</p>
-        <div className="mt-3 flex flex-wrap gap-3">
-          <Button size="small" look="primary" onClick={onKeep}>
-            {m.application.keepMine}
-          </Button>
-          <Button size="small" onClick={onUseNewer}>
-            {m.application.useNewer}
-          </Button>
-        </div>
-      </Note>
-    </div>
-  );
 }
 
 function History({ id }: { id: number }) {
